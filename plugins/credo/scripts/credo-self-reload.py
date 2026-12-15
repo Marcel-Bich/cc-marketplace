@@ -14,11 +14,13 @@ Subcommands
          process, no session id, ...).
   run (--auto | --user-confirmed) [--update] [--delay S] [--timeout S]
       [--nudge-wait S] [--max-nudges N]
-         OWNER RULE GUARD first (exit 3, nothing started):
-           --auto            only when the credo session mode of THIS session is
-                             "autonomous" (no question asked),
-           --user-confirmed  only after the user said yes via the Ask tool in this
-                             interactive session (never pass it without that answer).
+         RUN-MODE GUARD first (exit 3, nothing started). One of the flags is required.
+           --auto            run it, no question, in EVERY credo session mode
+                             (autonomous, active, passive, none). A reload is harmless -
+                             nothing is lost, and every key waits for the pane guards
+                             below (idle, empty input field, no dialog / Ask /
+                             permission prompt / menu, own pane only).
+           --user-confirmed  older spelling, still accepted; same behaviour as --auto.
          No background rule: running background subagents, background shells,
          scripts, monitors or any other background service do NOT block a
          self-reload (they survive it); the pane footer rows are ignored.
@@ -112,16 +114,13 @@ def envf(name, default):
 
 
 def owner_guard(mode, auto, user_confirmed):
-    """None when allowed, else the refusal text. Exactly one flag is required."""
-    if auto == user_confirmed:
-        return "pass exactly one of --auto or --user-confirmed"
-    if user_confirmed:
-        return None
-    if mode != "autonomous":
-        return ("refused by the owner rule: --auto is only allowed when the credo session "
-                "mode of this session is autonomous (it is %s). In interactive modes ask "
-                "the user once via the Ask tool and, only after an explicit yes, run again "
-                "with --user-confirmed." % ("'%s'" % mode if mode else "not set"))
+    """None when allowed, else the refusal text. A self-reload is harmless (nothing
+    is lost; the pane guards protect typed text and open dialogs), so --auto runs in
+    every session mode without a question (item #255); --user-confirmed is the older
+    spelling. The mode no longer gates the run."""
+    if not (auto or user_confirmed):
+        return ("pass --auto (runs in every session mode, no question; the pane guards "
+                "still wait for an idle pane with an empty input field)")
     return None
 
 
@@ -252,11 +251,8 @@ def print_plan(plan, errors, live_state=None):
     p("  own pane:     %s (tmux socket %s)" % (plan.get("pane") or "-",
                                                plan.get("socket") or "default"))
     p("  credo mode:   %s" % (plan.get("credo_mode") or "not set"))
-    if plan.get("credo_mode") == "autonomous":
-        p("  owner rule:   autonomous -> run --auto (no question)")
-    else:
-        p("  owner rule:   interactive -> ask once via the Ask tool; only after an "
-          "explicit yes: run --user-confirmed")
+    p("  owner rule:   harmless -> run --auto in every mode, no question (the pane "
+      "guards still apply)")
     if plan.get("update"):
         p("  update:       %s (plugin CLI, before the reload)"
           % ", ".join(sorted(plan.get("allowlist") or {})))
@@ -466,7 +462,7 @@ def cmd_run(args):
               "the same pane, so wait for it or cancel it first" % busy)
         return 1
     plan["started"] = now_iso()
-    plan["run_mode"] = "auto" if args.auto else "user-confirmed"
+    plan["run_mode"] = "auto"
     with csr.MarkerLock(plan["marker"]):
         write_marker(plan, "pending")
     plan["worker_pid"] = spawn_worker(plan)
@@ -564,10 +560,10 @@ def main(argv=None):
     ap.add_argument("action", nargs="?", default="check",
                     choices=("check", "run", "cancel", "status"))
     ap.add_argument("--auto", action="store_true",
-                    help="credo autonomous mode only: no question asked")
+                    help="run without a question in every session mode (harmless; the "
+                         "pane guards still apply)")
     ap.add_argument("--user-confirmed", action="store_true",
-                    help="the user said yes via the Ask tool in this interactive session; "
-                         "never pass it without that answer")
+                    help="older spelling of --auto, still accepted")
     ap.add_argument("--update", action="store_true",
                     help="run the allowlisted plugin update (self_update.marketplaces, as "
                          "self-restart --update) before the reload")

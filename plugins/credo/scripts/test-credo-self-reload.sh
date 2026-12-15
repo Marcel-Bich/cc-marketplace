@@ -8,8 +8,9 @@
 #
 # It checks:
 #   - check: no session id, not in tmux, OK plan (own pane + socket, the steps), no keys
-#   - owner rule: exactly one of --auto / --user-confirmed; --auto only in autonomous
-#     mode; refusals start nothing and write no marker
+#   - run-mode rule: --auto runs without a question in every mode (harmless, item
+#     #255); --user-confirmed stays accepted; no flag is refused and starts nothing;
+#     the pane guards still apply in interactive modes (typed user text -> nothing typed)
 #   - worker happy path: /reload-plugins, Enter, /reload-skills, Enter, ".", Enter -
 #     each typed literally into the own pane only, each verified before Enter; the wake
 #     file exists before the "." Enter; the new turn (wake file consumed) ends the
@@ -199,7 +200,7 @@ out="$(H check)"; rc=$?
 check "check ok -> rc 0" "0" "$rc"
 case "$out" in *"own pane:     %5 (tmux socket /tmp/fake-sock)"*) ok "check names own pane + socket" 0 ;; *) ok "check own pane ($out)" 1 ;; esac
 case "$out" in *"/reload-plugins"*"/reload-skills"*'"."'*) ok "check lists the steps" 0 ;; *) ok "check lists the steps ($out)" 1 ;; esac
-case "$out" in *"owner rule:   interactive -> ask once via the Ask tool"*) ok "check interactive owner rule" 0 ;; *) ok "check owner rule ($out)" 1 ;; esac
+case "$out" in *"owner rule:   harmless -> run --auto in every mode, no question"*) ok "check harmless owner rule" 0 ;; *) ok "check owner rule ($out)" 1 ;; esac
 case "$out" in *"background:   never blocks"*) ok "check says background never blocks" 0 ;; *) ok "check background line ($out)" 1 ;; esac
 check "check sends no keys" "0" "$(grep -c 'send-keys' "$FAKE_TMUX_LOG")"
 start_target "$TMP/t2.pid"
@@ -211,21 +212,34 @@ out="$(FAKE_PANE_PIDFILE="$TMP/foreign.pid" H run --user-confirmed --delay 0.1)"
 check "run foreign pane -> rc 1" "1" "$rc"
 check "run foreign pane sends no keys" "0" "$(grep -c 'send-keys' "$FAKE_TMUX_LOG")"
 
-# --- owner rule ---------------------------------------------------------------------
+# --- run-mode rule - harmless, --auto runs without a question in EVERY mode ----------
 reset "$TMP/idle.txt"; rm -f "$MODES/$SID"
 out="$(H run)"; rc=$?
 check "run without flag -> rc 3" "3" "$rc"
-case "$out" in *"exactly one of --auto or --user-confirmed"*"Nothing was started."*) ok "run without flag message" 0 ;; *) ok "run without flag message ($out)" 1 ;; esac
-out="$(H run --auto --user-confirmed)"; rc=$?
-check "run with both flags -> rc 3" "3" "$rc"
+case "$out" in *"pass --auto"*"Nothing was started."*) ok "run without flag message" 0 ;; *) ok "run without flag message ($out)" 1 ;; esac
+ok "refusal writes no marker" "$([ ! -e "$MARK" ] && echo 0 || echo 1)"
+check "refusal sends no keys" "0" "$(grep -c 'send-keys' "$FAKE_TMUX_LOG")"
 for m in "" active passive; do
     if [ -n "$m" ]; then echo "$m" > "$MODES/$SID"; fi
-    out="$(H run --auto)"; rc=$?
-    check "run --auto in mode '${m:-none}' -> rc 3" "3" "$rc"
+    reset "$TMP/idle.txt"; rm -f "$MARK"
+    out="$(FAKE_DOT_CLEARS_AT=1 H run --auto --delay 0.1 --nudge-wait 1)"; rc=$?
+    check "run --auto in mode '${m:-none}' -> rc 0 (no question needed)" "0" "$rc"
+    wait_status '"status": "woken"'; ok "run --auto in mode '${m:-none}': woken" "$?"
+    grep -q '"mode": "auto"' "$MARK"; ok "run --auto in mode '${m:-none}': marker records mode auto" "$?"
+    check "run --auto in mode '${m:-none}': both reload commands typed" "2" "$(grep -c 'send-keys -t %5 -l /reload-' "$FAKE_TMUX_LOG")"
 done
-rm -f "$MODES/$SID"
-ok "refusals write no marker" "$([ ! -e "$MARK" ] && echo 0 || echo 1)"
-check "refusals send no keys" "0" "$(grep -c 'send-keys' "$FAKE_TMUX_LOG")"
+# the pane guards still apply in an interactive mode - typed user text -> nothing typed
+echo active > "$MODES/$SID"; rm -f "$MARK"; reset "$TMP/typed.txt"
+out="$(H run --auto --delay 0.1 --timeout 1.5)"; rc=$?
+check "interactive --auto with user text in the field: run starts (rc 0)" "0" "$rc"
+wait_status '"status": "failed: not idle'; ok "interactive --auto, user text: worker gives up" "$?"
+check "interactive --auto, user text: no keys sent" "0" "$(grep -c 'send-keys' "$FAKE_TMUX_LOG")"
+# --user-confirmed stays accepted (older callers), also together with --auto
+reset "$TMP/idle.txt"; rm -f "$MARK"
+out="$(FAKE_DOT_CLEARS_AT=1 H run --auto --user-confirmed --delay 0.1 --nudge-wait 1)"; rc=$?
+check "run with both flags -> rc 0" "0" "$rc"
+wait_status '"status": "woken"'; ok "both flags: woken" "$?"
+rm -f "$MODES/$SID" "$MARK"; : > "$LOGF"
 
 # --- worker happy path (autonomous): the first "." starts the turn -------------------
 echo autonomous > "$MODES/$SID"; reset "$TMP/idle.txt"

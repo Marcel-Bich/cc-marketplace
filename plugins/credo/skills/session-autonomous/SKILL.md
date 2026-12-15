@@ -216,7 +216,8 @@ visual verify as human-only. See the credo `verify` skill for the full rule and 
 ### After a plugin update: self-reload first, self-restart (cc-up) only as fallback
 
 A full restart is not always needed. After pushing or receiving a plugin update the
-session itself needs, run `/credo:self-reload` first: `run --auto` (add `--update` when the
+session itself needs, run `/credo:self-reload` first: `run --auto` (harmless, no question in
+any mode; add `--update` when the
 new version is not installed yet), then END THE TURN. Its worker types `/reload-plugins` and
 `/reload-skills` into this session's own tmux pane and then `.` to wake the session (60 s
 fallback re-send). No background work of any kind blocks it. On the woken turn the injected
