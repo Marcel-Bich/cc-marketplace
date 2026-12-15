@@ -1559,6 +1559,14 @@ def unread_stale_days():
     return cfg_int("unread_stale_days", UNREAD_STALE_DAYS, 1, 3650)
 
 
+def evict_order(items):
+    """The order a cap drops unread items in: notices (ack, receipt, retracted; expired
+    ones are capped in their own pool) before real messages, the oldest first among equals
+    (items are in seq order)."""
+    return [i for i in items if i.get("kind") in NOTICE_KINDS] + \
+        [i for i in items if i.get("kind") not in NOTICE_KINDS]
+
+
 def expiry_line(target, sent_at, recipient, reason, where=""):
     """What the sender of a message that expired unread is told (a chat: an `expired` item,
     a session: a silent line)."""
@@ -1621,6 +1629,8 @@ class Replies(object):
         self.on_added = None    # item -> None, after every stored item (federation push)
         self.fed_post = None    # pc: (session, handle, text, kind, at, fid) -> queue a post
         #                         for a chat on the mailbox (item #234)
+        self.pushed_upto = None  # pc: () -> highest seq pushed to the mailbox (#253: a reply
+        #                          for a mailbox chat above it counts as unread)
 
     def _added(self, item):
         if self.on_added:
@@ -1657,12 +1667,18 @@ class Replies(object):
     def recipient(self, i):
         """The recipient group of an item (#253): an identity key (an answer to its message,
         an item owned by it), "to:<agent>" (an item for a configured agent), "*" (an
-        unaddressed item from before #230), or None (an answer for the other bridge, which
-        the federation carries, or one nobody can read any more)."""
+        unaddressed item from before #230), FED_OWNER + handle (pc: an answer for a mailbox
+        chat that is not pushed to the mailbox yet), or None (such an answer once pushed -
+        the mailbox keeps it from then on - or one nobody can read any more)."""
         irt = i.get("in_reply_to")
         if irt or i.get("owner"):
             o = self.owners.get(irt) if irt else i.get("owner")
-            return o if isinstance(o, str) and o and not o.startswith(FED_OWNER) else None
+            if not isinstance(o, str) or not o:
+                return None
+            if o.startswith(FED_OWNER):
+                up = self.pushed_upto() if self.pushed_upto else None
+                return o if isinstance(up, int) and i.get("seq", 0) > up else None
+            return o
         if i.get("to"):
             return "to:%s" % i["to"]
         return "*"
@@ -1681,8 +1697,9 @@ class Replies(object):
 
     def _prune(self, now):
         """Fetched items: today's TTL and cap. Unread items: kept, except past the TTL for a
-        recipient the last sweep found gone, then the oldest beyond the per-recipient cap,
-        then the oldest beyond the total cap - each drop with notices (_expire)."""
+        recipient the last sweep found gone, then those beyond the per-recipient cap, then
+        those beyond the total cap (side notes first, then the oldest messages:
+        evict_order) - each drop with notices (_expire). Expiry notices count apart."""
         unread, rest = [], []
         for i in self.items:
             (unread if self.is_unread(i) else rest).append(i)
@@ -1697,25 +1714,34 @@ class Replies(object):
                     keep.append(i)
             unread = keep
         per = unread_max_per()
-        over = dict((g, n - per) for g, n in
-                    collections.Counter(self.recipient(i) for i in unread).items() if n > per)
-        if over:
-            keep = []
-            for i in unread:   # oldest first: items are stored in seq order
-                g = self.recipient(i)
-                if over.get(g, 0) > 0:
-                    over[g] -= 1
-                    drop.append((i, "cap"))
-                else:
-                    keep.append(i)
-            unread = keep
+        # expiry notices are their own pool (own per-recipient cap, outside the total): a
+        # new one never evicts a real message (no cascade) and is never evicted by them (the
+        # sender always hears of a drop)
+        exp = [i for i in unread if i.get("kind") == "expired"]
+        unread = [i for i in unread if i.get("kind") != "expired"]
+        out = set()
+        for pool in (exp, unread):
+            groups = collections.OrderedDict()
+            for i in pool:
+                groups.setdefault(self.recipient(i), []).append(i)
+            for g, its in groups.items():
+                if len(its) > per:
+                    for i in evict_order(its)[:len(its) - per]:
+                        out.add(i["seq"])
+                        drop.append((i, "cap"))
+        exp = [i for i in exp if i["seq"] not in out]
+        unread = [i for i in unread if i["seq"] not in out]
         total = unread_max_total()
         if len(unread) > total:
-            drop.extend((i, "total") for i in unread[:len(unread) - total])
-            unread = unread[len(unread) - total:]
+            out = set()
+            for i in evict_order(unread)[:len(unread) - total]:
+                out.add(i["seq"])
+                drop.append((i, "total"))
+            unread = [i for i in unread if i["seq"] not in out]
         if drop:
             self._expire(drop, now)
-        kept = set(i["seq"] for i in rest) | set(i["seq"] for i in unread)
+        kept = set(i["seq"] for i in rest) | set(i["seq"] for i in unread) \
+            | set(i["seq"] for i in exp)
         self.items = [i for i in self.items if i["seq"] in kept]
 
     def _expire(self, drop, now):
@@ -1724,7 +1750,9 @@ class Replies(object):
         "before" (nothing reached the recipient)."""
         for i, why in drop:
             g = self.recipient(i)
-            if i.get("kind") not in NOTICE_KINDS:
+            fed = isinstance(g, str) and g.startswith(FED_OWNER)
+            # a mailbox chat (pc, unpushed answer) reads on the mailbox, not here: no count
+            if i.get("kind") not in NOTICE_KINDS and not fed:
                 e = self.expired_for.pop(g, None) or {"n": 0, "oldest": ""}
                 e["n"] = int(e.get("n") or 0) + 1
                 at = i.get("at") if isinstance(i.get("at"), str) else ""
@@ -1752,8 +1780,8 @@ class Replies(object):
                         s["by"] = snd[1] if snd[0] == "key" else FED_OWNER + snd[1]
                     self.sent[mid] = s
             audit("unread_expired", reason=why, message_id=mid, kind=i.get("kind"),
-                  target=identity_handle(g) if g and g != "*" and not g.startswith("to:")
-                  else g)
+                  target=g[len(FED_OWNER):] if fed else identity_handle(g)
+                  if g and g != "*" and not g.startswith("to:") else g)
 
     def take_expired(self, who, holders=None, single=True):
         """The "N older messages expired unread" line for `who` (its own count and those of
@@ -3814,6 +3842,7 @@ class Bridge(object):
         if not is_mailbox():
             self.replies.fed_post = self.fed.queue_post
             self.replies.retract_req = self.retract_session
+            self.replies.pushed_upto = lambda: self.fed.pushed_seq
         self.waiting = collections.Counter()   # identity key -> calls waiting in wait_replies
         self.takeover_pushed = 0.0             # last ntfy about a taken-over agent name
         self.rate = Rate()
@@ -5158,6 +5187,10 @@ class Bridge(object):
         replies.cond held (identity lock order)."""
         if g == "*":
             return True
+        if g.startswith(FED_OWNER):
+            # pc: an unpushed answer for a mailbox chat waits while the pc is linked (the
+            # mailbox judges its own chats); unlinked, it can never be pushed
+            return bool(fed_link() and fed_secret())
         if g.startswith("to:"):
             if g[3:] not in set(a["name"] for a in agents()):
                 return False
@@ -5192,6 +5225,9 @@ class Bridge(object):
             return "the recipient"
         if g.startswith("to:"):
             return g[3:]
+        if g.startswith(FED_OWNER):
+            fp = fed_post_peer(g[len(FED_OWNER):])
+            return "the mailbox chat %s" % (fp["name"] if fp else g[len(FED_OWNER):])
         if self.identities.get(g):
             return self.identities.display_name(g)
         return "handle %s" % identity_handle(g)
@@ -5240,7 +5276,10 @@ class Bridge(object):
             e["recipient"] = {"handle": identity_handle(g),
                               "display_name": self.recipient_label(g)}
         e["to_handle" if snd[0] == "fed_handle" else "session"] = snd[1]
-        return self.fed.queue(e) is not None
+        if self.fed.queue(e) is None:
+            audit("expiry_notice_skipped", message_id=mid, reason="queue full")
+            return False
+        return True
 
     def apply_expiry(self, it):
         """An expiry from the other bridge (type expiry): a message one of this side's chats

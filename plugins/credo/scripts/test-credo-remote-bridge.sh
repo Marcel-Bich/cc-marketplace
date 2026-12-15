@@ -3323,13 +3323,46 @@ with br.replies.cond:
     br.replies._save()
 d = rb.read_json(rb.sp("replies.json"))
 ok("expiry records capped", len(d["expiries"]) <= 2 and len(d["expired_for"]) <= 2)
+# 10. a cap evicts notices (ack, receipt, retracted, expired) before real messages; among
+# equals the oldest goes first (per recipient cap 3, total cap 7)
+r3 = rb.Replies()
+r3.expiries, r3.expired_for = [], {}
+def mk(seq, g, kind):
+    return {"seq": seq, "message_id": "%016x" % (0x2530 * 1000 + seq), "kind": kind,
+            "session": "", "text": "m2 %d" % seq, "t": time.time(), "owner": g,
+            "at": "2001-01-01T00:00:%02dZ" % seq}
+G, H, J, K = "x:m2g", "x:m2h", "x:m2j", "x:m2k"
+r3.items = [mk(1, G, "message"), mk(2, G, "ack"), mk(3, G, "message"), mk(4, G, "receipt"),
+            mk(5, G, "ack")]
+r3._prune(time.time())
+ok("per cap evicts the two oldest notices", [i["seq"] for i in r3.items] == [1, 3, 5])
+r3.items = [mk(1, K, "message"), mk(2, K, "message"), mk(3, K, "message"), mk(4, K, "message")]
+r3._prune(time.time())
+ok("per cap without notices: oldest message", [i["seq"] for i in r3.items] == [2, 3, 4])
+r3.items = [mk(1, G, "retracted"), mk(2, G, "message"), mk(3, G, "message"),
+            mk(4, H, "message"), mk(5, H, "message"), mk(6, H, "message"),
+            mk(7, J, "message"), mk(8, J, "message"), mk(9, J, "receipt")]
+r3.expiries = []
+r3._prune(time.time())
+ok("total cap evicts notices first", [i["seq"] for i in r3.items] == [2, 3, 4, 5, 6, 7, 8])
+ok("evicted notices cause no sender notice", r3.expiries == [])
+# expiry notices are their own pool: never evicted by messages nor evicting them (no
+# cascade, the sender always hears of a drop), bounded by their own per-recipient cap
+r3.items = [mk(1, G, "message"), mk(2, G, "message"), mk(3, G, "message"), mk(4, G, "expired"),
+            mk(5, H, "message"), mk(6, H, "message"), mk(7, H, "message"), mk(8, J, "message"),
+            mk(9, J, "expired")]
+r3._prune(time.time())
+ok("expired notices outside the caps of messages", [i["seq"] for i in r3.items] == list(range(1, 10)))
+r3.items = [mk(n, G, "expired") for n in range(1, 6)]
+r3._prune(time.time())
+ok("expired pool capped per recipient, oldest first", [i["seq"] for i in r3.items] == [3, 4, 5])
 print("\n".join(out))
 EOF
 U253="$(CREDO_REMOTE_BRIDGE_DIR="$TMP/state-u253" python3 "$TMP/unit253.py" "$BRIDGE" "$SID" 2>"$TMP/u253.err")"
 for ln in $U253; do
     case "$ln" in ok_*) pass=$((pass + 1)) ;; *) fail=$((fail + 1)); echo "FAIL: unit253 $ln" ;; esac
 done
-check "unit253 count" 34 "$(printf '%s\n' $U253 | grep -c '^ok_')"
+check "unit253 count" 40 "$(printf '%s\n' $U253 | grep -c '^ok_')"
 grep -q Traceback "$TMP/u253.err" && { echo "unit253 stderr:"; head -n 30 "$TMP/u253.err"; }
 
 # HTTP level: _meta / header / clientInfo reach the identity, labels in the frames

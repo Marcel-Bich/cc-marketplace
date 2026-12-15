@@ -90,9 +90,13 @@ Retention (#253, pc and mailbox alike): an item addressed to a recipient (a chat
 also a linked one, the dot through its agent, a reply to a chat's message) that the
 recipient has not fetched never expires by age, however long the chat does not poll.
 Fetched items keep the 7-day lifetime (newest 500). State stays bounded by caps instead:
-`unread_max_per_recipient` (200) and `unread_max_total` (1000). When a cap is reached, the
-oldest unread item of that recipient (or, for the total cap, the oldest of all) goes, and
-nobody is left in the dark:
+`unread_max_per_recipient` (200) and `unread_max_total` (1000). When a cap is reached, side
+notes go first (acks, read receipts, retraction notices; the oldest first), and only then the
+oldest unread message of that recipient (or, for the total cap, the oldest of all), so real
+messages are never lost to piled-up notices. Expiry notices (kind `expired`) count apart:
+they never push out a message and are never pushed out by one, each recipient keeps at most
+`unread_max_per_recipient` of them (the oldest goes). When a message goes, nobody is left in
+the dark:
 
 - the sender is told: a chat gets an item of kind `expired` on its next `wait_replies`
   ("your message <id> from <time> to <recipient> expired unread: too many unread messages
@@ -111,7 +115,18 @@ nobody is left in the dark:
 A recipient that is gone (dropped from the identity registry, an agent no longer
 configured) or not seen for `unread_stale_days` (90; a linked chat counts as seen) loses
 its unread items older than 7 days, with the same sender notice (reason `gone`). Acks,
-receipts and notices count toward the caps but never cause a notice themselves.
+receipts and notices never cause a notice themselves.
+
+On the pc, a session's answer to a mailbox chat's message counts as unread until the pc has
+pushed it to the mailbox: while the mailbox is unreachable it does not age out after 7 days
+or under the cap of 500 fetched items; only the unread caps apply, with the same silent line
+to the session that wrote it ("... to the mailbox chat <name> expired unread ..."). Once
+pushed, the mailbox keeps it under the same rules. If the pc is unlinked from the mailbox,
+such an answer can never be pushed and goes after 7 days (reason `gone`). A session's `post`
+to a mailbox chat waits in the federation queue instead, which keeps `queue_ttl_hours` and
+tells the session when the post was not delivered. A notice that cannot be queued for the
+other bridge because the federation queue is full is recorded in the audit log
+(`expiry_notice_skipped`, reason `queue full`).
 
 ## Remote identities (one per conversation)
 

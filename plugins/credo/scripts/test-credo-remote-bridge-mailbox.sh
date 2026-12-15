@@ -2024,6 +2024,15 @@ if role == "mailbox":
     p("mb_old_pc", "%s,%s" % (len(fed_items("expiry")) == n0, br.replies.expiries == []))
     # the expiry entry is a control message with its own cap, it never takes the messages' room
     p("mb_ctl", b.fed_class(fed_items("expiry")[0]))
+    # a full control queue: the notice is dropped with an audit line, never silently
+    br.fed.pc_caps = list(b.FED_CAPS)
+    br.fed.queue = lambda e: None
+    sent = br.expiry_notice({"message_id": "2530000000000008", "session": S1, "via": "pc",
+                             "kind": "message", "recipient": key, "reason": "cap"})
+    log = [json.loads(l) for l in open(b.sp("audit.log"))]
+    p("mb_queue_full_audited", "%s,%s" % (sent, any(
+        r.get("event") == "expiry_notice_skipped" and r.get("reason") == "queue full"
+        and r.get("message_id") == "2530000000000008" for r in log)))
 else:
     notes = []
     br.notify_session = lambda sid, text: notes.append((sid, text)) or True
@@ -2072,6 +2081,46 @@ else:
     req, top, ids = br.fed.build()
     p("pc_crosses", any(i.get("type") == "expiry" and i.get("recipient", {}).get("handle") == h
                         for i in req["items"]))
+    # a reply for a mailbox chat that is not pushed yet counts as unread: no age-out while the
+    # mailbox is unreachable, the cap drops it with the session's notice, and after the push
+    # (or once the pc is unlinked) the normal rules apply
+    S2 = "aaaaaaaa-1111-2222-3333-dddddddddddd"
+    mh = "1234abcd"
+    def age(fid, days):
+        with br.replies.cond:
+            for i in br.replies.items:
+                if i.get("message_id") == fid:
+                    i["t"] = time.time() - days * 86400
+            br.replies._save()
+    def s2_lines():
+        return [e["line"] for e in b.read_receipts()["items"] if e["session"] == S2]
+    br.replies.own("2530000000000031", b.FED_OWNER + mh)
+    br.fed.pushed_seq = br.replies.seq
+    u1 = br.replies.add(S2, "to mbx 1", msg_id="2530000000000031", authored=True)["message_id"]
+    age(u1, 8)
+    br.retention_sweep()
+    p("pc_unpushed_kept", held(u1))
+    u2 = br.replies.add(S2, "to mbx 2", msg_id="2530000000000031", authored=True)["message_id"]
+    u3 = br.replies.add(S2, "to mbx 3", msg_id="2530000000000031", authored=True)["message_id"]
+    p("pc_unpushed_cap", "%s,%s,%s" % (held(u1), held(u2), held(u3)))
+    br.drain_expiries()
+    p("pc_unpushed_notice", any(l.startswith("your message %s from " % u1)
+                                and "to the mailbox chat %s expired unread" % mh in l
+                                for l in s2_lines()))
+    p("pc_unpushed_no_local_count", not any(str(g).startswith(b.FED_OWNER)
+                                            for g in br.replies.expired_for))
+    br.fed.pushed_seq = br.replies.seq
+    age(u2, 8)
+    p("pc_pushed_ages_out", "%s,%s" % (held(u2), held(u3)))
+    br.fed.pushed_seq = 0
+    age(u3, 8)
+    b.write_json(b.sp("fed-link.json"), {})
+    b.config(refresh=True)
+    br.retention_sweep()
+    br.drain_expiries()
+    p("pc_unlinked_gone", "%s,%s" % (held(u3), any(l.startswith("your message %s from " % u3)
+                                                  and "the recipient is gone" in l
+                                                  for l in s2_lines())))
 EOF
 for role in pc mailbox; do
     U253="$(CREDO_REMOTE_BRIDGE_DIR="$TMP/u253-$role" CREDO_REMOTE_BRIDGE_ROLE="$role" \
@@ -2081,12 +2130,15 @@ for role in pc mailbox; do
     has "253 keys ($role)" "keys=True" "$U253"
     if [ "$role" = pc ]; then
         for want in "pc_chat_item=True,True" "pc_chat_wording=True" "pc_retract_before=before" \
-                "pc_session_line=True,0" "pc_junk=True" "pc_back_to_mailbox=True,True" "pc_crosses=True"; do
+                "pc_session_line=True,0" "pc_junk=True" "pc_back_to_mailbox=True,True" "pc_crosses=True" \
+                "pc_unpushed_kept=True" "pc_unpushed_cap=False,True,True" "pc_unpushed_notice=True" \
+                "pc_unpushed_no_local_count=True" "pc_pushed_ages_out=False,True" \
+                "pc_unlinked_gone=False,True"; do
             has "253 pc unit $want" "$want" "$U253"
         done
     else
         for want in "mb_cap=False,True" "mb_session_notice=True,True,True" "mb_notice_names_recipient=True" \
-                "mb_recipient_count=1" "mb_chat_notice=True,True" "mb_old_pc=True,True" "mb_ctl=ctl"; do
+                "mb_recipient_count=1" "mb_chat_notice=True,True" "mb_old_pc=True,True" "mb_ctl=ctl" "mb_queue_full_audited=False,True"; do
             has "253 mailbox unit $want" "$want" "$U253"
         done
     fi
