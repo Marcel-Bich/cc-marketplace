@@ -1320,18 +1320,22 @@ class TreeInfo:
 
 
 SLACK = 2.0  # seconds of clock/rounding slack between a parent's and a child's birth
+CREATED_SLACK = 0.01  # #252: only the 3-decimal rounding of a recorded birth time
 
 
 def foreign_inode(st, bt, since, mtime_check=True):
     """Reason when an inode cannot be this session's work: no birth time, born before the
     provenance start (pre-existing data moved in on the same file system), or a modification
     time older than its own birth (moved across file systems, extracted, copied with preserved
-    times). None when it may be own."""
+    times). None when it may be own. mtime_check False (#252, a Bash-created tree): no
+    modification-time rule, and the birth slack shrinks to CREATED_SLACK - since is the recorded
+    birth of the created path on the same clock, so a file born up to SLACK before it and moved
+    in would otherwise pass."""
     if bt is None:
         return "birth time unknown"
     if since is None:
         return "no recorded provenance start"
-    if bt < since - SLACK:
+    if bt < since - (SLACK if mtime_check else CREATED_SLACK):
         return "older than the session's entry (pre-existing data moved in)"
     if mtime_check and st.st_mtime < bt - SLACK and not stat.S_ISLNK(st.st_mode):
         return "modification time older than its birth (moved across file systems or extracted)"

@@ -459,7 +459,8 @@ def read_windows(wl, since):
                     continue
                 first = buf[nl + 1:].split(b"\n", 1)[0].split()
                 try:
-                    if len(first) == 3 and float(first[2]) < since - WINDOW_ORDER_S:
+                    # 3 fields: windows.log; 4: windows-info.log (#252, same leading fields)
+                    if len(first) in (3, 4) and float(first[2]) < since - WINDOW_ORDER_S:
                         break
                 except ValueError:
                     pass
