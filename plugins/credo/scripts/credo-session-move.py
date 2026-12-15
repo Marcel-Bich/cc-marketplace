@@ -81,7 +81,8 @@ Subcommands (every one re-plans from scratch, nothing is cached between calls)
           is gone, the verify manifest exists and the target transcript is a regular
           file, the session is reported as "already cleaned up" with its leftovers (the
           manifest items still in the source), exit 0. A script is written only for
-          those leftovers, under the same rules as above (files and dirs an earlier
+          those leftovers (each must be found again by the session scan), under the same
+          rules as above (files and dirs an earlier
           cleanup already removed are not counted as gone); no leftovers prints
           "nothing to do" and writes no script. Source and target transcript both gone
           (or no manifest) still refuses.
@@ -1399,8 +1400,17 @@ def finished_session(source, target, tok):
         ent["error"] = ("session %s: the source and the target transcript are both gone "
                         "(no regular file %s) - nothing proves the move worked" % (sid, dst))
         return ent
-    ent["leftovers"] = [os.path.join(source, r) for r in man["items"]
-                        if os.path.lexists(os.path.join(source, r))]
+    left = [r for r in man["items"] if os.path.lexists(os.path.join(source, r))]
+    # The manifest alone is no proof that a leftover belongs to this session: like the
+    # fresh plan of a normal session, every leftover must be found again by the scan (or be
+    # the session's projects/<slug>/<id>/ dir).
+    known = set(scan(source, sid)[0]) | {os.path.join("projects", rels[0].split(os.sep)[1], sid)}
+    stray = [r for r in left if r not in known]
+    if stray:
+        ent["error"] = ("%s: manifest item(s) not in the fresh plan of this session: %s"
+                        % (sid, ", ".join(stray)))
+        return ent
+    ent["leftovers"] = [os.path.join(source, r) for r in left]
     return ent
 
 

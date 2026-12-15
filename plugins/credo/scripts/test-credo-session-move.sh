@@ -47,7 +47,8 @@
 #   - a finished move (source transcript gone, manifest + target transcript present):
 #     "already cleaned up" with the leftovers, exit 0, script only for leftovers under the
 #     same rules (changed / new refuses, missing target kept, partly removed dir ok, live
-#     outside the target refuses), caption through the manifest title, nothing left ->
+#     outside the target refuses, a leftover the session scan does not find refuses),
+#     caption through the manifest title, nothing left ->
 #     "nothing to do" without a script; both transcripts gone, no manifest or a symlinked
 #     target transcript still refuse; mixed with a normal session in one call
 #   - a file name holding a second full session id is BLOCKED; a stale verify manifest
@@ -1207,6 +1208,17 @@ mv "$DST_M/credo/session-move/$S1.json" "$TMP/fin-manifest"
 run cleanup-script --source "$SRC_M" --target "$DST_M" "$S1" --user-confirmed
 ok "finished: no manifest -> REFUSED no transcript as before (got $RC: $OUT)" "$([ "$RC" = 1 ] && has "$OUT" "REFUSED" && has "$OUT" "no transcript" && echo 0 || echo 1)"
 mv "$TMP/fin-manifest" "$DST_M/credo/session-move/$S1.json"
+
+# a manifest item the session scan never plans (a backup name) is refused, not trusted
+cp "$DST_M/credo/session-move/$S1.json" "$TMP/fin-manifest-orig"
+printf 'bak' > "$SRC_M/tasks/$S1.backup"
+printf 'bak' > "$DST_M/tasks/$S1.backup"
+"$PY" -c 'import json,sys,hashlib;p,f,r=sys.argv[1:4];d=json.load(open(p));b=open(f,"rb").read();h=hashlib.sha256(b).hexdigest();d["items"].append(r);d["files"].append({"path":f,"size":len(b),"dst_size":len(b),"sha256":h,"dst_sha256":h});json.dump(d,open(p,"w"))' "$DST_M/credo/session-move/$S1.json" "$SRC_M/tasks/$S1.backup" "tasks/$S1.backup"
+run cleanup-script --source "$SRC_M" --target "$DST_M" "$S1" --user-confirmed
+ok "finished: a leftover outside the session's fresh scan -> refused (got $RC: $OUT)" "$([ "$RC" = 1 ] && has "$OUT" "not in the fresh plan" && echo 0 || echo 1)"
+mv "$TMP/fin-manifest-orig" "$DST_M/credo/session-move/$S1.json"
+mv "$SRC_M/tasks/$S1.backup" "$TMP/fin-bak-src"
+mv "$DST_M/tasks/$S1.backup" "$TMP/fin-bak-dst"
 
 # a finished and a normal session in one call; a symlinked target transcript proves nothing
 mk_mini "$TMP/mini-mixed"
