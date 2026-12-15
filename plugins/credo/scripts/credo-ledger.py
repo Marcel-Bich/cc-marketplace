@@ -75,6 +75,7 @@ try:
     import shlex
     import stat
     import time
+    import urllib.parse
 
     HERE = os.path.dirname(os.path.abspath(__file__))
     sys.path.insert(0, HERE)
@@ -87,6 +88,7 @@ WRITE_TOOLS = ("Write", "Edit", "MultiEdit", "NotebookEdit")
 MARK_STALE_S = 6 * 3600
 WINDOW_KEEP_S = 3600
 WINDOW_ORDER_S = 60  # windows.log is appended in close order only roughly (t1 is taken before the lock)
+CALL_TARGETS_MAX = 32  # #252: named targets kept per call; more make the call "unknown" (fail-safe)
 
 
 def deny(reason):
@@ -316,6 +318,8 @@ def pre(data):
                 return  # an existing file: nothing to record, no mark needed
             info["new"] = new
             info["file"] = os.path.abspath(target)
+            # #252: what this call may create, for other sessions' ambiguity check (call_info)
+            info.update({"c": data.get("cwd") or "", "t": [info["file"], new], "k": True})
     elif tool == "Bash":
         st = L.session_tmp(sid)
         if os.path.isdir(L.tmp_base()) and not os.path.isdir(st):
@@ -335,6 +339,20 @@ def pre(data):
                 created.append([top, kind, p])
         if created:
             info["created"] = created[:64]
+        # #252: the literal paths this call may create (creation targets, their topmost missing
+        # parts, write and mv targets), for other sessions' ambiguity check. "k" (known): only
+        # when the command names such targets and has no cd / pushd; else a creation of another
+        # session in this call's cwd tree counts as ambiguous (fail-safe, see could_create)
+        named = set(W.write_targets(command)) | {c[0] for c in created} | {c[2] for c in created}
+        named |= {p for p, _ in W.creation_targets(command, data.get("cwd") or "")}
+        for _, dest, _ in W.literal_moves(command, data.get("cwd") or ""):
+            named.add(dest)
+        complete = len(named) <= CALL_TARGETS_MAX
+        named = sorted(named)[:CALL_TARGETS_MAX]
+        cd = W.has_cd(command)
+        dirs = W.cd_dirs(command, data.get("cwd") or "") if cd else []
+        info.update({"c": data.get("cwd") or "", "t": named, "k": bool(named) and complete and not cd,
+                     "cd": dirs is None or len(dirs) > 8, "d": (dirs or [])[:8]})
         # #248, who calls the cleanup helper (Claude Code's agent_id, absent for the main agent)
         for args in W.helper_calls(command):
             L.write_ticket(sid, args, data.get("agent_id") or "")
@@ -399,8 +417,9 @@ def take_mark(sid, tuid):
         return None, None
 
 
-def open_marks(t_now, skip_sid=None):
-    """[(sid, t0)] of the open (not stale) tool-call marks of all sessions except skip_sid."""
+def open_marks(t_now, skip_sid=None, with_files=False):
+    """[(sid, t0)] of the open (not stale) tool-call marks of all sessions except skip_sid
+    (with_files: (sid, t0, mark file))."""
     out = []
     base = os.path.join(L.state_dir(), "marks")
     try:
@@ -415,7 +434,7 @@ def open_marks(t_now, skip_sid=None):
                 except ValueError:
                     continue
                 if t_now - t0 < MARK_STALE_S:
-                    out.append((o, t0))
+                    out.append((o, t0) if not with_files else (o, t0, os.path.join(base, o, n)))
         except OSError:
             continue
     return out
@@ -465,24 +484,97 @@ def other_windows(sid, t_now, t0=None):
     return out
 
 
-def close_window(sid, t0, t1):
-    wl = os.path.join(L.state_dir(), "windows.log")
+def _append_window(wl, line, t1, fields):
+    with L.Locked(wl):
+        if os.path.exists(wl) and os.path.getsize(wl) > 262144:
+            # prune old windows, but never one a still-open call (any session) may need:
+            # its post reads every window closed after its own t0
+            cut = min([t1 - WINDOW_KEEP_S] + [m - L.SLACK - WINDOW_ORDER_S
+                                               for _, m in open_marks(t1)])
+            with open(wl, encoding="utf-8") as fh:
+                keep = [ln for ln in fh.read().splitlines()
+                        if len(ln.split()) == fields and float(ln.split()[2]) > cut]
+            with open(wl, "w", encoding="utf-8") as fh:
+                fh.write("".join(k + "\n" for k in keep))
+        with open(wl, "a", encoding="utf-8") as fh:
+            fh.write(line + "\n")
+
+
+def close_window(sid, t0, t1, info=None):
+    """Append the closed call window to windows.log ("sid t0 t1", the format every credo version
+    reads) and, #252, what the call may have created to windows-info.log ("sid t0 t1 <json>",
+    URL-quoted), which could_create reads."""
     try:
-        with L.Locked(wl):
-            if os.path.exists(wl) and os.path.getsize(wl) > 262144:
-                # prune old windows, but never one a still-open call (any session) may need:
-                # its post reads every window closed after its own t0
-                cut = min([t1 - WINDOW_KEEP_S] + [m - L.SLACK - WINDOW_ORDER_S
-                                                   for _, m in open_marks(t1)])
-                with open(wl, encoding="utf-8") as fh:
-                    keep = [ln for ln in fh.read().splitlines()
-                            if len(ln.split()) == 3 and float(ln.split()[2]) > cut]
-                with open(wl, "w", encoding="utf-8") as fh:
-                    fh.write("".join(k + "\n" for k in keep))
-            with open(wl, "a", encoding="utf-8") as fh:
-                fh.write("%s %.6f %.6f\n" % (sid, t0, t1))
+        _append_window(os.path.join(L.state_dir(), "windows.log"), "%s %.6f %.6f" % (sid, t0, t1), t1, 3)
+        if isinstance(info, dict) and "c" in info:
+            js = json.dumps({"c": info.get("c"), "t": info.get("t") or [], "k": bool(info.get("k")),
+                             "cd": bool(info.get("cd")), "d": info.get("d") or []},
+                            separators=(",", ":"))
+            _append_window(os.path.join(L.state_dir(), "windows-info.log"),
+                           "%s %.6f %.6f %s" % (sid, t0, t1, urllib.parse.quote(js, safe="")), t1, 4)
     except (OSError, ValueError):
         pass
+
+
+def other_calls(sid, t_now, t0=None):
+    """[(sid, t0, t1, info)] like other_windows, with what each call may have created (#252):
+    the mark file of an open call, the windows-info.log line of a closed one; info None when it
+    is unknown (an older credo version, an unreadable mark)."""
+    out = []
+    for o, m, f in open_marks(t_now, sid, with_files=True):
+        try:
+            with open(f, encoding="utf-8") as fh:
+                info = json.load(fh)
+        except (OSError, ValueError):
+            info = None
+        out.append((o, m, t_now + 1, info if isinstance(info, dict) and "c" in info else None))
+    since = t_now - WINDOW_KEEP_S if t0 is None else t0 - L.SLACK
+    infos = {}
+    for line in read_windows(os.path.join(L.state_dir(), "windows-info.log"), since):
+        parts = line.split()
+        if len(parts) == 4:
+            try:
+                infos[(parts[0], parts[1])] = json.loads(urllib.parse.unquote(parts[3]))
+            except ValueError:
+                continue
+    for line in read_windows(os.path.join(L.state_dir(), "windows.log"), since):
+        parts = line.split()
+        if len(parts) == 3 and parts[0] != sid:
+            try:
+                out.append((parts[0], float(parts[1]), float(parts[2]), infos.get((parts[0], parts[1]))))
+            except ValueError:
+                continue
+    return out
+
+
+_TREES = {}
+
+
+def could_create(info, path):
+    """True when another session's call with this info may have created path (#252): its named
+    targets hold path, an ancestor or a descendant of it; or, fail-safe, it named no complete set
+    of targets and path lies in the tree of its cwd or of a literal cd / pushd dir of the command
+    (the git work tree there, else the dir); or it changed into a dir that is not literal; or
+    nothing is known about it (info None, an older credo version)."""
+    if not isinstance(info, dict):
+        return True
+    for q in info.get("t") or []:
+        if isinstance(q, str) and any(L.is_under(path, r) or L.is_under(r, path) for r in (q, L.real_target(q) or q)):
+            return True
+    if info.get("cd"):
+        return True  # it changed into a directory we cannot name: it may have worked anywhere
+    if info.get("k"):
+        return False
+    cwd = info.get("c")
+    if not isinstance(cwd, str) or not os.path.isabs(cwd):
+        return True
+    for d in [cwd] + [x for x in info.get("d") or [] if isinstance(x, str) and os.path.isabs(x)]:
+        if d not in _TREES:
+            real = os.path.realpath(d)
+            _TREES[d] = L.git_top(real)[0] or real
+        if L.is_under(path, _TREES[d]) or L.is_under(path, d):
+            return True
+    return False
 
 
 # --------------------------------------------------------------------------- scanning
@@ -654,14 +746,24 @@ def target_files(absent, roots, t0, t1):
     return found
 
 
-def created_records(created, t0, t1, agent_id, windows):
+def ambiguous_created(path, btime, calls):
+    """#252: the other sessions whose call was open at btime AND could have created path
+    (could_create); a parallel call of an unrelated session elsewhere does not count."""
+    if btime is None:
+        return []
+    return sorted({s for s, a, b, info in calls if a <= btime <= b and could_create(info, path)})
+
+
+def created_records(created, t0, t1, agent_id, calls):
     """#252: records for the topmost paths the creating commands of the call made ([top, kind,
     target] from pre, where top was missing). Each must now exist as a directory or regular file
     of this user, with a birth time inside the call window. On a Windows drive (drvfs has no birth
     time) a regular file counts when its change time lies inside the window (per-file fallback);
     a directory there is recorded without a birth time and stays report-only. Never recorded:
     ~/.claude*, the state and keep dirs, the session dirs, a symlink, a FUSE or network mount. A
-    birth while another credo session had a tool call open marks the record ambiguous (#248).
+    birth while another credo session had a tool call open that could have created the same path
+    (could_create: it named the path, an ancestor or a descendant, or named nothing and runs in
+    the same cwd tree, or is unknown) marks the record ambiguous.
     The paths are only stat-ed here, never walked."""
     groups = {}
     for item in created or []:
@@ -695,7 +797,7 @@ def created_records(created, t0, t1, agent_id, windows):
         elif not t0 <= bt <= t1 + 1:
             continue
         rec = L.make_record(path, st, "Bash", "created", "created", agent_id,
-                            ambiguous_for(bt if bt is not None else st.st_ctime, windows), bt)
+                            ambiguous_created(path, bt if bt is not None else st.st_ctime, calls), bt)
         rec["created_by"] = g["kinds"][0]
         clones = sorted({os.path.join(path, os.path.relpath(c, top)) if c != top else path
                          for c in g["clones"] if L.is_under(c, top)})
@@ -735,7 +837,7 @@ def post(data):
     t1 = time.time()
     agent_id = data.get("agent_id")
     cwd = data.get("cwd") or os.getcwd()
-    close_window(sid, t0, t1)
+    close_window(sid, t0, t1, info)
     if tool in WRITE_TOOLS:
         # Only the written FILE is evidence (born after t0, a regular file); a directory the
         # Write created on the way is recorded as report-only "write-parent". Nothing born
@@ -792,7 +894,8 @@ def post(data):
     for src, dst in (info or {}).get("moves") or []:
         L.move_tree_entries(sid, src, dst)  # #248, own entries follow a literal mv / git mv
     roots = temp_scan_roots(cwd)
-    recs += created_records((info or {}).get("created"), t0, t1, agent_id, windows)  # #252
+    calls = other_calls(sid, t1, t0) if (info or {}).get("created") else []
+    recs += created_records((info or {}).get("created"), t0, t1, agent_id, calls)  # #252
     done = {r["path"] for r in recs}
     for root in roots:
         found = [f for f in scan_root(root, t0, t1) if f[0] not in done]

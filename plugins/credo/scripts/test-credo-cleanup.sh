@@ -1225,6 +1225,87 @@ contains "a creation while another session had a call open is ambiguous" '"ambig
 o="$(helper own-rm "$D/amb252")"
 contains "an ambiguous creation is report-only" "created while another credo session had a tool call open" "$o"
 check "the ambiguous dir kept" yes "$(exists "$D/amb252")"
+# only a parallel call that could have made the SAME path counts (its pre mark names the path, an
+# ancestor or a descendant; or it named nothing and runs in the same cwd tree; or it is unknown)
+SBP="bbbbbbbb-0000-4000-8000-0000000000aa"
+OTHER_TREE="$TMP/other-tree"; mkdir -p "$OTHER_TREE"
+other_pre() { # <tool use id> <cwd> <command> : the PreToolUse hook of another session (its call stays open)
+    printf '{"session_id":"%s","tool_name":"Bash","tool_use_id":"%s","cwd":"%s","tool_input":%s}' \
+        "$SBP" "$1" "$2" "$(cmdjson "$3")" | python3 -I "$SHIM" "$OVJ" "$LEDGER" pre >/dev/null
+}
+other_post() { # <tool use id> <cwd> <command>
+    printf '{"session_id":"%s","tool_name":"Bash","tool_use_id":"%s","cwd":"%s","tool_input":%s}' \
+        "$SBP" "$1" "$2" "$(cmdjson "$3")" | python3 -I "$SHIM" "$OVJ" "$LEDGER" post >/dev/null
+}
+other_pre tuP1 "$OTHER_TREE" "mkdir -p $OTHER_TREE/build && curl -o $OTHER_TREE/m.bin https://example.invalid/m"
+contains "the other session's mark names its targets" "$OTHER_TREE/m.bin" "$(cat "$TMP/state/marks/$SBP/"*_tuP1)"
+real_call "mkdir $D/par252a"
+check "a parallel unrelated session: recorded as ours" 0 "$(rec_of "$D/par252a" | grep -c ambiguous)"
+o="$(helper own-rm "$D/par252a")"
+contains "and removable" "removed $D/par252a" "$o"
+other_pre tuP2 "$OTHER_TREE" "wget -q -P $D/par252b/dl https://example.invalid/x"
+real_call "mkdir $D/par252b"
+contains "a parallel session naming a path below it: ambiguous" "\"ambiguous\": [\"$SBP\"]" "$(rec_of "$D/par252b")"
+other_pre tuP3 "$OTHER_TREE" "git clone -q https://example.invalid/r $D/par252c"
+real_call "mkdir $D/par252c"
+contains "a parallel session naming the same path: ambiguous" "\"ambiguous\": [\"$SBP\"]" "$(rec_of "$D/par252c")"
+other_pre tuP4 "$D" "./fetch-models.sh"
+real_call "mkdir $D/par252d"
+contains "an unparsed parallel command in the same tree: ambiguous" "\"ambiguous\": [\"$SBP\"]" "$(rec_of "$D/par252d")"
+other_post tuP4 "$D" "./fetch-models.sh"
+other_pre tuP5 "$OTHER_TREE" "cd $D && mkdir -p x && ./fetch.sh"
+real_call "mkdir $D/par252e"
+contains "a command with cd (it may work anywhere): ambiguous (fail-safe)" "\"ambiguous\": [\"$SBP\"]" "$(rec_of "$D/par252e")"
+other_post tuP5 "$OTHER_TREE" "cd $D && mkdir -p x && ./fetch.sh"
+other_pre tuP7 "$OTHER_TREE" "cd $OTHER_TREE/sub && ./fetch.sh"
+real_call "mkdir $D/par252j"
+check "a command with a literal cd into another tree: recorded as ours" 0 "$(rec_of "$D/par252j" | grep -c ambiguous)"
+contains "  (that record exists)" "\"evidence\": \"created\"" "$(rec_of "$D/par252j")"
+other_post tuP7 "$OTHER_TREE" "true"
+other_pre tuP8 "$OTHER_TREE" "cd \$WORKDIR && ./fetch.sh"
+real_call "mkdir $D/par252k"
+contains "a command with cd into a variable: ambiguous (fail-safe)" "\"ambiguous\": [\"$SBP\"]" "$(rec_of "$D/par252k")"
+other_post tuP8 "$OTHER_TREE" "true"
+other_pre tuP6 "$OTHER_TREE" "./fetch.sh"
+real_call "mkdir $D/par252f"
+check "an unparsed command in another tree: recorded as ours" 0 "$(rec_of "$D/par252f" | grep -c ambiguous)"
+contains "  (that record exists)" "\"evidence\": \"created\"" "$(rec_of "$D/par252f")"
+other_post tuP6 "$OTHER_TREE" "./fetch.sh"
+for id in tuP1 tuP2 tuP3; do other_post "$id" "$OTHER_TREE" "true"; done
+# closed windows: the info line counts like an open mark; a window without info (an older credo) is unknown
+N=$((N + 1)); cj="$(cmdjson "mkdir $D/par252g")"
+hook pre Bash "$cj"; sleep 0.05; mkdir "$D/par252g"; sleep 0.05
+python3 -c '
+import json, sys, time, urllib.parse
+st, path, other = sys.argv[1:4]
+t = time.time()
+info = urllib.parse.quote(json.dumps({"c": "/elsewhere", "t": [path + "/deeper"], "k": True}, separators=(",", ":")), safe="")
+open(st + "/windows.log", "a").write("%s %.6f %.6f\n" % (other, t - 5, t))
+open(st + "/windows-info.log", "a").write("%s %.6f %.6f %s\n" % (other, t - 5, t, info))
+' "$TMP/state" "$D/par252g" "$SBP"
+hook post Bash "$cj"; tx_bash_cwd "mkdir $D/par252g" ok "$R"
+contains "a closed window naming a descendant: ambiguous" "\"ambiguous\": [\"$SBP\"]" "$(rec_of "$D/par252g")"
+N=$((N + 1)); cj="$(cmdjson "mkdir $D/par252h")"
+hook pre Bash "$cj"; sleep 0.05; mkdir "$D/par252h"; sleep 0.05
+python3 -c '
+import sys, time
+t = time.time()
+open(sys.argv[1] + "/windows.log", "a").write("cccccccc-0000-4000-8000-0000000000ab %.6f %.6f\n" % (t - 5, t))
+' "$TMP/state"
+hook post Bash "$cj"
+contains "a closed window without info (older credo): ambiguous (fail-safe)" "cccccccc-0000-4000-8000-0000000000ab" "$(rec_of "$D/par252h")"
+N=$((N + 1)); cj="$(cmdjson "mkdir $D/par252i")"
+hook pre Bash "$cj"; sleep 0.05; mkdir "$D/par252i"; sleep 0.05
+python3 -c '
+import json, sys, time, urllib.parse
+t = time.time()
+info = urllib.parse.quote(json.dumps({"c": "/elsewhere", "t": ["/elsewhere/out"], "k": True}, separators=(",", ":")), safe="")
+open(sys.argv[1] + "/windows.log", "a").write("cccccccc-0000-4000-8000-0000000000ac %.6f %.6f\n" % (t - 5, t))
+open(sys.argv[1] + "/windows-info.log", "a").write("cccccccc-0000-4000-8000-0000000000ac %.6f %.6f %s\n" % (t - 5, t, info))
+' "$TMP/state"
+hook post Bash "$cj"
+check "a closed unrelated window: recorded as ours" 0 "$(rec_of "$D/par252i" | grep -c ambiguous)"
+contains "  (that record exists)" "\"evidence\": \"created\"" "$(rec_of "$D/par252i")"
 # the transcript must hold the successful call
 real_call "mkdir $D/notx252" "$CW" none
 real_call "mkdir $D/err252" "$CW" error

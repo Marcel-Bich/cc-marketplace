@@ -155,7 +155,9 @@ this), and the helper deletes only in these places:
   `huggingface-cli download --local-dir`, `tar -x -C`, `unzip -d`, `7z x -o` and `cmake -B`. The
   path is a literal word of the command (absolute, or relative without a `cd` in the command; never
   through a variable, glob or `~`), the pre hook saw it missing, it was born during the call as a
-  dir or regular file of this user while no other credo session had a tool call open, and the
+  dir or regular file of this user while no other credo session had a tool call open that could
+  have made the same path (it named that path, an ancestor or a descendant, or named nothing and
+  works in the same tree, or is unknown), and the
   transcript holds the successful call. Such a directory counts as own as a whole. Everything
   inside (also what python or a later call put there) goes with it, when nothing inside is older
   than the directory's birth, belongs to another user, is a mount or another file system, or is a

@@ -21,6 +21,7 @@ Layout (all local, never versioned):
     ledger/<session_id>.jsonl   append-only records and events (removed, moved)
     marks/<session_id>/<t0>_<tool_use_id>   time marks of running tool calls
     windows.log                 closed tool-call windows of all sessions (ambiguity check)
+    windows-info.log            #252: what each closed call may have created ("sid t0 t1 <json>")
     jobs/                       background scan jobs
     cleanup.log                 every removal, refusal and failure
     stamps/                     once-per-day / once-per-hour markers

@@ -22,3 +22,8 @@ bump: minor
   session and threshold; the main agent gets it with its next tool call
 - The safety, items, orchestration, session-autonomous and wsl-env skills tell agents to clean up own downloads,
   venvs, clones and extracted archives with own-rm at the end of an item or run
+- A creation counts as ambiguous only when another credo session's call open at its birth could
+  have made the same path: it named the path, an ancestor or a descendant (pre marks of open
+  calls, the new `windows-info.log` for closed ones), or it named no complete set of targets and
+  the path lies in the tree of its cwd or a literal `cd` dir; a non-literal `cd` or a call of an
+  older credo version (no info) stays ambiguous

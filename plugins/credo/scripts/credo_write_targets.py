@@ -530,6 +530,47 @@ def creation_targets(command, cwd=None):
     return sorted(found)
 
 
+def has_cd(command):
+    """True when the command changes its directory (cd / pushd) or cannot be parsed."""
+    if not isinstance(command, str) or not command:
+        return False
+    cmds = _commands(command)
+    if not cmds:
+        return True
+    g = _guard()
+    return any(g.basename((g.strip_prefix(c.words) or [""])[0]) in ("cd", "pushd") for c in cmds)
+
+
+def cd_dirs(command, cwd=None):
+    """The literal directories the command changes into (cd / pushd; bare cd = $HOME), resolved
+    like creation targets (relative ones against cwd and the previous cd); None when one of them is
+    not literal (a variable, cd -, ~user) or the command cannot be parsed (#252: the other session's
+    call may then have worked anywhere)."""
+    if not isinstance(command, str) or not command:
+        return []
+    cmds = _commands(command)
+    if not cmds:
+        return None
+    g = _guard()
+    out, here = [], cwd
+    for c in cmds:
+        words = g.strip_prefix(c.words)
+        if not words or g.basename(words[0]) not in ("cd", "pushd"):
+            continue
+        args = [a for a in words[1:] if a not in ("-L", "-P", "--")]
+        if not args:
+            target = os.path.expanduser("~")
+        elif args[0].startswith("~/") or args[0] == "~":
+            target = os.path.expanduser(args[0])
+        else:
+            target = _resolve(args[0], here, False)
+        if not target:
+            return None
+        out.append(os.path.normpath(target))
+        here = out[-1]
+    return out
+
+
 def uses_mktemp(command):
     """True when the command calls mktemp (its output is unknown before the call)."""
     return isinstance(command, str) and re.search(r"(^|[^A-Za-z0-9_.-])mktemp\b", command) is not None
