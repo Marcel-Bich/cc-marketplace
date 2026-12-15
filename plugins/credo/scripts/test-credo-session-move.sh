@@ -37,6 +37,10 @@
 #     transcript) does not keep the source; a missing, symlinked or emptied target does
 #   - control characters in a custom title or a slug are never printed raw in the text
 #     plan (escaped, with a warning)
+#   - resumed in the target with peer-bridge mirror pid files elsewhere (symlinked sessions
+#     dir counted once), the negative cases (live in the source, mirror naming another
+#     origin, target transcript not written, source transcript grew, shared sessions dir in
+#     ps mode); manifest items gone from both profiles skipped; telemetry queue files SKIPPED
 #   - liveness details: credoPeerBridge pid files are holders, credoPeerLan mirrors are
 #     skipped, a non-positive procStart is unknown (live), the /proc test seam needs
 #     CREDO_SESSION_MOVE_TEST=1, unreadable / invalid pid files are listed as WARNING
@@ -953,6 +957,166 @@ mv "$DST_M/dogma/session-dirs/$S1" "$TMP/rule-keep-dogma"
 ln -s "$TMP/rule-keep-dogma" "$DST_M/dogma/session-dirs/$S1"
 run cleanup-script --source "$SRC_M" --target "$DST_M" "$S1" --user-confirmed
 ok "rule: target replaced by a symlink outside the source -> cleanup refused, source stays (got $RC: $OUT)" "$([ "$RC" = 1 ] && has "$OUT" "dogma/session-dirs/$S1" && echo 0 || echo 1)"
+
+# ---------------------------------------------------------------------------
+# 8. resumed in the target while a peer-bridge mirror of its pid file sits in the source
+#    (and in a sibling profile whose sessions/ is a symlink to the source's). The holder
+#    counts as resumed in the target: native pid file in the target, every mirror points
+#    back to the target, the process runs with the target as CLAUDE_CONFIG_DIR (when
+#    readable), the target transcript was written since the copy and the source is
+#    unchanged since the verify
+# ---------------------------------------------------------------------------
+# a harmless sleeper with CLAUDE_CONFIG_DIR=$1 (plain python argv, so only pid files name the id)
+sleeper_cfg() {
+    ( export CLAUDE_CONFIG_DIR="$1"; exec "$PY" -c 'import time; time.sleep(600)' ) &
+    SPID=$!; PIDS="$PIDS $SPID"
+    for _ in $(seq 1 50); do
+        tr '\0' ' ' < "/proc/$SPID/cmdline" 2>/dev/null | grep -q "time.sleep" && break
+        sleep 0.1
+    done
+}
+native_pid() { # dir pid -> compact pid file as the CLI writes it
+    printf '{"pid":%s,"sessionId":"%s","cwd":"/home/myuser/proj-m","procStart":"%s","peerFeatures":["notify_idle","reply_across_default_dirs"]}' \
+        "$2" "$S1" "$(ticks_of "$2")" > "$1/sessions/$2.json"
+}
+mirror_pid() { # dir pid from -> pretty-printed peer-bridge mirror of the same descriptor
+    printf '{"pid": %s, "sessionId": "%s", "cwd": "/home/myuser/proj-m", "procStart": "%s", "peerFeatures": ["notify_idle", "reply_across_default_dirs"], "credoPeerBridge": true, "credoPeerBridgeFrom": "%s"}' \
+        "$2" "$S1" "$(ticks_of "$2")" "$3" > "$1/sessions/$2.json"
+}
+mk_mini "$TMP/mini-mirror"
+MM_T="$DST_M/projects/-home-myuser-proj-m/$S1.jsonl"
+MM_S="$SRC_M/projects/-home-myuser-proj-m/$S1.jsonl"
+mkdir -p "$SRC_M/sessions" "$DST_M/sessions" "$TMP/mini-mirror/.claude-z"
+ln -s "$SRC_M/sessions" "$TMP/mini-mirror/.claude-z/sessions"
+run copy --source "$SRC_M" --target "$DST_M" "$S1"
+ok "mirror: copy + verify green (got $RC: $OUT)" "$([ "$RC" = 0 ] && echo 0 || echo 1)"
+cp -p "$MM_T" "$TMP/mm-copy.jsonl"
+printf '\n{"type":"user","message":"after resume"}' >> "$MM_T"   # the resumed session writes in the target
+
+sleeper_cfg "$DST_M"
+native_pid "$DST_M" "$SPID"
+mirror_pid "$SRC_M" "$SPID" "$DST_M"
+run plan --source "$SRC_M" --target "$DST_M" "$S1" --json
+jck "len(d['sessions'][0]['live'])==1 and d['sessions'][0]['live'][0]['how'].count('pid file')==2 and '.claude-z' not in d['sessions'][0]['live'][0]['how']"
+ok "mirror: symlinked sessions dir counted once (one holder, two distinct pid files)" $?
+run plan --source "$SRC_M" --target "$DST_M" "$S1"
+ok "mirror: the plan still refuses while the session is live (got $RC)" "$([ "$RC" = 1 ] && has "$OUT" "session is live" && echo 0 || echo 1)"
+run cleanup-script --source "$SRC_M" --target "$DST_M" "$S1" --user-confirmed --json
+ok "mirror: resumed in the target with a mirror in the source -> cleanup generated (got $RC: $OUT)" "$([ "$RC" = 0 ] && jck "d['ok'] and d['files']>=1" && echo 0 || echo 1)"
+runx CREDO_SESSION_MOVE_PROC_ROOT="$TMP/noproc" -- cleanup-script --source "$SRC_M" --target "$DST_M" "$S1" --user-confirmed
+ok "mirror: ps mode, native pid file only in the target -> cleanup generated (got $RC: $OUT)" "$([ "$RC" = 0 ] && echo 0 || echo 1)"
+
+# the target transcript not written since the copy: not proven resumed -> refused
+cp -p "$MM_T" "$TMP/mm-resumed.jsonl"
+cp -p "$TMP/mm-copy.jsonl" "$MM_T"
+run cleanup-script --source "$SRC_M" --target "$DST_M" "$S1" --user-confirmed
+ok "mirror: target transcript unchanged since the copy -> refused (got $RC: $OUT)" "$([ "$RC" = 1 ] && has "$OUT" "not written since the copy" && echo 0 || echo 1)"
+cp -p "$TMP/mm-resumed.jsonl" "$MM_T"
+# the source transcript grew (still written there) -> refused
+cp -p "$MM_S" "$TMP/mm-src.jsonl"
+printf '\n{"type":"user"}' >> "$MM_S"
+run cleanup-script --source "$SRC_M" --target "$DST_M" "$S1" --user-confirmed
+ok "mirror: source transcript grew -> refused (got $RC: $OUT)" "$([ "$RC" = 1 ] && has "$OUT" "changed in the source" && echo 0 || echo 1)"
+cp -p "$TMP/mm-src.jsonl" "$MM_S"
+# a mirror that points to another origin than the target -> refused
+mirror_pid "$SRC_M" "$SPID" "$TMP/mini-mirror/.claude-third"
+run cleanup-script --source "$SRC_M" --target "$DST_M" "$S1" --user-confirmed
+ok "mirror: a mirror naming another origin profile -> refused (got $RC: $OUT)" "$([ "$RC" = 1 ] && has "$OUT" "live outside the target" && echo 0 || echo 1)"
+# the bridge read the descriptor through a profile whose sessions/ links to the target's
+mkdir -p "$TMP/mini-mirror/.claude-y"
+ln -s "$DST_M/sessions" "$TMP/mini-mirror/.claude-y/sessions"
+mirror_pid "$SRC_M" "$SPID" "$TMP/mini-mirror/.claude-y"
+run cleanup-script --source "$SRC_M" --target "$DST_M" "$S1" --user-confirmed
+ok "mirror: origin profile whose sessions/ links to the target's -> generated (got $RC: $OUT)" "$([ "$RC" = 0 ] && echo 0 || echo 1)"
+mirror_pid "$SRC_M" "$SPID" "$DST_M"
+# a native (non-mirror) pid file in the source next to the target one -> refused
+native_pid "$SRC_M" "$SPID"
+run cleanup-script --source "$SRC_M" --target "$DST_M" "$S1" --user-confirmed
+ok "mirror: native pid file in the source too -> refused (got $RC: $OUT)" "$([ "$RC" = 1 ] && has "$OUT" "live outside the target" && echo 0 || echo 1)"
+stop "$SPID"   # its pid files are stale from now on (dead pid)
+
+# really live in the source: native pid file only in the source -> refused
+sleeper_cfg "$SRC_M"
+native_pid "$SRC_M" "$SPID"
+run cleanup-script --source "$SRC_M" --target "$DST_M" "$S1" --user-confirmed
+ok "live in the source (pid file only there) -> refused (got $RC: $OUT)" "$([ "$RC" = 1 ] && has "$OUT" "live outside the target" && echo 0 || echo 1)"
+# live in the source, the bridge mirrored it into the target -> still refused
+mirror_pid "$DST_M" "$SPID" "$SRC_M"
+run cleanup-script --source "$SRC_M" --target "$DST_M" "$S1" --user-confirmed
+ok "live in the source with a mirror in the target -> refused (got $RC: $OUT)" "$([ "$RC" = 1 ] && has "$OUT" "live outside the target" && echo 0 || echo 1)"
+# a native-looking pid file in the target, but the process runs with the source profile -> refused
+native_pid "$DST_M" "$SPID"
+printf '{"pid":%s,"sessionId":"%s"}' "$SPID" "$S2" > "$SRC_M/sessions/$SPID.json"   # no longer names S1
+run cleanup-script --source "$SRC_M" --target "$DST_M" "$S1" --user-confirmed
+ok "target pid file but CLAUDE_CONFIG_DIR of the process is the source -> refused (got $RC: $OUT)" "$([ "$RC" = 1 ] && has "$OUT" "live outside the target" && echo 0 || echo 1)"
+stop "$SPID"   # its pid files are stale from now on (dead pid)
+
+# target sessions/ shared with the source (symlink): a pid file there proves nothing on its
+# own; without a readable process environment (ps mode) the cleanup is refused
+mk_mini "$TMP/mini-shared"
+mkdir -p "$SRC_M/sessions"
+ln -s "$SRC_M/sessions" "$DST_M/sessions"
+run copy --source "$SRC_M" --target "$DST_M" "$S1"
+printf '\n{"type":"user"}' >> "$DST_M/projects/-home-myuser-proj-m/$S1.jsonl"
+sleeper_cfg "$DST_M"
+native_pid "$SRC_M" "$SPID"
+runx CREDO_SESSION_MOVE_PROC_ROOT="$TMP/noproc" -- cleanup-script --source "$SRC_M" --target "$DST_M" "$S1" --user-confirmed
+ok "shared sessions dir, ps mode -> refused (got $RC: $OUT)" "$([ "$RC" = 1 ] && has "$OUT" "live outside the target" && echo 0 || echo 1)"
+run cleanup-script --source "$SRC_M" --target "$DST_M" "$S1" --user-confirmed
+ok "shared sessions dir, process runs with the target profile -> generated (got $RC: $OUT)" "$([ "$RC" = 0 ] && echo 0 || echo 1)"
+stop "$SPID"
+
+# ---------------------------------------------------------------------------
+# 9. a manifest item gone from BOTH profiles is skipped (reported), not a refusal; gone
+#    from the source only still refuses
+# ---------------------------------------------------------------------------
+mk_mini "$TMP/mini-gone"
+mkdir -p "$SRC_M/credo/session-registry" "$SRC_M/credo/session-modes"
+printf '{"sid":"x"}' > "$SRC_M/credo/session-registry/$S1.json"
+printf 'active' > "$SRC_M/credo/session-modes/$S1"
+run copy --source "$SRC_M" --target "$DST_M" "$S1"
+ok "gone: copy + verify green (got $RC: $OUT)" "$([ "$RC" = 0 ] && echo 0 || echo 1)"
+printf 'resumed' > "$DST_M/credo/session-modes/$S1"   # diverged after the resume
+mv "$SRC_M/credo/session-registry/$S1.json" "$TMP/gone-src.json"
+run cleanup-script --source "$SRC_M" --target "$DST_M" "$S1" --user-confirmed
+ok "gone: missing in the source only -> still refused (got $RC: $OUT)" "$([ "$RC" = 1 ] && has "$OUT" "session-registry/$S1.json" && echo 0 || echo 1)"
+mv "$DST_M/credo/session-registry/$S1.json" "$TMP/gone-dst.json"
+run cleanup-script --source "$SRC_M" --target "$DST_M" "$S1" --user-confirmed --json
+ok "gone: missing in both profiles -> generated (got $RC: $OUT)" "$([ "$RC" = 0 ] && echo 0 || echo 1)"
+jck "[k['path'] for k in d['skipped']]==['$SRC_M/credo/session-registry/$S1.json'] and 'both' in d['skipped'][0]['reason']"
+ok "gone: the item is reported as skipped" $?
+CSG="$(printf '%s' "$OUT" | "$PY" -c 'import json,sys; print(json.load(sys.stdin)["script"])' 2>/dev/null)"
+ok "gone: the script does not name it, still removes the diverged session-modes source" "$(has "$(cat "$CSG" 2>/dev/null)" "session-registry" && echo 1 || { has "$(cat "$CSG")" "$SRC_M/credo/session-modes/$S1" && echo 0 || echo 1; })"
+run cleanup-script --source "$SRC_M" --target "$DST_M" "$S1" --user-confirmed
+ok "gone: text output has a SKIPPED line" "$(has "$OUT" "SKIPPED (not in the script): $SRC_M/credo/session-registry/$S1.json" && echo 0 || echo 1)"
+mv "$TMP/gone-src.json" "$SRC_M/credo/session-registry/$S1.json"
+run cleanup-script --source "$SRC_M" --target "$DST_M" "$S1" --user-confirmed --json
+jck "d['ok'] and not d['skipped'] and any(k['path'].endswith('session-registry/$S1.json') for k in d['kept'])"
+ok "gone: missing in the target only -> kept as before (got $RC)" $?
+
+# ---------------------------------------------------------------------------
+# 10. Claude Code's shared failed-telemetry queue naming two sessions: SKIPPED, not a refusal
+# ---------------------------------------------------------------------------
+mk_mini "$TMP/mini-telemetry"
+TEL="telemetry/1p_failed_events.$S1.$OTHER.json"
+mkdir -p "$SRC_M/telemetry"
+printf '[]' > "$SRC_M/$TEL"
+printf '[]' > "$SRC_M/telemetry/1p_failed_events.$S2.$OTHER.json"
+run plan --source "$SRC_M" --target "$DST_M" "$S1" --json
+jck "d['ok'] and $(action_of "$TEL")==['skipped']"; ok "telemetry: shared queue file SKIPPED, plan ok (got $RC)" $?
+run plan --source "$SRC_M" --target "$DST_M" "$S1"
+ok "telemetry: text plan shows a SKIPPED line with the reason" "$(has "$OUT" "SKIPPED  $SRC_M/$TEL" && has "$OUT" "not needed for a resume" && echo 0 || echo 1)"
+run copy --source "$SRC_M" --target "$DST_M" "$S1"
+ok "telemetry: copy + verify green, file not copied (got $RC: $OUT)" "$([ "$RC" = 0 ] && [ ! -e "$DST_M/telemetry" ] && echo 0 || echo 1)"
+ok "telemetry: not in the verify manifest" "$(grep -q 1p_failed_events "$DST_M/credo/session-move/$S1.json" && echo 1 || echo 0)"
+printf '\n{"type":"user"}' >> "$DST_M/projects/-home-myuser-proj-m/$S1.jsonl"
+run cleanup-script --source "$SRC_M" --target "$DST_M" "$S1" --user-confirmed --json
+CST="$(printf '%s' "$OUT" | "$PY" -c 'import json,sys; print(json.load(sys.stdin)["script"])' 2>/dev/null)"
+ok "telemetry: cleanup generated without the telemetry file (got $RC)" "$([ "$RC" = 0 ] && ! has "$(cat "$CST" 2>/dev/null)" "1p_failed_events" && echo 0 || echo 1)"
+mkdir -p "$SRC_M/tasks"
+printf '[]' > "$SRC_M/tasks/$S1-and-$OTHER.json"
+run plan --source "$SRC_M" --target "$DST_M" "$S1"
+ok "telemetry: a two-session file outside telemetry/ is still BLOCKED (got $RC)" "$([ "$RC" = 1 ] && has "$OUT" "names another session too" && echo 0 || echo 1)"
 
 echo "passed: $PASS, failed: $FAIL"
 [ "$FAIL" -eq 0 ]

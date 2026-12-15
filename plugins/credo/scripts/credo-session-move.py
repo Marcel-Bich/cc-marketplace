@@ -20,7 +20,9 @@ Subcommands (every one re-plans from scratch, nothing is cached between calls)
           different) or BLOCKED (symlink / special file in the source, a target
           symlink to somewhere else, an entry directly at the profile root, a name
           that holds a second full session id, or a leftover <file>.part from an
-          interrupted copy in the target). Names that
+          interrupted copy in the target) or SKIPPED (a file in a shared queue dir such
+          as telemetry/ that names other sessions too; never copied, never cleaned up,
+          no refusal). Names that
           carry only the short id are listed for REVIEW and never copied. Changes
           nothing.
   copy    same arguments. Plans again (including the liveness check) and copies only
@@ -41,10 +43,20 @@ Subcommands (every one re-plans from scratch, nothing is cached between calls)
   cleanup-script same arguments plus --user-confirmed (the user tested the resume in
           the target and explicitly approved removing the source copies). Checks that
           the source is unchanged since the verify (manifest), that every manifest
-          item is part of the fresh plan of this session, that no live holder exists
-          in any profile other than the target (liveness that cannot be determined
-          refuses), and that every path is inside the source profile and names THIS
-          session's id. The rule is decided by the SOURCE. A source file goes into the
+          item is part of the fresh plan of this session (a manifest item gone from
+          BOTH profiles is SKIPPED and reported, nothing to remove; a target that
+          diverged after the resume is fine), that no live holder exists in any profile
+          other than the target (liveness that cannot be determined refuses), and that
+          every path is inside the source profile and names THIS session's id.
+          Deciding factor for a live holder (holder_in_target). It counts as the
+          session resumed in the TARGET only when its process environment, when
+          readable, names the target as CLAUDE_CONFIG_DIR, every native pid file lies
+          in a sessions/ dir the target sees, every credo-peer-bridge mirror pid file
+          names the target as origin (credoPeerBridgeFrom), there is positive proof
+          (that environment, or a pid file in a sessions/ dir only the target sees),
+          and the target transcript differs from the verified copy (it was written
+          after the resume); the source transcript must be unchanged since the verify.
+          Anything else refuses as "live outside the target profile". The rule is decided by the SOURCE. A source file goes into the
           script while the source is unchanged since the verify (a changed source refuses
           the whole cleanup, nothing is written) and its target counterpart exists as a
           regular file, not through a symlink, and is not empty while the source is not.
@@ -143,6 +155,10 @@ SCAN_DEPTH = 4
 # Top-level entries never scanned for session artifacts.
 PRUNE_TOP = {"projects", "plugins", "sessions", "backups", "cache", "paste-cache",
              "shell-snapshots", "statsig", "ide"}
+# Top-level dirs whose files may name several sessions and are not needed for a resume
+# (Claude Code's failed-telemetry queue telemetry/1p_failed_events.<sid>.<other>.json). Such a
+# file is SKIPPED (reported, never copied, never cleaned up) instead of refusing the session.
+SKIP_SHARED_TOP = {"telemetry"}
 MANIFEST_REL = os.path.join("credo", "session-move")
 MANIFEST_VERSION = 2
 INTERPRETERS = ("node", "bun", "deno")
@@ -473,13 +489,33 @@ def pid_reused(pid, proc_start, tab, mode):
     return s[1] != proc_start
 
 
+def sessions_dirs(profiles):
+    """[(sessions dir as seen, [real profile paths sharing it])], one entry per PHYSICAL
+    sessions/ dir: a profile whose sessions/ is a symlink to another profile's (e.g.
+    ~/.claude-z/sessions -> ~/.claude-work/sessions) is counted once, and the entry lists
+    every profile that sees it (its real owner first, then the profiles that link to it)."""
+    order, index = [], {}
+    for prof in profiles:
+        sdir = os.path.join(prof, "sessions")
+        if not os.path.isdir(sdir):
+            continue
+        rsdir = os.path.realpath(sdir)
+        if rsdir not in index:
+            index[rsdir] = (sdir, [os.path.dirname(rsdir)])
+            order.append(rsdir)
+        sharers = index[rsdir][1]
+        rp = os.path.realpath(prof)
+        if rp not in sharers:
+            sharers.append(rp)
+    return [index[r] for r in order]
+
+
 def pid_file_warnings(profiles):
     """Paths of the pid files in the scanned sessions/ dirs that are unreadable, not a JSON
     object or have no usable pid. The liveness check ignores them; they are listed as a
     WARNING, they never refuse a plan."""
     out = []
-    for prof in profiles:
-        sdir = os.path.join(prof, "sessions")
+    for sdir, _ in sessions_dirs(profiles):
         try:
             names = sorted(os.listdir(sdir))
         except OSError:
@@ -501,10 +537,15 @@ def pid_file_warnings(profiles):
 
 
 def live_holders(sid, profiles, tab, mode):
-    """Live processes holding sid: [{pid, how, profile}] (profile None = unknown)."""
+    """Live processes holding sid: [{pid, how, profile, pid_files, env_profile}].
+    pid_files: one record per PHYSICAL pid file {path, profiles (real profile paths that
+    see its sessions/ dir), mirror (a credo-peer-bridge copy, "credoPeerBridge": true),
+    mirror_from (the real origin profile the mirror names, or None)}. env_profile: the
+    real CLAUDE_CONFIG_DIR of the process (proc mode, environment readable), else None.
+    profile: env_profile, else the owner of the first native pid file, else of the first
+    pid file, else None (display only; the cleanup decides with holder_in_target())."""
     found = {}
-    for prof in profiles:
-        sdir = os.path.join(prof, "sessions")
+    for sdir, sharers in sessions_dirs(profiles):
         try:
             names = sorted(os.listdir(sdir))
         except OSError:
@@ -528,18 +569,95 @@ def live_holders(sid, profiles, tab, mode):
                 continue
             if pid_reused(pid, d.get("procStart"), tab, mode):
                 continue
-            found.setdefault(pid, {"pid": pid, "how": [], "profile": prof})
-            found[pid]["how"].append("pid file " + path)
+            frm = d.get("credoPeerBridgeFrom")
+            rec = {"path": path, "profiles": list(sharers),
+                   "mirror": d.get("credoPeerBridge") is True,
+                   "mirror_from": os.path.realpath(frm)
+                   if isinstance(frm, str) and os.path.isabs(frm) else None}
+            h = found.setdefault(pid, {"pid": pid, "how": [], "pid_files": []})
+            h["how"].append("pid file " + path + (" (bridge mirror)" if rec["mirror"] else ""))
+            h["pid_files"].append(rec)
     for pid, entry in sorted(tab.items()):
         if pid == os.getpid():
             continue
         args = claude_args(entry)
         if args is None or not any(sid in a for a in args):
             continue
-        h = found.setdefault(pid, {"pid": pid, "how": [],
-                                   "profile": config_dir_of(pid) if mode == "proc" else None})
+        h = found.setdefault(pid, {"pid": pid, "how": [], "pid_files": []})
         h["how"].append("claude argv names the id")
-    return [dict(v, how="; ".join(v["how"])) for _, v in sorted(found.items())]
+    out = []
+    for pid, h in sorted(found.items()):
+        env = config_dir_of(pid) if mode == "proc" else None
+        h["env_profile"] = os.path.realpath(env) if env else None
+        native = [r for r in h["pid_files"] if not r["mirror"]]
+        first = (native or h["pid_files"] or [None])[0]
+        h["profile"] = h["env_profile"] or (first["profiles"][0] if first else None)
+        out.append(dict(h, how="; ".join(h["how"])))
+    return out
+
+
+def holder_in_target(h, target):
+    """(True, "") when the live holder h runs in the TARGET profile (the resumed session),
+    else (False, why). Deciding factor, all of:
+      - the process environment, when readable (proc mode), names the target as its
+        CLAUDE_CONFIG_DIR;
+      - every native (non-mirror) pid file lies in a sessions/ dir the target sees;
+      - every credo-peer-bridge mirror names the target as its origin
+        (credoPeerBridgeFrom, or a profile whose sessions/ resolves to the target's; a
+        mirror without a usable origin counts as native where it lies), so mirrors in
+        other profiles never make it "live outside the target";
+      - positive proof: the environment names the target, or a native pid file lies in a
+        sessions/ dir that ONLY the target sees (a sessions/ dir shared with another
+        profile through a symlink proves nothing on its own).
+    The transcript part of the decision (target transcript written since the copy, source
+    unchanged since the verify) is checked by cmd_cleanup / make_cleanup."""
+    t = os.path.realpath(target)
+    t_sess = os.path.realpath(os.path.join(t, "sessions"))
+    env = h.get("env_profile")
+    if env is not None and env != t:
+        return False, "the process runs with CLAUDE_CONFIG_DIR %s" % env
+    proof = env == t
+    for r in h.get("pid_files", []):
+        if r["mirror"] and r["mirror_from"] is not None:
+            # the bridge names the profile it read the descriptor through; a profile whose
+            # sessions/ is a symlink to the target's counts as the target (mirrors never
+            # prove anything, the native pid file and the environment still decide)
+            if r["mirror_from"] != t and \
+                    os.path.realpath(os.path.join(r["mirror_from"], "sessions")) != t_sess:
+                return False, "bridge mirror %s names the origin %s" % (r["path"], r["mirror_from"])
+            continue
+        if t not in r["profiles"]:
+            return False, "pid file %s lies in %s" % (r["path"], ", ".join(r["profiles"]))
+        if r["profiles"] == [t]:
+            proof = True
+    if not proof:
+        return False, ("no proof it runs in the target (no pid file only the target sees, "
+                       "process environment not readable)")
+    return True, ""
+
+
+def target_transcript_written(source, target, sess):
+    """None when the target transcript of sess differs from the copy recorded in the
+    verify manifest (the resumed session wrote it), else why not. Content, not clocks: the
+    copy keeps the source mtime, so only size / sha256 show a write after the copy."""
+    rel = os.path.join("projects", sess["slug"], sess["id"] + ".jsonl")
+    try:
+        man = load_manifest(target, sess["id"])
+    except Fail as e:
+        return str(e)
+    rec = [f for f in man["files"] if f["path"] == os.path.join(source, rel)]
+    if not rec:
+        return "the verify manifest records no transcript %s" % rel
+    dst = os.path.join(target, rel)
+    try:
+        st = os.lstat(dst)
+    except OSError:
+        return "the target transcript %s is missing" % dst
+    if not stat.S_ISREG(st.st_mode):
+        return "the target transcript %s is not a regular file" % dst
+    if st.st_size == rec[0]["size"] and sha256(dst) == rec[0]["sha256"]:
+        return "the target transcript %s was not written since the copy" % dst
+    return None
 
 
 # --- session resolution --------------------------------------------------------
@@ -723,6 +841,11 @@ def plan_item(source, target, rel, sid):
                   "never removes top-level entries) - move it by hand if it is needed")
         return it
     if any(x != sid for x in UUID_ANY.findall(os.path.basename(rel))):
+        if rel.split(os.sep)[0] in SKIP_SHARED_TOP:
+            it.update(action="skipped", reason="shared %s queue file that names other sessions "
+                      "too; not needed for a resume - never copied or cleaned up"
+                      % rel.split(os.sep)[0])
+            return it
         it.update(action="blocked", reason="names another session too (a second full session "
                   "id in the name); never copied or cleaned up")
         return it
@@ -1103,7 +1226,7 @@ def run_verify(source, target, plan):
     for s in plan["sessions"]:
         bad, recs, dirs = [], [], []
         for it in s["items"]:
-            if it["action"] in ("shared",):
+            if it["action"] in ("shared", "skipped"):
                 continue
             if it["action"] in ("blocked",):
                 bad.append("%s: blocked (%s)" % (it["rel"], it["reason"]))
@@ -1307,7 +1430,7 @@ def make_cleanup(source, target, plan):
     tool, plain_cmd, check_cmd = sha_tool()
     base = os.environ.get("CREDO_SESSION_MOVE_TMPDIR") or "/tmp"
     check_text("CREDO_SESSION_MOVE_TMPDIR", base)
-    pairs, problems, kept = [], [], []
+    pairs, problems, kept, skipped = [], [], [], []
     for s in plan["sessions"]:
         try:
             man = load_manifest(target, s["id"])
@@ -1319,7 +1442,23 @@ def make_cleanup(source, target, plan):
                 or real(msrc) != real(source) or real(mtgt) != real(target):
             problems.append("manifest of %s was made for other profiles" % s["id"])
             continue
-        # every manifest item must still be a planned, non-shared item of THIS session
+        # A manifest item gone from BOTH profiles (e.g. a per-session registry file pruned by
+        # its own cleanup in source and target) has nothing left to remove. It is skipped and
+        # reported, it no longer refuses the cleanup. Gone on one side only keeps the
+        # existing rules (gone from the source refuses, a missing target keeps the source).
+        gone = [r for r in man["items"] if not os.path.lexists(os.path.join(source, r))
+                and not os.path.lexists(os.path.join(target, r))]
+        if gone:
+            for r in gone:
+                skipped.append({"session": s["id"], "path": os.path.join(source, r),
+                                "reason": "gone from both profiles since the verify; "
+                                          "nothing to remove"})
+            man = dict(man, items=[r for r in man["items"] if r not in gone],
+                       files=[f for f in man["files"] if not under_items(source, f["path"], gone)],
+                       dirs=[d for d in man["dirs"] if not under_items(source, d, gone)])
+        # every manifest item must still be a planned, non-shared item of THIS session; a
+        # target that diverged after the resume makes it CONFLICT in the fresh plan, which
+        # is allowed (the cleanup never compares the target to the source content)
         allowed = {it["rel"] for it in s["items"]
                    if it["action"] in ("copy", "present", "conflict")}
         stray = [r for r in man["items"] if r not in allowed]
@@ -1412,7 +1551,7 @@ def make_cleanup(source, target, plan):
     write_script(path, "\n".join(head + lines + tail))
     nfiles = sum(len(x[2]) for x in pairs)
     ndirs = sum(len(x[1]["dirs"]) for x in pairs)
-    return path, d, nfiles, ndirs, kept
+    return path, d, nfiles, ndirs, kept, skipped
 
 
 # --- output ------------------------------------------------------------------------
@@ -1562,16 +1701,31 @@ def cmd_cleanup(args):
             problems.append("%s is the current session" % s["id"])
         if s.get("liveness_error"):
             problems.append(s["liveness_error"])
+        # A live holder may only be the session resumed in the target, decided by holder_in_target()
+        # (target pid file / environment, mirrors pointing back to the target) plus the
+        # target transcript written since the copy. The source being unchanged since the
+        # verify (no growing source transcript) is enforced by make_cleanup.
+        resumed = False
         for h in s["live"]:
-            if h["profile"] is None or real(h["profile"]) != real(args.target):
+            inside_t, why = holder_in_target(h, args.target)
+            if not inside_t:
                 problems.append("session %s is live outside the target profile: pid %d (%s, "
-                                "profile %s)" % (s["id"], h["pid"], h["how"],
-                                                 h["profile"] or "unknown"))
-    out = {"command": "cleanup-script", "ok": False, "errors": problems, "kept": []}
+                                "profile %s; %s)" % (s["id"], h["pid"], h["how"],
+                                                     h["profile"] or "unknown", why))
+            else:
+                resumed = True
+        if resumed:
+            why = target_transcript_written(args.source, args.target, s)
+            if why:
+                problems.append("session %s is live but not proven resumed in the target: %s "
+                                "- send one prompt in the resumed session and retry"
+                                % (s["id"], why))
+    out = {"command": "cleanup-script", "ok": False, "errors": problems, "kept": [], "skipped": []}
     if not problems:
         try:
-            path, d, nfiles, ndirs, kept = make_cleanup(args.source, args.target, plan)
+            path, d, nfiles, ndirs, kept, skipped = make_cleanup(args.source, args.target, plan)
             out.update(ok=True, script=path, script_dir=d, files=nfiles, dirs=ndirs, kept=kept,
+                       skipped=skipped,
                        run="sh %s" % sq(path),
                        remove="rm -f -- %s && rmdir -- %s" % (sq(path), sq(d)))
         except (Fail, ValueError, OSError) as e:
@@ -1583,6 +1737,8 @@ def cmd_cleanup(args):
             print("REFUSED: %s" % e)
         for k in o["kept"]:
             print("KEPT (not in the script): %s - %s" % (k["path"], k["reason"]))
+        for k in o["skipped"]:
+            print("SKIPPED (not in the script): %s - %s" % (k["path"], k["reason"]))
         if o["ok"]:
             print("script: %s  (%d file(s), %d dir(s))" % (o["script"], o["files"], o["dirs"]))
             print("the user runs it:  ! %s" % o["run"])
