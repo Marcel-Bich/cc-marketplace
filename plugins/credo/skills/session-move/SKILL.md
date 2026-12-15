@@ -120,6 +120,14 @@ subcommand re-plans from scratch; nothing is cached between calls.
    the copy (also the session's transcript) does NOT keep the source. A source file whose
    target copy is missing or emptied is left out and reported as KEPT - report those to the
    user. A target that is a symlink out of the source blocks the whole cleanup (plan rule).
+   A finished move is not refused. When the source transcript is gone (an earlier cleanup
+   ran), the verify manifest exists and the target transcript is a regular file, the session
+   is reported as "already cleaned up" with LEFTOVER lines (manifest items still in the
+   source), exit 0. A script is written only for those leftovers, under the same rules
+   (unchanged since the verify, nothing new, usable target copy; files an earlier cleanup
+   already removed do not count); with no leftovers it prints "nothing to do" and writes no
+   script. Source and target transcript both gone, or no manifest, still refuses. Tell the
+   user the move is done, not that it failed.
    The script lands in a new
    `mktemp` dir under `/tmp` (dir 0700, file 0600; written under a temp name and renamed, on
    a write failure only that temp file is removed and the dir is reported), holds only

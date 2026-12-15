@@ -77,6 +77,14 @@ Subcommands (every one re-plans from scratch, nothing is cached between calls)
           (files left out at generation count as kept) and exits 1 when anything was
           kept. Needs sha256sum or shasum. Shared items are never in it. The script is
           not removed automatically.
+          A finished move (finished_session) is not refused. When the source transcript
+          is gone, the verify manifest exists and the target transcript is a regular
+          file, the session is reported as "already cleaned up" with its leftovers (the
+          manifest items still in the source), exit 0. A script is written only for
+          those leftovers, under the same rules as above (files and dirs an earlier
+          cleanup already removed are not counted as gone); no leftovers prints
+          "nothing to do" and writes no script. Source and target transcript both gone
+          (or no manifest) still refuses.
 
           Known limits of the cleanup. A target that changed after the copy counts as the
           continuation of the session, so the source copy goes even when the resumed
@@ -634,6 +642,17 @@ def holder_in_target(h, target):
         return False, ("no proof it runs in the target (no pid file only the target sees, "
                        "process environment not readable)")
     return True, ""
+
+
+def live_outside(sid, holders, target):
+    """Refusal texts for the live holders of sid that do not run in the target profile."""
+    out = []
+    for h in holders:
+        inside_t, why = holder_in_target(h, target)
+        if not inside_t:
+            out.append("session %s is live outside the target profile: pid %d (%s, profile "
+                       "%s; %s)" % (sid, h["pid"], h["how"], h["profile"] or "unknown", why))
+    return out
 
 
 def target_transcript_written(source, target, sess):
@@ -1306,6 +1325,85 @@ def under_items(source, path, items):
     return any(rel == i or rel.startswith(i + os.sep) for i in items)
 
 
+def manifest_by_title(target, tok):
+    """Session id of the one verify manifest in the target whose title is tok (exact, else
+    case-insensitive), or None."""
+    d = os.path.join(target, MANIFEST_REL)
+    try:
+        names = sorted(n for n in os.listdir(d) if n.endswith(".json") and UUID_FULL.match(n[:-5]))
+    except OSError:
+        return None
+    found = []
+    for n in names:
+        try:
+            man = load_manifest(target, n[:-5])
+        except Fail:
+            continue
+        if isinstance(man.get("title"), str):
+            found.append((n[:-5], man["title"]))
+    for match in (lambda t: t == tok, lambda t: t.lower() == tok.lower()):
+        hits = [sid for sid, t in found if match(t)]
+        if hits:
+            return hits[0] if len(hits) == 1 else None
+    return None
+
+
+def finished_session(source, target, tok):
+    """A move whose source transcript was already removed. None when tok is not such a
+    session (it then goes through the normal plan, which refuses an unknown one). Else
+    {"id", "title", "transcript", "target_transcript", "leftovers", "error"}: the leftovers
+    are the verify manifest items still present in the source; error is set when the move
+    cannot count as finished (manifest invalid, target transcript gone too)."""
+    if UUID_FULL.match(tok.lower()):
+        sid = tok.lower()
+        if any(t[1] == sid for t in transcripts(source)):
+            return None
+    else:
+        try:
+            resolve(source, [tok])
+            return None
+        except Fail as e:
+            if "no session with this title" not in str(e):
+                return None
+        sid = manifest_by_title(target, tok)
+        if sid is None or any(t[1] == sid for t in transcripts(source)):
+            return None
+    if not os.path.lexists(manifest_path(target, sid)):
+        return None
+    ent = {"id": sid, "title": None, "transcript": None, "target_transcript": None,
+           "leftovers": [], "error": None}
+    try:
+        man = load_manifest(target, sid)
+    except Fail as e:
+        ent["error"] = str(e)
+        return ent
+    msrc, mtgt = man.get("source"), man.get("target")
+    if not isinstance(msrc, str) or not msrc or not isinstance(mtgt, str) or not mtgt \
+            or real(msrc) != real(source) or real(mtgt) != real(target):
+        ent["error"] = "manifest of %s was made for other profiles" % sid
+        return ent
+    ent["title"] = man["title"] if isinstance(man.get("title"), str) else None
+    rels = [r for r in man["items"] if r.split(os.sep)[0] == "projects"
+            and len(r.split(os.sep)) == 3 and r.split(os.sep)[2] == sid + ".jsonl"]
+    if len(rels) != 1:
+        ent["error"] = "the verify manifest of %s records no transcript" % sid
+        return ent
+    ent["transcript"] = os.path.join(source, rels[0])
+    dst = os.path.join(target, rels[0])
+    ent["target_transcript"] = dst
+    try:
+        ok = stat.S_ISREG(os.lstat(dst).st_mode) and not symlink_component(target, rels[0])
+    except OSError:
+        ok = False
+    if not ok:
+        ent["error"] = ("session %s: the source and the target transcript are both gone "
+                        "(no regular file %s) - nothing proves the move worked" % (sid, dst))
+        return ent
+    ent["leftovers"] = [os.path.join(source, r) for r in man["items"]
+                        if os.path.lexists(os.path.join(source, r))]
+    return ent
+
+
 def target_problem(source, target, f):
     """Why the source file must be kept because its target counterpart does not exist as
     a copy of it, or None. The decision is made by the SOURCE (unchanged since the verify,
@@ -1442,6 +1540,15 @@ def make_cleanup(source, target, plan):
                 or real(msrc) != real(source) or real(mtgt) != real(target):
             problems.append("manifest of %s was made for other profiles" % s["id"])
             continue
+        if s.get("finished"):
+            # A finished move (source transcript already removed, see finished_session): only
+            # what is still in the source is left to remove. Recorded files and dirs gone from
+            # the source were removed by an earlier cleanup; everything still there passes the
+            # same checks as below (unchanged since the verify, nothing new, usable target).
+            has = os.path.lexists
+            man = dict(man, items=[r for r in man["items"] if has(os.path.join(source, r))],
+                       files=[f for f in man["files"] if has(f["path"])],
+                       dirs=[d for d in man["dirs"] if has(d)])
         # A manifest item gone from BOTH profiles (e.g. a per-session registry file pruned by
         # its own cleanup in source and target) has nothing left to remove. It is skipped and
         # reported, it no longer refuses the cleanup. Gone on one side only keeps the
@@ -1693,8 +1800,18 @@ def cmd_cleanup(args):
               "resume in the target profile and explicitly approved removing the source copies",
               file=sys.stderr)
         return 1
-    plan = build_plan(args.source, args.target, args.sessions, args.profile)
-    problems = list(plan["errors"])
+    # A session whose source transcript is gone but whose verify manifest exists and whose
+    # target transcript is present is a finished move: reported as already cleaned up with
+    # its leftovers (manifest items still in the source), not refused. See finished_session.
+    finished, tokens = [], []
+    for tok in args.sessions:
+        f = finished_session(args.source, args.target, tok)
+        if f is None:
+            tokens.append(tok)
+        elif f["id"] not in [x["id"] for x in finished]:
+            finished.append(f)
+    plan = build_plan(args.source, args.target, tokens, args.profile)
+    problems = list(plan["errors"]) + [f["error"] for f in finished if f["error"]]
     current = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
     for s in plan["sessions"]:
         if s["id"] == current:
@@ -1705,25 +1822,44 @@ def cmd_cleanup(args):
         # (target pid file / environment, mirrors pointing back to the target) plus the
         # target transcript written since the copy. The source being unchanged since the
         # verify (no growing source transcript) is enforced by make_cleanup.
-        resumed = False
-        for h in s["live"]:
-            inside_t, why = holder_in_target(h, args.target)
-            if not inside_t:
-                problems.append("session %s is live outside the target profile: pid %d (%s, "
-                                "profile %s; %s)" % (s["id"], h["pid"], h["how"],
-                                                     h["profile"] or "unknown", why))
-            else:
-                resumed = True
-        if resumed:
+        problems += live_outside(s["id"], s["live"], args.target)
+        if any(holder_in_target(h, args.target)[0] for h in s["live"]):
             why = target_transcript_written(args.source, args.target, s)
             if why:
                 problems.append("session %s is live but not proven resumed in the target: %s "
                                 "- send one prompt in the resumed session and retry"
                                 % (s["id"], why))
-    out = {"command": "cleanup-script", "ok": False, "errors": problems, "kept": [], "skipped": []}
-    if not problems:
+    if finished:
+        # finished moves: the same current-session and liveness rules (a holder may only run
+        # in the target); the source transcript is gone, so nothing more is to be proven
         try:
-            path, d, nfiles, ndirs, kept, skipped = make_cleanup(args.source, args.target, plan)
+            tab, mode = process_table()
+        except Fail as e:
+            tab, mode = None, None
+            problems.append(str(e))
+        profiles = profile_dirs(args.source, args.target, args.profile)
+        for f in finished:
+            if f["id"] == current:
+                problems.append("%s is the current session" % f["id"])
+            if tab is not None:
+                problems += live_outside(f["id"], live_holders(f["id"], profiles, tab, mode),
+                                         args.target)
+    sessions = list(plan["sessions"]) + [
+        {"id": f["id"], "title": f["title"], "finished": True,
+         "items": [plan_item(args.source, args.target, os.path.relpath(p, args.source), f["id"])
+                   for p in f["leftovers"]]}
+        for f in finished if not f["error"] and f["leftovers"]]
+    out = {"command": "cleanup-script", "ok": False, "errors": problems, "kept": [], "skipped": [],
+           "finished": [{"session": f["id"], "title": f["title"],
+                         "target_transcript": f["target_transcript"],
+                         "leftovers": f["leftovers"]} for f in finished if not f["error"]],
+           "nothing_to_do": False}
+    if not problems and not sessions:
+        out.update(ok=True, nothing_to_do=True)
+    elif not problems:
+        try:
+            path, d, nfiles, ndirs, kept, skipped = make_cleanup(
+                args.source, args.target, dict(plan, sessions=sessions))
             out.update(ok=True, script=path, script_dir=d, files=nfiles, dirs=ndirs, kept=kept,
                        skipped=skipped,
                        run="sh %s" % sq(path),
@@ -1735,11 +1871,19 @@ def cmd_cleanup(args):
         print("credo session-move cleanup-script")
         for e in o["errors"]:
             print("REFUSED: %s" % e)
+        for f in o["finished"]:
+            print('session %s "%s": already cleaned up - source transcript gone, target '
+                  'transcript %s present; %d leftover(s) in the source'
+                  % (f["session"], f["title"] or "", f["target_transcript"], len(f["leftovers"])))
+            for p in f["leftovers"]:
+                print("  LEFTOVER %s" % p)
         for k in o["kept"]:
             print("KEPT (not in the script): %s - %s" % (k["path"], k["reason"]))
         for k in o["skipped"]:
             print("SKIPPED (not in the script): %s - %s" % (k["path"], k["reason"]))
-        if o["ok"]:
+        if o["ok"] and o["nothing_to_do"]:
+            print("nothing to do: no leftovers in the source, no script written")
+        elif o["ok"]:
             print("script: %s  (%d file(s), %d dir(s))" % (o["script"], o["files"], o["dirs"]))
             print("the user runs it:  ! %s" % o["run"])
             print("remove the script afterwards (optional):  ! %s" % o["remove"])
