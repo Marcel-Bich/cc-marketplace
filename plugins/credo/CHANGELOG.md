@@ -4,6 +4,85 @@ Changelog of the credo plugin. Newest first. Months group releases; no day dates
 
 ## v0
 
+### v0.101
+
+#### v0.101.0
+
+##### Added
+
+- The Bash ledger hook records what well-known creating commands make: `mkdir [-p]` (topmost
+  new dir), `git clone`, `curl -o`/`-O`, `wget -O`/`-P`, `python -m venv`, `virtualenv`,
+  `uv venv`, `pip install --target`, `huggingface-cli`/`hf download --local-dir`, `tar -x -C`,
+  `unzip -d`, `7z x -o` and `cmake -B`. Literal paths only (absolute, or relative without a
+  `cd` in the command), missing before the call, born inside it, with the agent id and the
+  ambiguity mark of #248; the hook only stats the paths, it never walks a tree
+- `credo-cleanup.py own-rm` removes such a directory as a whole (or a path inside it) when the
+  transcript holds the successful call, nothing inside is older than its recorded birth,
+  belongs to another user, is a mount or a repository the session did not clone, and nothing
+  changed for 2 minutes; a git clone goes with its `.git` unless it holds local work (`git status
+  --porcelain` output, commits no remote has, a stash or a detached HEAD) or submodules. On a
+  Windows drive (drvfs, no birth time) only a single downloaded file goes; a directory there stays report-only
+- `credo-cleanup.py report` shows sizes, `created_by` and a `leftovers` line for own paths
+  outside the temp dirs
+- A Stop hook (`credo-ledger.py stop`) adds one hint line when the session's own leftovers
+  outside the temp dirs reach `cleanup.leftover_hint_mb` (default 500, 0 = off), once per
+  session and threshold; the main agent gets it with its next tool call
+- The safety, items, orchestration, session-autonomous and wsl-env skills tell agents to clean up own downloads,
+  venvs, clones and extracted archives with own-rm at the end of an item or run
+- A creation counts as ambiguous only when another credo session's call open at its birth could
+  have made the same path: it named the path, an ancestor or a descendant (pre marks of open
+  calls, the new `windows-info.log` for closed ones), or it named no complete set of targets (any
+  command the parser does not understand, like a script, `uv sync` or `bash -c`, makes a call
+  incomplete even when its output goes to a named log file, as do backticks, substitutions in
+  heredocs or `${...}`, `env -C`/`-S`, `sudo -D`, `pip install`, `cmake` and extra curl/wget/tar
+  outputs) and
+  the path lies in the tree of its cwd or a literal `cd` dir; a non-literal `cd` or a call of an
+  older credo version (no info) stays ambiguous
+- Unread retention is bounded by `remote.bridge.unread_max_per_recipient` (200) and
+  `unread_max_total` (1000). A cap drops side notes (acks, receipts, retraction notices)
+  before real messages, and expiry notices are capped in their own pool, so notices never
+  push out a message. When a cap drops the oldest unread message, the sender gets an
+  "expired unread" notice (a chat an `expired` item on its next `wait_replies`, a session a
+  silent line like a read receipt) and the recipient sees `expired_unread` ("N older
+  messages expired unread (oldest from <time>)") on its next `wait_replies`.
+- A recipient gone from the registry or not seen for `unread_stale_days` (90) loses its
+  unread items older than 7 days, with the same sender notice.
+- Expiries cross the pc/mailbox federation (`expiry`, capability `expiry`), so a sender on
+  the other side hears of them too; a retraction of an expired message says "before
+  delivery".
+
+##### Changed
+
+- session-move `cleanup-script` reports a finished move (source transcript already removed, verify manifest and target transcript present) as "already cleaned up" with its leftovers and exit 0 instead of REFUSED
+  (a script is written only for leftovers that pass the same rules; no leftovers prints "nothing to do"; source and target transcript both gone still refuses)
+- `/credo:self-reload` is harmless and runs without a question in every session mode:
+  `run --auto [--update]` is no longer refused outside autonomous mode. Every pane guard
+  stays (own pane only, idle, empty input field, no dialog, Ask, permission prompt or menu
+  open). `--user-confirmed` is still accepted as the older spelling; `run` without a flag
+  is still refused (exit 3).
+- The command execution classes (SessionStart knowledge text, `/credo:session-init`,
+  README) start with a clear "[A] harmless, no question in any mode" group: session-init,
+  project (show only), explain, self-reload, the read-only `check` / `status` of the self
+  tools, and the read-only `status` / `check --no-install` / `whoami` / `netinfo` / `pairs`
+  of peer-lan and `status` of peer-remote. self-restart, self-compact and every [B] / [C]
+  command keep their gates.
+
+##### Fixed
+
+- The remote bridge no longer drops a message silently when its recipient has not fetched
+  it within 7 days (#253). An unread item for a chat (also a linked one, the dot, a reply to
+  a chat's message) is kept however long the chat does not poll, on the pc and on the
+  mailbox; fetched items keep the 7-day lifetime.
+- On the pc, a session's answer to a mailbox chat that is not pushed to the mailbox yet
+  counts as unread: it no longer ages out silently after 7 days or under the 500-item cap
+  while the mailbox is unreachable.
+- The cross-profile peer bridge hook no longer runs into its 10 s timeout on
+  `UserPromptSubmit`: it does its work in one Python process instead of forking grep and
+  basename per descriptor (about 600 processes per run, 2-10 s on a loaded machine; now
+  under 0.1 s), skips stale descriptors before reading them, scans a symlinked `sessions/`
+  dir once, and stops at a time budget (`CREDO_PEER_BRIDGE_BUDGET`, default 2.5 s,
+  at most 5 s, fail-open) with a hard stop 2-3 s later.
+
 ### v0.100
 
 #### v0.100.0
