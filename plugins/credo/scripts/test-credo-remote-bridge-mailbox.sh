@@ -48,6 +48,7 @@ export CREDO_REMOTE_BRIDGE_TAILSCALE="$TMP/no-tailscale"
 export CREDO_REMOTE_BRIDGE_GH="$TMP/no-gh"
 export CREDO_GLOBAL="$TMP/global-config"
 export CREDO_SKIP_ENSURE=1
+unset CLAUDE_CODE_SESSION_ID CREDO_SESSION_ID
 export CREDO_REMOTE_BRIDGE_FED_STALE=3 CREDO_REMOTE_BRIDGE_FED_WAIT=1 \
     CREDO_REMOTE_BRIDGE_FED_BACKOFF_SCALE=0.1 CREDO_REMOTE_BRIDGE_FED_IDLE=0.5
 unset CREDO_REMOTE_BRIDGE_RATE CREDO_REMOTE_BRIDGE_PORT CREDO_REMOTE_BRIDGE_DIR \
@@ -680,6 +681,61 @@ check "238 no hint on the mailbox for a normal chat" null "$(js "$(call mb "$TM"
 creq mb "$B" -H "Authorization: Bearer $TM" -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' "$MU/mcp" >/dev/null
 has "238 mailbox tool list names its role" "Connector role: credo-mailbox" "$(jq -r '.result.tools[0].description' "$B")"
 
+# --- 6d. retract across the federation (#250) -----------------------------------------------
+check "250 both bridges announce retract" 1 "$(jq -r '.mailbox_caps | index("retract") | if . == null then 0 else 1 end' "$PCST/fed-pc.json")"
+# a mailbox chat's message the pc already delivered into the session: the retraction follows it
+R="$(call mb "$TM" conv-a send_message '{"session":"acme-task","text":"retract me 250 a"}')"
+MR1="$(js "$R" .message_id)"
+wait_for 10 grep -q "retract me 250 a" "$FRAMES"
+R="$(call mb "$TM" conv-a retract "{\"message_id\":\"$MR1\"}")"
+check "250 mailbox -> pc session: after delivery" after_delivery "$(js "$R" .state)"
+has "250 after delivery note" "retracted after delivery (" "$(js "$R" .note)"
+wait_for 8 grep -q "message $MR1 from " "$FRAMES"; check "250 the session got the notice from the pc" 0 "$?"
+FRN="$(grep "message $MR1 from " "$FRAMES" | tail -n 1)"
+has "250 session notice wording" "was retracted by the sender; it may already have been acted on" "$FRN"
+has "250 session notice: no owner instruction" "NOT an owner instruction" "$FRN"
+hasnt "250 session notice: no reply marker" "[credo-bridge" "$FRN"
+check "250 bravo cannot retract alpha's message" not_retractable "$(js "$(call mb "$TM" conv-b retract "{\"message_id\":\"$MR1\"}")" .code)"
+check "250 a repeat says already" 1 "$(js "$(call mb "$TM" conv-a retract "{\"message_id\":\"$MR1\"}")" .note | grep -c '^already retracted earlier')"
+# a session post to a mailbox chat: delivered to the mailbox, not fetched there: dropped there
+OUT="$(pcb post --session "$SID" --to Alpha "post retract 250 b" 2>&1)"
+PR1="$(printf '%s' "$OUT" | sed -n 's/^post: msg \([0-9a-f]\{16\}\).*/\1/p')"
+has "250 the post reached the mailbox" "delivered to" "$OUT"
+OUT="$(pcb post --session "$SID" --retract "$PR1" 2>&1)"; RC=$?
+check "250 post on the mailbox retracted (rc)" 0 "$RC"
+check "250 post on the mailbox: before delivery there" "post: msg $PR1: retracted before delivery: nothing reached the recipient" "$OUT"
+check "250 alpha never gets the post" 0 "$(call mb "$TM" conv-a wait_replies '{"timeout":1}' | jq --arg m "$PR1" '[.replies[] | select(.message_id == $m or .retracts == $m)] | length')"
+# fetched on the mailbox: alpha gets a retracted item there
+OUT="$(pcb post --session "$SID" --to Alpha "post retract 250 c" 2>&1)"
+PR2="$(printf '%s' "$OUT" | sed -n 's/^post: msg \([0-9a-f]\{16\}\).*/\1/p')"
+check "250 alpha fetched the post" 1 "$([ -n "$(alpha_post "post retract 250 c")" ] && echo 1)"
+OUT="$(pcb post --session "$SID" --retract "$PR2" 2>&1)"
+has "250 post fetched on the mailbox: after delivery" "post: msg $PR2: retracted after delivery (" "$OUT"
+RI="$(call mb "$TM" conv-a wait_replies '{"timeout":3}' | jq -c --arg m "$PR2" '[.replies[] | select(.retracts == $m)][0]')"
+check "250 alpha gets the retracted item" retracted "$(js "$RI" .kind)"
+check "250 the item names the session" "$SID" "$(js "$RI" .session_id)"
+check "250 another session cannot retract it (rc)" 2 "$(pcb post --session other-session-250 --retract "$PR2" >/dev/null 2>&1; echo $?)"
+# a pc chat's message to a mailbox chat (relay), fetched there: the sender learns after delivery
+R="$(call pc "$TP" conv-p send_message '{"session":"Alpha","text":"relay retract 250 d"}')"
+MR2="$(js "$R" .message_id)"
+alpha_relay() { call mb "$TM" conv-a wait_replies '{"timeout":1}' | jq -e '.replies[] | select(.text == "relay retract 250 d")' >/dev/null; }
+wait_for 10 alpha_relay
+check "250 the relay keeps the sender's id" 1 "$(jq --arg m "$MR2" '[.items[] | select(.message_id == $m)] | length' "$MBST/replies.json")"
+R="$(call pc "$TP" conv-p retract "{\"message_id\":\"$MR2\"}")"
+check "250 relay retract: after delivery on the mailbox" after_delivery "$(js "$R" .state)"
+RI="$(call mb "$TM" conv-a wait_replies '{"timeout":3}' | jq -c --arg m "$MR2" '[.replies[] | select(.retracts == $m)][0]')"
+check "250 alpha gets the relay's retracted item" retracted "$(js "$RI" .kind)"
+check "250 the item names papa" Papa "$(js "$RI" .from_peer.display_name)"
+# a chat linked on both connectors retracts its mailbox message through the pc connector
+R="$(call mb "$TM" conv-l send_message '{"session":"acme-task","text":"linked retract 250 e"}')"
+MR3="$(js "$R" .message_id)"
+wait_for 10 grep -q "linked retract 250 e" "$FRAMES"
+pc_knows_mr3() { jq -e --arg m "$MR3" '.sent[$m]' "$PCST/replies.json" >/dev/null; }
+wait_for 8 pc_knows_mr3
+R="$(call pc "$TP" conv-l retract "{\"message_id\":\"$MR3\"}")"
+check "250 linked identity may retract it on the pc" after_delivery "$(js "$R" .state)"
+check "250 an unlinked pc chat may not" not_retractable "$(js "$(call pc "$TP" conv-p retract "{\"message_id\":\"$MR3\"}")" .code)"
+
 # --- 7. sync API: auth, limits, dedupe ------------------------------------------------------
 sreq() { curl -s -o "$B" -w "%{http_code}" "$@"; }
 EX='{"node":"pc","since":0}'
@@ -739,6 +795,15 @@ check "bridge off: post to a mailbox chat accepted (rc)" 0 "$RC"
 has "bridge off: post says queued" "queued" "$OUT"
 has "bridge off: post says the bridge is not running" "not running" "$OUT"
 hasnt "bridge off: post never claims delivered" "delivered to" "$OUT"
+# #250: retracted while it still waits (in the mailbox queue, or in the pc inbox)
+R="$(call mb "$TM" conv-a send_message '{"session":"acme-task","text":"queued off retract 250"}')"
+R="$(call mb "$TM" conv-a retract "{\"message_id\":\"$(js "$R" .message_id)\"}")"
+check "250 pc off: retracted before delivery" before_delivery "$(js "$R" .state)"
+OUT="$(pcb post --session "$SID" --to Alpha "post off retract 250" 2>&1)"
+PR3="$(printf '%s' "$OUT" | sed -n 's/^post: msg \([0-9a-f]\{16\}\).*/\1/p')"
+OUT="$(pcb post --session "$SID" --retract "$PR3" 2>&1)"
+check "250 bridge off: the retraction waits for the bridge" \
+    "post: retraction of msg $PR3 queued; the bridge is not running and applies it when it starts" "$OUT"
 start_pc
 wait_for 10 grep -q "queued while off 1" "$FRAMES"; check "pc back: queued message delivered" 0 "$?"
 sleep 2
@@ -747,6 +812,8 @@ check "pc back: earlier message not delivered again" 1 "$(grep -c "hello from al
 W="$(call mb "$TM" conv-a wait_replies "{\"in_reply_to\":\"$MID2\",\"skip_ack\":false,\"timeout\":8}")"
 check "pc back: ack for the queued message" ack "$(printf '%s' "$W" | jq -r '.replies[0].kind')"
 check "bridge back: the waiting post reaches alpha" 1 "$([ -n "$(alpha_post "posted while the bridge is off")" ] && echo 1)"
+check "250 pc back: the retracted queued message never reached the session" 0 "$(grep -c "queued off retract 250" "$FRAMES")"
+check "250 bridge back: the retracted post never reaches alpha" 0 "$(call mb "$TM" conv-a wait_replies '{"timeout":2}' | jq '[.replies[] | select(.text == "post off retract 250")] | length')"
 
 # --- 8b. mailbox state renewed (broken fed-mailbox.json): nothing is lost -------------------
 OLDEP="$(jq -r .epoch "$MBST/fed-mailbox.json")"
@@ -1609,6 +1676,292 @@ for want in code_ok=True code_once=True code_voided=True code_expired=True \
         "link_bad=[None, None, None, None, None]" "row_named=True row_t=True row_off=False row_polled=0.0 row_link=False" \
         row_auto=False "receipts_clean=[{'message_id': '0123456789abcdef', 'sent': '', 'fetched': '2000-01-01T00:00:00Z'}]"; do
     has "238 unit $want" "$want" "$U238"
+done
+
+# --- 12b. #250 unit level: retraction on each side, older peer, tombstones --------------------
+cat > "$TMP/unit250.py" <<'EOF'
+import importlib.util, json, os, sys, time
+spec = importlib.util.spec_from_file_location("bridge_mod", sys.argv[1])
+b = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(b)
+role = sys.argv[2]
+S1 = "aaaaaaaa-1111-2222-3333-cccccccccccc"
+os.environ["CREDO_REMOTE_BRIDGE_RETRACT_WAIT"] = "0"
+br = b.Bridge("https://box-1.example.ts.net")
+br.name_gate = False
+frm = {"handle": "abcdef12", "name": "Xray", "display_name": "Xray", "kind": "chat",
+       "platform": "chatgpt", "label": "Xray chat abcd"}
+key = br.identities.touch("client-1", "0123456789abcdef", "chat", "chatgpt")
+def p(name, val):
+    print("%s=%s" % (name, val))
+def fed_items(typ):
+    return [e for e in br.fed.outbox if e.get("type") == typ]
+print("caps=%s" % ("retract" in b.FED_CAPS))
+if role == "pc":
+    notes = []
+    br.notify_session = lambda sid, text: notes.append((sid, text)) or True
+    b.write_json(b.sp("fed-link.json"), {"url": "http://127.0.0.1:9"})
+    b.write_private(b.sp("fed-secret"), "a" * 64 + "\n")
+    br.fed.mb_posts = True
+    # a session's reply for a mailbox chat, not pushed yet: dropped here, never pushed
+    br.replies.own("1000000000000001", b.FED_OWNER + "abcdef12")
+    br.fed.pushed_seq = br.replies.seq
+    it = br.replies.add(S1, "reply 250 a", "1000000000000001", kind="result", authored=True)
+    o = br.retract(it["message_id"], {"session": S1})
+    req, top, ids = br.fed.build()
+    p("unpushed", "%s,%s" % (o["state"], any(i.get("text") == "reply 250 a" for i in req["items"])))
+    # pushed to an older mailbox (no retract capability): nothing changes, honest refusal
+    it = br.replies.add(S1, "reply 250 b", "1000000000000001", kind="result", authored=True)
+    br.fed.mb_caps = ["links", "receipts", "wakes"]
+    req, top, ids = br.fed.build()
+    o = br.retract(it["message_id"], {"session": S1})
+    p("old_mailbox", "%s,%s" % (o["state"], any(i["message_id"] == it["message_id"] for i in br.replies.items)))
+    lines, rc = b.retract_cli_lines(o, it["message_id"])
+    p("old_mailbox_cli", "%s,%s" % (rc, "older credo that cannot retract messages" in lines[0]))
+    # the same with a capable mailbox: the retraction follows it
+    br.fed.mb_caps = list(b.FED_CAPS)
+    o = br.retract(it["message_id"], {"session": S1})
+    rq = [e for e in fed_items("retract") if e["target"] == it["message_id"]]
+    p("forwarded", "%s,%s,%s" % (o["state"], len(rq) == 1 and rq[0].get("session") == S1,
+                                 any(i["message_id"] == it["message_id"] for i in br.replies.items)))
+    req, top, ids = br.fed.build()
+    p("retract_crosses", any(i.get("type") == "retract" and i.get("target") == it["message_id"] for i in req["items"]))
+    # the mailbox's answer: a wrong request id is ignored, the right one settles it
+    res = {"seq": 1, "fid": "2000000000000001", "type": "retract_result", "req": "9" * 16,
+           "target": it["message_id"], "state": "after"}
+    br.fed.apply({"node": "mailbox", "dropped": [], "caps": list(b.FED_CAPS), "messages": [res]}, top, ids)
+    p("wrong_req_ignored", br.replies.retracted[it["message_id"]]["state"])
+    res = dict(res, seq=2, fid="2000000000000002", req=rq[0]["fid"], state="before")
+    br.fed.apply({"node": "mailbox", "dropped": [], "caps": list(b.FED_CAPS), "messages": [res]}, top, set())
+    p("settled", br.replies.retracted[it["message_id"]]["state"])
+    lines = [e["line"] for e in b.read_receipts()["items"] if e["session"] == S1]
+    p("late_outcome_line", any(("your retraction of message %s: retracted before delivery" % it["message_id"]) in l for l in lines))
+    # a session post to a mailbox chat: unsent -> taken back; sent -> follows it
+    br.fed.queue_post(S1, "abcdef12", "post 250 c", "message", None, "1000000000000003")
+    o = br.retract("1000000000000003", {"session": S1})
+    p("post_unsent", "%s,%s,%s" % (o["state"], br.fed.posts.get("1000000000000003"),
+                                   any(e.get("fid") == "1000000000000003" for e in br.fed.outbox)))
+    br.fed.queue_post(S1, "abcdef12", "post 250 d", "message", None, "1000000000000004")
+    br.fed.build()
+    p("post_other_session", br.retract("1000000000000004", {"session": "other-250"})["state"])
+    br.fed.mb_caps = ["links"]
+    p("post_sent_old_mailbox", br.retract("1000000000000004", {"session": S1})["state"])
+    br.fed.mb_caps = list(b.FED_CAPS)
+    o = br.retract("1000000000000004", {"session": S1})
+    p("post_sent", "%s,%s" % (o["state"], any(e.get("fid") == "1000000000000004" for e in br.fed.outbox)))
+    # the mailbox retracts something the pc never got: a tombstone keeps it out
+    m = {"seq": 3, "fid": "2000000000000003", "type": "retract", "target": "3000000000000001",
+         "from_handle": "abcdef12"}
+    br.fed.apply({"node": "mailbox", "dropped": [], "caps": list(b.FED_CAPS), "messages": [m]}, 0, set())
+    rr = [e for e in fed_items("retract_result") if e["req"] == "2000000000000003"]
+    p("tomb_result", rr[0]["state"] if rr else None)
+    sm = {"seq": 4, "fid": "3000000000000001", "type": "session", "session": S1, "text": "late 250",
+          "from": frm}
+    br.fed.apply({"node": "mailbox", "dropped": [], "caps": list(b.FED_CAPS), "messages": [sm]}, 0, set())
+    p("tomb_blocks", "%s,%s" % (not any(i.get("in_reply_to") == "3000000000000001" for i in br.replies.items),
+                                "3000000000000001" not in br.replies.sent))
+    # a delivered mailbox message: only the chat that sent it (by handle) may retract it
+    br.replies.record_sent("3000000000000002", b.FED_OWNER + "abcdef12", "session", session=S1)
+    m = dict(m, seq=5, fid="2000000000000005", target="3000000000000002", from_handle="0badf00d")
+    br.fed.apply({"node": "mailbox", "dropped": [], "caps": list(b.FED_CAPS), "messages": [m]}, 0, set())
+    rr = [e for e in fed_items("retract_result") if e["req"] == "2000000000000005"]
+    p("foreign_refused", "%s,%d" % (rr[0]["state"] if rr else None, len(notes)))
+    m = dict(m, seq=6, fid="2000000000000006", from_handle="abcdef12", superseded_by="3000000000000009")
+    br.fed.apply({"node": "mailbox", "dropped": [], "caps": list(b.FED_CAPS), "messages": [m]}, 0, set())
+    rr = [e for e in fed_items("retract_result") if e["req"] == "2000000000000006"]
+    p("sender_after", "%s,%s" % (rr[0]["state"] if rr else None,
+                                 len(notes) == 1 and "superseded by the sender with message 3000000000000009" in notes[0][1]))
+    # a chat's forwarded retraction answered late: a retracted item tells it
+    br.replies.base(key)   # the chat has read before (its read position exists)
+    br.replies.record_sent("3000000000000003", key, "fed_peer", handle="abcdef12")
+    o = br.retract("3000000000000003", {"key": key})
+    rq = [e for e in fed_items("retract") if e["target"] == "3000000000000003"]
+    p("chat_forwarded", "%s,%s" % (o["state"], rq[0].get("from_handle") == b.identity_handle(key)))
+    res = {"seq": 7, "fid": "2000000000000007", "type": "retract_result", "req": rq[0]["fid"],
+           "target": "3000000000000003", "state": "after", "delivered_at": "2001-02-03T04:05:06Z"}
+    br.fed.apply({"node": "mailbox", "dropped": [], "caps": list(b.FED_CAPS), "messages": [res]}, 0, set())
+    got = br.replies.take(br.who_key(key), holders=br.holders(), single=br.single())
+    ri = [i for i in got if i.get("kind") == "retracted"]
+    p("chat_late_item", "%s,%s" % (len(ri) == 1, ri and ri[0]["text"].startswith(
+        "your retraction of message 3000000000000003: retracted after delivery (")))
+    p("caps_bounded", "%s,%s" % (b.fed_class({"type": "retract"}), b.fed_class({"type": "retract_result"})))
+    # audit M1: the two exchange threads apply concurrently; a retraction that arrives while
+    # the message is being injected waits for it (delivered AND "before" never happens)
+    import threading
+    real_deliver = br.deliver
+    def slow_deliver(*a, **k):
+        time.sleep(0.6)
+        return True
+    br.deliver = slow_deliver
+    n0 = len(notes)
+    sm = {"seq": 20, "fid": "5000000000000001", "type": "session", "session": S1,
+          "text": "slow 250", "from": frm, "at": "2001-01-01T00:00:00Z"}
+    rm = {"seq": 21, "fid": "5000000000000002", "type": "retract", "target": "5000000000000001",
+          "from_handle": "abcdef12"}
+    t1 = threading.Thread(target=br.fed.apply, args=({"node": "mailbox", "dropped": [], "caps": list(b.FED_CAPS), "messages": [sm]}, 0, set()))
+    t2 = threading.Thread(target=br.fed.apply, args=({"node": "mailbox", "dropped": [], "caps": list(b.FED_CAPS), "messages": [rm]}, 0, set()))
+    t1.start(); time.sleep(0.2); t2.start(); t1.join(); t2.join()
+    br.deliver = real_deliver
+    rr = [e for e in fed_items("retract_result") if e["req"] == "5000000000000002"]
+    p("race_consistent", "%s,%d" % (rr[0]["state"] if rr else None, len(notes) - n0))
+    # audit m5: delivered_at is the delivery time, not the send time
+    p("delivered_time", "%s,%s" % (rr and rr[0].get("delivered_at") not in (None, "2001-01-01T00:00:00Z"),
+                                   br.replies.sent["5000000000000001"].get("delivered") is not None))
+    # audit m6: a linked pair retracts once; the other identity's request says already
+    br.identities.links.append({"pc": b.identity_handle(key), "mbx": "abcdef12", "name": "Xray",
+                                "rev": 1, "t": 0})
+    br.replies.record_sent("5000000000000003", b.FED_OWNER + "abcdef12", "session", session=S1)
+    n0 = len(notes)
+    o1 = br.retract("5000000000000003", {"key": key})
+    m = {"seq": 22, "fid": "5000000000000004", "type": "retract", "target": "5000000000000003",
+         "from_handle": "abcdef12"}
+    br.fed.apply({"node": "mailbox", "dropped": [], "caps": list(b.FED_CAPS), "messages": [m]}, 0, set())
+    rr = [e for e in fed_items("retract_result") if e["req"] == "5000000000000004"]
+    p("linked_once", "%s,%s,%d" % (o1["state"], rr[0]["state"] if rr else None, len(notes) - n0))
+    # audit M2: the mailbox no longer holds a post it confirmed: never "nothing reached it"
+    br.fed.queue_post(S1, "abcdef12", "aged 250", "message", None, "5000000000000005")
+    req, top, ids = br.fed.build()
+    br.fed.apply({"node": "mailbox", "dropped": [], "caps": list(b.FED_CAPS)}, top, ids)
+    o = br.retract("5000000000000005", {"session": S1})
+    rq = [e for e in fed_items("retract") if e["target"] == "5000000000000005"]
+    res = {"seq": 23, "fid": "5000000000000006", "type": "retract_result", "req": rq[0]["fid"],
+           "target": "5000000000000005", "state": "unknown"}
+    br.fed.apply({"node": "mailbox", "dropped": [], "caps": list(b.FED_CAPS), "messages": [res]}, 0, set())
+    st = br.replies.retracted["5000000000000005"]["state"]
+    lines, rc = b.retract_cli_lines({"state": st}, "5000000000000005")
+    p("aged_out", "%s,%s,%s" % (o["state"], st, "delivered earlier" in lines[0] and "nothing reached" not in lines[0]))
+    # audit m7: a full control queue leaves the pushed reply in place for a retry
+    it = br.replies.add(S1, "reply 250 full", "1000000000000001", kind="result", authored=True)
+    br.fed.build()
+    saved = b.FED_QUEUE_MAX
+    b.FED_QUEUE_MAX = sum(1 for e in br.fed.outbox if b.fed_class(e) == "ctl")
+    o = br.retract(it["message_id"], {"session": S1})
+    kept = any(i["message_id"] == it["message_id"] for i in br.replies.items)
+    b.FED_QUEUE_MAX = saved
+    o2 = br.retract(it["message_id"], {"session": S1})
+    p("full_kept", "%s,%s,%s,%s" % (o["state"], kept, o2["state"],
+                                    any(i["message_id"] == it["message_id"] for i in br.replies.items)))
+    # review 2: a mailbox message the pc could not deliver (unknown session) is remembered,
+    # so its retraction says before, never "delivered earlier"
+    um = {"seq": 30, "fid": "6000000000000001", "type": "session",
+          "session": "ffffffff-1111-2222-3333-cccccccccccc", "text": "nowhere 250", "from": frm}
+    br.fed.apply({"node": "mailbox", "dropped": [], "caps": list(b.FED_CAPS), "messages": [um]}, 0, set())
+    m = {"seq": 31, "fid": "6000000000000002", "type": "retract", "target": "6000000000000001",
+         "from_handle": "abcdef12"}
+    br.fed.apply({"node": "mailbox", "dropped": [], "caps": list(b.FED_CAPS), "messages": [m]}, 0, set())
+    rr = [e for e in fed_items("retract_result") if e["req"] == "6000000000000002"]
+    m2 = dict(m, seq=32, fid="6000000000000003", from_handle="0badf00d")
+    br.fed.apply({"node": "mailbox", "dropped": [], "caps": list(b.FED_CAPS), "messages": [m2]}, 0, set())
+    rr2 = [e for e in fed_items("retract_result") if e["req"] == "6000000000000003"]
+    p("undelivered_before", "%s,%s" % (rr[0]["state"] if rr else None, rr2[0]["state"] if rr2 else None))
+else:
+    br.fed.pc_caps = list(b.FED_CAPS)
+    br.fed.sessions = {"t": time.time(), "rows": [{"name": "acme-task", "session": S1, "status": "idle",
+                                                  "caption": "", "machine": "this"}]}
+    br.fed.last_sync = time.time()
+    who = br.who_key(key)
+    r = br.call_tool("client-1", "send_message", {"session": S1, "text": "queued 250 m"},
+                     {"session": "conv-x"})["structuredContent"]
+    # call_tool makes its own identity from the context: the sent record names it
+    mid = r["message_id"]
+    sender = br.replies.sent[mid]["by"]
+    o = br.retract(mid, {"key": sender})
+    p("mb_unsent", "%s,%s" % (o["state"], any(e.get("fid") == mid for e in br.fed.outbox)))
+    r = br.call_tool("client-1", "send_message", {"session": S1, "text": "queued 250 n"},
+                     {"session": "conv-x"})["structuredContent"]
+    mid = r["message_id"]
+    resp = br.fed.exchange({"epoch": br.fed.epoch, "since": br.fed.seq - 1, "caps": list(b.FED_CAPS)}, 0)
+    p("mb_handed_out", any(m.get("fid") == mid for m in resp["messages"]))
+    br.fed.pc_caps = ["links"]
+    o = br.retract(mid, {"key": sender})
+    p("mb_old_pc", "%s,%s" % (o["state"], any(e.get("fid") == mid for e in br.fed.outbox)))
+    br.fed.pc_caps = list(b.FED_CAPS)
+    o = br.retract(mid, {"key": sender})
+    rq = [e for e in br.fed.outbox if e.get("type") == "retract" and e.get("target") == mid]
+    p("mb_forwarded", "%s,%s,%s" % (o["state"], len(rq) == 1, not any(e.get("fid") == mid for e in br.fed.outbox)))
+    p("mb_forward_names_sender", rq and rq[0].get("from_handle") == b.identity_handle(sender))
+    # the pc retracts a session post this mailbox holds (not fetched) and one it never got
+    post = {"fid": "4000000000000001", "type": "post", "to_handle": b.identity_handle(key),
+            "session": S1, "kind": "message", "text": "post 250 on the mailbox"}
+    ret = {"fid": "4000000000000002", "type": "retract", "target": "4000000000000001", "session": S1}
+    ghost = {"fid": "4000000000000003", "type": "retract", "target": "4000000000000004", "session": S1}
+    resp = br.fed.exchange({"epoch": br.fed.epoch, "since": br.fed.seq, "caps": list(b.FED_CAPS),
+                            "items": [post, ret, ghost]}, 0)
+    res = dict((m["req"], m["state"]) for m in resp["messages"] if m.get("type") == "retract_result")
+    p("mb_post_before", "%s,%s" % (res.get("4000000000000002"),
+                                   any(i["message_id"] == "4000000000000001" for i in br.replies.items)))
+    p("mb_ghost_tomb", res.get("4000000000000003"))
+    late = dict(post, fid="4000000000000004", text="late post 250")
+    br.fed.exchange({"epoch": br.fed.epoch, "since": br.fed.seq, "caps": list(b.FED_CAPS), "items": [late]}, 0)
+    p("mb_tomb_blocks", not any(i.get("text") == "late post 250" for i in br.replies.items))
+    keep = dict(post, fid="4000000000000006", text="kept post 250")
+    br.fed.exchange({"epoch": br.fed.epoch, "since": br.fed.seq, "caps": list(b.FED_CAPS), "items": [keep]}, 0)
+    wrong = {"fid": "4000000000000005", "type": "retract", "target": "4000000000000006", "session": "other-250"}
+    br.apply_retract(wrong)
+    p("mb_wrong_session", "%s,%s" % ([e for e in br.fed.outbox if e.get("req") == "4000000000000005"][0]["state"],
+                                     any(i["message_id"] == "4000000000000006" for i in br.replies.items)))
+    # audit n2: a tombstone only stops the sender it was made for
+    ghost2 = {"fid": "4000000000000007", "type": "retract", "target": "4000000000000008", "session": S1}
+    other = dict(post, fid="4000000000000008", session="bbbbbbbb-1111-2222-3333-cccccccccccc",
+                 text="other session 250")
+    br.fed.exchange({"epoch": br.fed.epoch, "since": br.fed.seq, "caps": list(b.FED_CAPS),
+                     "items": [ghost2, other]}, 0)
+    p("mb_tomb_bound", any(i.get("text") == "other session 250" for i in br.replies.items))
+    # audit M1: concurrent sync calls; a retraction never slips between the tombstone check
+    # and the append of the post it retracts
+    import threading
+    real_add = br.replies.add
+    def slow_add(*a, **k):
+        time.sleep(0.6)
+        return real_add(*a, **k)
+    br.replies.add = slow_add
+    slow = dict(post, fid="4000000000000009", text="slow post 250")
+    rslow = {"fid": "400000000000000a", "type": "retract", "target": "4000000000000009", "session": S1}
+    got = {}
+    def call_a():
+        br.fed.exchange({"epoch": br.fed.epoch, "since": br.fed.seq, "caps": list(b.FED_CAPS), "items": [slow]}, 0)
+    def call_b():
+        got["r"] = br.fed.exchange({"epoch": br.fed.epoch, "since": br.fed.seq, "caps": list(b.FED_CAPS), "items": [rslow]}, 0)
+    ta, tb = threading.Thread(target=call_a), threading.Thread(target=call_b)
+    ta.start(); time.sleep(0.2); tb.start(); ta.join(); tb.join()
+    br.replies.add = real_add
+    st = [m["state"] for m in got["r"]["messages"] if m.get("type") == "retract_result" and m.get("req") == "400000000000000a"]
+    p("mb_race_consistent", "%s,%s" % (st[0] if st else None,
+                                       any(i.get("text") == "slow post 250" for i in br.replies.items)))
+    # review 2: a post the mailbox dropped (no such chat) is remembered as undelivered
+    lost = dict(post, fid="400000000000000b", to_handle="0badf00d", text="lost post 250")
+    rlost = {"fid": "400000000000000c", "type": "retract", "target": "400000000000000b", "session": S1}
+    resp = br.fed.exchange({"epoch": br.fed.epoch, "since": br.fed.seq, "caps": list(b.FED_CAPS),
+                            "items": [lost, rlost]}, 0)
+    st = [m["state"] for m in resp["messages"] if m.get("type") == "retract_result" and m.get("req") == "400000000000000c"]
+    p("mb_dropped_before", "%s,%s" % (st[0] if st else None, "400000000000000b" in resp["dropped"]))
+EOF
+for role in pc mailbox; do
+    U250="$(CREDO_REMOTE_BRIDGE_DIR="$TMP/u250-$role" CREDO_REMOTE_BRIDGE_ROLE="$role" \
+        CREDO_REMOTE_BRIDGE_CONFIG_JSON='{"sessions": "all"}' python3 "$TMP/unit250.py" "$BRIDGE" "$role" 2>"$TMP/u250.err")"
+    grep -q Traceback "$TMP/u250.err" && { fail=$((fail + 1)); echo "FAIL: unit250 $role crashed"; head -n 20 "$TMP/u250.err"; }
+    has "250 the bridge announces retract ($role)" "caps=True" "$U250"
+    if [ "$role" = pc ]; then
+        for want in "unpushed=before,False" "old_mailbox=unsupported,True" "old_mailbox_cli=1,True" \
+                "forwarded=forwarded,True,False" "retract_crosses=True" "wrong_req_ignored=forwarded" \
+                "settled=before" "late_outcome_line=True" "post_unsent=before,retracted,False" \
+                "post_other_session=refused" "post_sent_old_mailbox=unsupported" "post_sent=forwarded,False" \
+                "tomb_result=unknown" "tomb_blocks=True,True" "foreign_refused=refused,0" \
+                "sender_after=after,True" "chat_forwarded=forwarded,True" "chat_late_item=True,True" \
+                "caps_bounded=ctl,ctl" "race_consistent=after,1" "delivered_time=True,True" \
+                "linked_once=after,after,1" "aged_out=forwarded,gone,True" \
+                "full_kept=full,True,forwarded,False" "undelivered_before=before,refused"; do
+            has "250 pc unit $want" "$want" "$U250"
+        done
+    else
+        for want in "mb_unsent=before,False" "mb_handed_out=True" "mb_old_pc=unsupported,True" \
+                "mb_forwarded=forwarded,True,True" "mb_forward_names_sender=True" \
+                "mb_post_before=before,False" "mb_ghost_tomb=unknown" "mb_tomb_blocks=True" \
+                "mb_wrong_session=refused,True" "mb_tomb_bound=True" \
+                "mb_race_consistent=before,False" "mb_dropped_before=before,True"; do
+            has "250 mailbox unit $want" "$want" "$U250"
+        done
+    fi
 done
 
 # --- 13. #239 polish from the live tests: dot once, honest pc state, version, local times --
