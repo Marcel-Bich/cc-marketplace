@@ -341,8 +341,10 @@ def pre(data):
             info["created"] = created[:64]
         # #252: the literal paths this call may create (creation targets, their topmost missing
         # parts, write and mv targets), for other sessions' ambiguity check. "k" (known): only
-        # when the command names such targets and has no cd / pushd; else a creation of another
-        # session in this call's cwd tree counts as ambiguous (fail-safe, see could_create)
+        # when every simple command is understood (W.fully_known: a known creating / writing form
+        # with literal targets or a utility that creates nothing; a literal log redirect of a
+        # script does not count) and there is no cd / pushd; else a creation of another session
+        # in this call's cwd tree counts as ambiguous (fail-safe, see could_create)
         named = set(W.write_targets(command)) | {c[0] for c in created} | {c[2] for c in created}
         named |= {p for p, _ in W.creation_targets(command, data.get("cwd") or "")}
         for _, dest, _ in W.literal_moves(command, data.get("cwd") or ""):
@@ -351,7 +353,7 @@ def pre(data):
         named = sorted(named)[:CALL_TARGETS_MAX]
         cd = W.has_cd(command)
         dirs = W.cd_dirs(command, data.get("cwd") or "") if cd else []
-        info.update({"c": data.get("cwd") or "", "t": named, "k": bool(named) and complete and not cd,
+        info.update({"c": data.get("cwd") or "", "t": named, "k": complete and not cd and W.fully_known(command, data.get("cwd") or ""),
                      "cd": dirs is None or len(dirs) > 8, "d": (dirs or [])[:8]})
         # #248, who calls the cleanup helper (Claude Code's agent_id, absent for the main agent)
         for args in W.helper_calls(command):

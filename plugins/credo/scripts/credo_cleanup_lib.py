@@ -1759,6 +1759,50 @@ def clone_roots(entries):
     return roots
 
 
+def _is_submodule(git_file):
+    """True when a .git FILE points into a superproject's .git/modules/ (a submodule checkout), not
+    into .git/worktrees/ (only the wording of the refusal depends on it)."""
+    try:
+        if os.path.islink(git_file) or not os.path.isfile(git_file):
+            return False
+        with open(git_file, encoding="utf-8", errors="replace") as fh:
+            line = fh.readline(4096).strip()
+    except OSError:
+        return False
+    return line.startswith("gitdir:") and "/modules/" in line.replace("\\", "/")
+
+
+def _git_out(repo, args, timeout):
+    """stdout of a read-only git call in repo (no optional locks: the index is not rewritten), or
+    None on an error or timeout."""
+    try:
+        out = subprocess.run(["git", "--no-optional-locks", "-C", repo] + args, capture_output=True,
+                             timeout=timeout)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return out.stdout if out.returncode == 0 else None
+
+
+def clone_local_work(repo, timeout=20):
+    """Reason when a repository inside a clone this session made holds local work (#252): changed,
+    staged or untracked (not ignored) files, or commits on a local branch that no remote has. Such
+    a clone is no longer only what the session downloaded (the owner or another agent may have
+    worked in it). None when it is clean; a failed or slow git call refuses (unsure)."""
+    status = _git_out(repo, ["status", "--porcelain"], timeout)
+    if status is None:
+        return "%s: its git status could not be read (refused, unsure about local work)" % repo
+    if status.strip():
+        return ("%s is a clone with local changes (git status lists %d path(s)); commit, push or "
+                "discard them first" % (repo, len(status.strip().splitlines())))
+    ahead = _git_out(repo, ["log", "--branches", "--not", "--remotes", "--format=%h", "-n", "50"], timeout)
+    if ahead is None:
+        return "%s: its git log could not be read (refused, unsure about local commits)" % repo
+    if ahead.strip():
+        return ("%s is a clone with %d local commit(s) that no remote has; push them or remove the "
+                "clone yourself" % (repo, len(ahead.strip().splitlines())))
+    return None
+
+
 def created_tree_refusal(p, st, since, entries, limit_s=30.0):
     """(reason, TreeInfo) for a directory or file of a "created" entry (#252): the whole tree (p
     included) must be born at or after since (the recorded birth of the created path), owned by
@@ -1796,6 +1840,9 @@ def created_tree_refusal(p, st, since, entries, limit_s=30.0):
         g = os.path.join(path, ".git")
         if os.path.lexists(g):
             if not os.path.isdir(g) or os.path.islink(g):
+                if _is_submodule(g):
+                    return ("%s is a git submodule (a recursive clone or a clone with submodules is "
+                            "not removed as a whole; remove it yourself)" % path), info
                 return "%s is a linked git worktree (use credo-worktree-cleanup.sh, never a plain delete)" % path, info
             wts = os.path.join(g, "worktrees")
             if os.path.isdir(wts) and os.listdir(wts):
@@ -1803,6 +1850,9 @@ def created_tree_refusal(p, st, since, entries, limit_s=30.0):
             if not any(is_under(path, c) for c in clones):
                 return ("%s is a repository this session did not clone (a likely result, never a "
                         "plain delete)" % path), info
+            why = clone_local_work(path)
+            if why:
+                return why, info
         try:
             it = list(os.scandir(path))
         except OSError as exc:

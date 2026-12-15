@@ -1119,6 +1119,51 @@ contains "parser: unzip -d" "[('/t/u', 'extract')]" "$o"
 contains "parser: 7z x -o" "[('/t/s', 'extract')]" "$o"
 contains "parser: cmake -B" "[('/t/build', 'build')]" "$o"
 contains "parser: echo is no creation" "echo mkdir /t/no => []" "$o"
+# a call names a complete set of targets only when every simple command in it is understood: a
+# known creating / writing form with literal targets, or a utility that creates nothing
+PK="$TMP/tk252.py"
+cat > "$PK" <<'EOF'
+import sys
+sys.path.insert(0, sys.argv[1])
+import credo_write_targets as W
+for c in sys.stdin.read().splitlines():
+    print("%s => %s" % (c, W.fully_known(c, "/w/cw")))
+EOF
+o="$(python3 -I "$PK" "$SCRIPT_DIR" <<'EOF'
+uv sync > /tmp/sync.log 2>&1
+./fetch-models.sh | tee /tmp/fetch.log
+mkdir -p /tmp/x && python download.py
+bash -c 'mkdir /data/models' > /tmp/o.log
+nohup ./dl.sh > /tmp/dl.log &
+make -C /data/x > /tmp/l
+echo $(./gen.sh) > /tmp/g
+echo hi > rel.log
+mkdir $V
+cp -t /t a b
+sed -i s/a/b/ /t/f
+mkdir -p /t/a && curl -sSLo /t/a/m.bin https://h.invalid/m
+echo start > /tmp/run.log && ls -la | grep x 2>/dev/null
+git clone -q https://h.invalid/o/r /t/r && cp /t/r/a /t/b
+cat /t/f | wc -l > /tmp/n
+test -d /t && true
+EOF
+)"
+contains "complete: a redirected unknown program is not" "uv sync > /tmp/sync.log 2>&1 => False" "$o"
+contains "complete: a script piped into tee is not" "./fetch-models.sh | tee /tmp/fetch.log => False" "$o"
+contains "complete: mkdir plus a python script is not" "python download.py => False" "$o"
+contains "complete: bash -c with a redirect is not" "> /tmp/o.log => False" "$o"
+contains "complete: nohup script is not" "nohup ./dl.sh > /tmp/dl.log & => False" "$o"
+contains "complete: make is not" "make -C /data/x > /tmp/l => False" "$o"
+contains "complete: a command substitution running a script is not" "echo \$(./gen.sh) > /tmp/g => False" "$o"
+contains "complete: a relative redirect target is not" "echo hi > rel.log => False" "$o"
+contains "complete: a variable creation target is not" "mkdir \$V => False" "$o"
+contains "complete: cp -t is not" "cp -t /t a b => False" "$o"
+contains "complete: sed is not" "sed -i s/a/b/ /t/f => False" "$o"
+contains "complete: mkdir plus curl -o" "https://h.invalid/m => True" "$o"
+contains "complete: echo, ls, grep" "grep x 2>/dev/null => True" "$o"
+contains "complete: git clone plus cp" "cp /t/r/a /t/b => True" "$o"
+contains "complete: cat, wc" "wc -l > /tmp/n => True" "$o"
+contains "complete: test, true" "test -d /t && true => True" "$o"
 
 # mkdir: the topmost new dir is recorded; everything later created inside goes with it
 real_call "mkdir -p $D/models/llama/bin"
@@ -1171,6 +1216,24 @@ real_call "git clone -q $SRC $D/clone-wt"
 git -C "$D/clone-wt" worktree add -q "$D/clone-wt-linked" 2>/dev/null
 o="$(helper own-rm "$D/clone-wt")"
 contains "a clone with linked worktrees refused" "with linked worktrees" "$o"
+# a clone with local work (changed / untracked files, commits no remote has) is no longer only a download
+real_call "git clone -q file://$SRC $D/clone-dirty"
+echo work > "$D/clone-dirty/notes.txt"
+o="$(helper own-rm "$D/clone-dirty")"
+contains "a clone with an untracked file refused" "is a clone with local changes (git status lists 1 path(s))" "$o"
+check "  the dirty clone kept" yes "$(exists "$D/clone-dirty/notes.txt")"
+real_call "git clone -q file://$SRC $D/clone-ahead"
+git -C "$D/clone-ahead" commit -q --allow-empty -m local
+o="$(helper own-rm "$D/clone-ahead")"
+contains "a clone with an unpushed commit refused" "is a clone with 1 local commit(s) that no remote has" "$o"
+check "  the clone with the commit kept" yes "$(exists "$D/clone-ahead/.git")"
+SUPER="$TMP/super252"; git init -q -b main "$SUPER"
+git -C "$SUPER" -c protocol.file.allow=always submodule add -q "file://$SRC" sub >/dev/null 2>&1
+git -C "$SUPER" commit -q -m super
+create_call "git clone -q --recursive file://$SUPER $D/rec252" \
+    "git -c protocol.file.allow=always clone -q --recursive file://$SUPER $D/rec252"
+o="$(helper own-rm "$D/rec252")"
+contains "a recursive clone is refused as a submodule, not as a worktree" "rec252/sub is a git submodule" "$o"
 # downloads (curl reads file:// here, nothing goes to the network)
 real_call "curl -s -o $D/dl252.bin file://$TMP/payload.bin"
 contains "curl -o recorded" '"created_by": "download"' "$(rec_of "$D/dl252.bin")"
@@ -1271,6 +1334,21 @@ real_call "mkdir $D/par252f"
 check "an unparsed command in another tree: recorded as ours" 0 "$(rec_of "$D/par252f" | grep -c ambiguous)"
 contains "  (that record exists)" "\"evidence\": \"created\"" "$(rec_of "$D/par252f")"
 other_post tuP6 "$OTHER_TREE" "./fetch.sh"
+# a literal log target does not make a call complete when it also runs a program we cannot see into
+pn=0
+for oc in "uv sync > $OTHER_TREE/sync.log 2>&1" "./fetch-models.sh | tee $OTHER_TREE/fetch.log" \
+          "bash -c 'mkdir -p models' > $OTHER_TREE/o.log" "echo x > rel.log"; do
+    pn=$((pn + 1))
+    other_pre "tuR$pn" "$D" "$oc"
+    real_call "mkdir $D/red252$pn"
+    contains "a redirected unknown program in the same tree is ambiguous: $oc" "\"ambiguous\": [\"$SBP\"]" "$(rec_of "$D/red252$pn")"
+    other_post "tuR$pn" "$D" "$oc"
+done
+other_pre tuR9 "$D" "echo start > $OTHER_TREE/run.log && ls -la | grep x"
+real_call "mkdir $D/red252ok"
+check "a call of known non-creating utilities in the same tree: recorded as ours" 0 "$(rec_of "$D/red252ok" | grep -c ambiguous)"
+contains "  (that record exists)" "\"evidence\": \"created\"" "$(rec_of "$D/red252ok")"
+other_post tuR9 "$D" "true"
 for id in tuP1 tuP2 tuP3; do other_post "$id" "$OTHER_TREE" "true"; done
 # closed windows: the info line counts like an open mark; a window without info (an older credo) is unknown
 N=$((N + 1)); cj="$(cmdjson "mkdir $D/par252g")"

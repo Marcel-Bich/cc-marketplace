@@ -156,19 +156,26 @@ this), and the helper deletes only in these places:
   path is a literal word of the command (absolute, or relative without a `cd` in the command; never
   through a variable, glob or `~`), the pre hook saw it missing, it was born during the call as a
   dir or regular file of this user while no other credo session had a tool call open that could
-  have made the same path (it named that path, an ancestor or a descendant, or named nothing and
-  works in the same tree, or is unknown), and the
+  have made the same path (it named that path, an ancestor or a descendant; or it ran anything
+  the parser does not understand, like a script, `uv sync`, `make` or `bash -c`, even with its
+  output redirected to a named log, and works in the same tree; or it is unknown), and the
   transcript holds the successful call. Such a directory counts as own as a whole. Everything
   inside (also what python or a later call put there) goes with it, when nothing inside is older
   than the directory's birth, belongs to another user, is a mount or another file system, or is a
-  repository the session did not clone (a `git clone` dir with its `.git` is fine; a repository
-  with linked worktrees never). Modification times are not checked there (archives and wget keep
-  old ones). A path inside such a directory may go on its own too. Whatever anyone (the owner
+  repository the session did not clone (a `git clone` dir with its `.git` is fine unless it holds
+  local work: `git status --porcelain` output or commits no remote has; a repository with linked
+  worktrees or a clone with submodules never). Modification times are not checked there (archives
+  and wget keep old ones). A path inside such a directory may go on its own too. Whatever anyone (the owner
   too) later puts into such a directory counts as part of it, so check before deleting that
   nothing of the owner's lies inside. On a Windows drive through
   drvfs (no birth time) only a single downloaded file goes (change time inside the call, NTFS file
   id unchanged); a created directory there stays report-only. Delete Windows-side material through
-  drvfs with own-rm, never with PowerShell `Remove-Item`.
+  drvfs with own-rm, never with PowerShell `Remove-Item`. Remaining false-"ours" windows (each
+  needs the same path created during the own call): a script of another session in a different
+  tree writing absolute paths here, a background process an earlier call of another session
+  started, the owner or a non-credo process, a sibling subagent of the same session, and the few
+  milliseconds between another call's end and its window line. So own-rm only what this agent
+  knows it made.
 
 Own material, the agent rule (owner decision for #248). Agents may delete what they created
 themselves, since they are its owner. Main agents delete their own material and that of their own

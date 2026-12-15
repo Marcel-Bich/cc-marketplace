@@ -530,6 +530,76 @@ def creation_targets(command, cwd=None):
     return sorted(found)
 
 
+# #252: utilities that create no file of their own (output only through redirects, which are
+# checked separately). sed, awk, sort, uniq, find, xargs, git, source and the like are missing on
+# purpose: they can write files or run other programs.
+NO_CREATE_CMDS = {"echo", "printf", "cat", "ls", "grep", "egrep", "fgrep", "head", "tail", "wc",
+                  "cut", "tr", "true", "false", ":", "test", "[", "[[", "sleep", "stat", "du", "df",
+                  "pwd", "basename", "dirname", "realpath", "readlink", "which", "type", "whoami", "id",
+                  "uname", "date", "nproc", "md5sum", "sha1sum", "sha256sum", "diff", "cmp",
+                  "export", "unset", "set", "exit", "cd", "pushd", "popd"}
+
+
+def _simple_known(cmd, cwd, has_cd_):
+    """True when this simple command creates nothing beyond literal targets the ledger names."""
+    g = _guard()
+    for op, word in cmd.redirects:
+        if "<" in op and ">" not in op:
+            continue
+        if op.endswith("&") and (word.isdigit() or word == "-"):
+            continue
+        if not literal_path(word):
+            return False  # a relative or variable redirect target: not named
+    words = g.strip_prefix(cmd.words)
+    if not words:
+        return True
+    name, args = g.basename(words[0]), words[1:]
+    if name in NO_CREATE_CMDS:
+        return True
+    made = _creations_of(cmd.words, cwd, has_cd_)
+    if made:
+        for word, _, base in made:
+            if base is not None:
+                b = _resolve(base, cwd, has_cd_)
+                if not b or not _resolve(os.path.join(b, word), cwd, has_cd_):
+                    return False
+            elif not _resolve(word, cwd, has_cd_):
+                return False
+        return True
+    if name == "tee":
+        ops, _ = _operands(args, set())
+        return all(literal_path(a) for a in ops)
+    if name in ("cp", "install"):
+        dest = _copy_dest(name, args)
+        return dest is not None and literal_path(dest) is not None
+    if name == "mv" or (name == "git" and args[:1] == ["mv"]):
+        parsed = _mv_operands(args[1:] if name == "git" else args, name == "git")
+        return parsed is not None and _resolve(parsed[1], cwd, has_cd_) is not None
+    if name == "dd":
+        outs = [a[3:] for a in args if a.startswith("of=")]
+        return all(literal_path(o) for o in outs)
+    return False
+
+
+def fully_known(command, cwd=None):
+    """True when every simple command of the command (substitutions included) is understood (#252):
+    a well-known creating form or cp / mv / install / tee / dd with literal targets, or a utility
+    that creates nothing (NO_CREATE_CMDS); every file redirect has a literal absolute target. Then
+    the ledger's named targets are the whole set of paths the call can create. Anything else (a
+    script, a build tool, bash -c, python, an unparsable command) is not fully known."""
+    if not isinstance(command, str) or not command:
+        return False
+    cmds = _commands(command)
+    if not cmds:
+        return False
+    g = _guard()
+    has_cd_ = any(g.basename((g.strip_prefix(c.words) or [""])[0]) in ("cd", "pushd") for c in cmds)
+    try:
+        return all(_simple_known(c, cwd, has_cd_) for c in cmds)
+    except Exception:  # noqa: BLE001 - an odd argument list is not understood
+        return False
+
+
 def has_cd(command):
     """True when the command changes its directory (cd / pushd) or cannot be parsed."""
     if not isinstance(command, str) or not command:
