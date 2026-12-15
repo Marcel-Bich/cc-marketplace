@@ -44,6 +44,13 @@
 #   - liveness details: credoPeerBridge pid files are holders, credoPeerLan mirrors are
 #     skipped, a non-positive procStart is unknown (live), the /proc test seam needs
 #     CREDO_SESSION_MOVE_TEST=1, unreadable / invalid pid files are listed as WARNING
+#   - a finished move (source transcript gone, manifest + target transcript present):
+#     "already cleaned up" with the leftovers, exit 0, script only for leftovers under the
+#     same rules (changed / new refuses, missing target kept, partly removed dir ok, live
+#     outside the target refuses, a leftover the session scan does not find refuses),
+#     caption through the manifest title, nothing left ->
+#     "nothing to do" without a script; both transcripts gone, no manifest or a symlinked
+#     target transcript still refuse; mixed with a normal session in one call
 #   - a file name holding a second full session id is BLOCKED; a stale verify manifest
 #     temp file is refused, never truncated; unencodable cleanup text removes only its
 #     own temp file
@@ -1117,6 +1124,117 @@ mkdir -p "$SRC_M/tasks"
 printf '[]' > "$SRC_M/tasks/$S1-and-$OTHER.json"
 run plan --source "$SRC_M" --target "$DST_M" "$S1"
 ok "telemetry: a two-session file outside telemetry/ is still BLOCKED (got $RC)" "$([ "$RC" = 1 ] && has "$OUT" "names another session too" && echo 0 || echo 1)"
+
+# ---------------------------------------------------------------------------
+# 11. A finished move (source transcript already removed, target transcript present):
+#     "already cleaned up" with the leftovers instead of REFUSED
+# ---------------------------------------------------------------------------
+mk_mini "$TMP/mini-finished"
+FT="projects/-home-myuser-proj-m/$S1.jsonl"
+mkdir -p "$SRC_M/tasks/$S1" "$SRC_M/credo/session-modes"
+printf '[1]' > "$SRC_M/tasks/$S1/1.json"
+printf '[2]' > "$SRC_M/tasks/$S1/2.json"
+printf 'passive' > "$SRC_M/credo/session-modes/$S1"
+run copy --source "$SRC_M" --target "$DST_M" "$S1"
+ok "finished: copy + verify green (got $RC: $OUT)" "$([ "$RC" = 0 ] && echo 0 || echo 1)"
+printf '\n{"type":"user"}' >> "$DST_M/$FT"
+mv "$SRC_M/$FT" "$TMP/fin-src-transcript"
+run cleanup-script --source "$SRC_M" --target "$DST_M" "$S1" --user-confirmed --json
+ok "finished: source transcript gone, target present -> exit 0 (got $RC: $OUT)" "$([ "$RC" = 0 ] && echo 0 || echo 1)"
+jck "d['ok'] and [f['session'] for f in d['finished']]==['$S1'] and sorted(x[len('$SRC_M/'):] for x in d['finished'][0]['leftovers'])==sorted(['tasks/$S1', 'credo/session-modes/$S1'])"
+ok "finished: the leftovers are exactly the manifest items still in the source" $?
+CSF="$(printf '%s' "$OUT" | "$PY" -c 'import json,sys; print(json.load(sys.stdin)["script"])' 2>/dev/null)"
+BODYF="$(cat "$CSF" 2>/dev/null)"
+ok "finished: the script lists the leftover files, not the gone transcript" "$(has "$BODYF" "$SRC_M/tasks/$S1/1.json" && has "$BODYF" "$SRC_M/credo/session-modes/$S1" && ! has "$BODYF" "$S1.jsonl" && echo 0 || echo 1)"
+run cleanup-script --source "$SRC_M" --target "$DST_M" "$S1" --user-confirmed
+ok "finished: text output says already cleaned up with the leftover count, no REFUSED" "$([ "$RC" = 0 ] && has "$OUT" "already cleaned up" && has "$OUT" "2 leftover(s)" && has "$OUT" "LEFTOVER $SRC_M/tasks/$S1" && ! has "$OUT" "REFUSED" && echo 0 || echo 1)"
+run cleanup-script --source "$SRC_M" --target "$DST_M" mini-check --user-confirmed --json
+jck "d['ok'] and [f['session'] for f in d['finished']]==['$S1']"
+ok "finished: a caption resolves through the verify manifest title (got $RC: $OUT)" $?
+
+# a changed leftover or a new file in a leftover dir keeps refusing (same rules as before)
+printf 'changed' >> "$SRC_M/credo/session-modes/$S1"
+run cleanup-script --source "$SRC_M" --target "$DST_M" "$S1" --user-confirmed
+ok "finished: leftover changed since the verify -> refused (got $RC: $OUT)" "$([ "$RC" = 1 ] && has "$OUT" "changed in the source since the verify" && echo 0 || echo 1)"
+printf 'passive' > "$SRC_M/credo/session-modes/$S1"
+printf 'new' > "$SRC_M/tasks/$S1/3.json"
+run cleanup-script --source "$SRC_M" --target "$DST_M" "$S1" --user-confirmed
+ok "finished: new file in a leftover dir -> refused (got $RC: $OUT)" "$([ "$RC" = 1 ] && has "$OUT" "new in the source since the verify" && echo 0 || echo 1)"
+mv "$SRC_M/tasks/$S1/3.json" "$TMP/fin-new-3.json"
+
+# a live holder outside the target keeps refusing
+sleeper claude --resume "$S1"
+FPID=$SPID
+run cleanup-script --source "$SRC_M" --target "$DST_M" "$S1" --user-confirmed
+ok "finished: live outside the target -> refused (got $RC: $OUT)" "$([ "$RC" = 1 ] && has "$OUT" "live outside the target" && echo 0 || echo 1)"
+stop "$FPID"
+
+# a half-finished earlier cleanup: one file of the tasks dir already gone, the other listed
+mv "$SRC_M/tasks/$S1/1.json" "$TMP/fin-gone-1.json"
+mv "$DST_M/credo/session-modes/$S1" "$TMP/fin-dst-modes"
+run cleanup-script --source "$SRC_M" --target "$DST_M" "$S1" --user-confirmed --json
+ok "finished: partly removed leftover dir -> exit 0 (got $RC: $OUT)" "$([ "$RC" = 0 ] && echo 0 || echo 1)"
+CSF2="$(printf '%s' "$OUT" | "$PY" -c 'import json,sys; print(json.load(sys.stdin)["script"])' 2>/dev/null)"
+BODYF2="$(cat "$CSF2" 2>/dev/null)"
+ok "finished: the script lists the remaining file, not the gone one" "$(has "$BODYF2" "$SRC_M/tasks/$S1/2.json" && ! has "$BODYF2" "$SRC_M/tasks/$S1/1.json" && echo 0 || echo 1)"
+jck "[k['path'] for k in d['kept']]==['$SRC_M/credo/session-modes/$S1'] and 'missing' in d['kept'][0]['reason']"
+ok "finished: a leftover whose target copy is missing is kept, not in the script" $?
+ok "finished: kept leftover not in the script" "$(has "$BODYF2" "session-modes" && echo 1 || echo 0)"
+mv "$TMP/fin-dst-modes" "$DST_M/credo/session-modes/$S1"
+
+# run the real script: only the leftovers go, the target stays
+sh "$CSF" > "$TMP/fin.out" 2> "$TMP/fin.err"
+FRC=$?
+ok "finished: the generated script removes the leftovers (got $FRC: $(cat "$TMP/fin.err"))" "$([ ! -e "$SRC_M/tasks/$S1" ] && [ ! -e "$SRC_M/credo/session-modes/$S1" ] && echo 0 || echo 1)"
+ok "finished: the target copies stay" "$([ -f "$DST_M/tasks/$S1/2.json" ] && [ -f "$DST_M/credo/session-modes/$S1" ] && [ -f "$DST_M/$FT" ] && echo 0 || echo 1)"
+
+# nothing left: nothing to do, no script dir
+NBASE="$(ls "$TMP/cleanup-base" | wc -l)"
+run cleanup-script --source "$SRC_M" --target "$DST_M" "$S1" --user-confirmed --json
+jck "d['ok'] and d['nothing_to_do'] and not d.get('script') and d['finished'][0]['leftovers']==[]"
+ok "finished: nothing left -> nothing to do (got $RC: $OUT)" $?
+ok "finished: nothing to do creates no script dir" "$([ "$(ls "$TMP/cleanup-base" | wc -l)" = "$NBASE" ] && echo 0 || echo 1)"
+run cleanup-script --source "$SRC_M" --target "$DST_M" "$S1" --user-confirmed
+ok "finished: text output says nothing to do (got $RC: $OUT)" "$([ "$RC" = 0 ] && has "$OUT" "nothing to do" && echo 0 || echo 1)"
+
+# source AND target transcript gone: still refused
+mv "$DST_M/$FT" "$TMP/fin-dst-transcript"
+run cleanup-script --source "$SRC_M" --target "$DST_M" "$S1" --user-confirmed
+ok "finished: source and target transcript both gone -> refused (got $RC: $OUT)" "$([ "$RC" = 1 ] && has "$OUT" "REFUSED" && has "$OUT" "both" && echo 0 || echo 1)"
+mv "$TMP/fin-dst-transcript" "$DST_M/$FT"
+
+# no manifest: the old refusal stays
+mv "$DST_M/credo/session-move/$S1.json" "$TMP/fin-manifest"
+run cleanup-script --source "$SRC_M" --target "$DST_M" "$S1" --user-confirmed
+ok "finished: no manifest -> REFUSED no transcript as before (got $RC: $OUT)" "$([ "$RC" = 1 ] && has "$OUT" "REFUSED" && has "$OUT" "no transcript" && echo 0 || echo 1)"
+mv "$TMP/fin-manifest" "$DST_M/credo/session-move/$S1.json"
+
+# a manifest item the session scan never plans (a backup name) is refused, not trusted
+cp "$DST_M/credo/session-move/$S1.json" "$TMP/fin-manifest-orig"
+printf 'bak' > "$SRC_M/tasks/$S1.backup"
+printf 'bak' > "$DST_M/tasks/$S1.backup"
+"$PY" -c 'import json,sys,hashlib;p,f,r=sys.argv[1:4];d=json.load(open(p));b=open(f,"rb").read();h=hashlib.sha256(b).hexdigest();d["items"].append(r);d["files"].append({"path":f,"size":len(b),"dst_size":len(b),"sha256":h,"dst_sha256":h});json.dump(d,open(p,"w"))' "$DST_M/credo/session-move/$S1.json" "$SRC_M/tasks/$S1.backup" "tasks/$S1.backup"
+run cleanup-script --source "$SRC_M" --target "$DST_M" "$S1" --user-confirmed
+ok "finished: a leftover outside the session's fresh scan -> refused (got $RC: $OUT)" "$([ "$RC" = 1 ] && has "$OUT" "not in the fresh plan" && echo 0 || echo 1)"
+mv "$TMP/fin-manifest-orig" "$DST_M/credo/session-move/$S1.json"
+mv "$SRC_M/tasks/$S1.backup" "$TMP/fin-bak-src"
+mv "$DST_M/tasks/$S1.backup" "$TMP/fin-bak-dst"
+
+# a finished and a normal session in one call; a symlinked target transcript proves nothing
+mk_mini "$TMP/mini-mixed"
+transcript "$SRC_M/projects/-home-myuser-proj-m/$S2.jsonl" "$S2" /home/myuser/proj-m
+run copy --source "$SRC_M" --target "$DST_M" "$S1" "$S2"
+ok "mixed: copy + verify of two sessions green (got $RC: $OUT)" "$([ "$RC" = 0 ] && echo 0 || echo 1)"
+mv "$SRC_M/$FT" "$TMP/mix-src-transcript"
+run cleanup-script --source "$SRC_M" --target "$DST_M" "$S1" "$S2" --user-confirmed --json
+jck "d['ok'] and [f['session'] for f in d['finished']]==['$S1'] and d['finished'][0]['leftovers']==[]"
+ok "mixed: the finished one is reported, the other is planned normally (got $RC: $OUT)" $?
+CSX="$(printf '%s' "$OUT" | "$PY" -c 'import json,sys; print(json.load(sys.stdin)["script"])' 2>/dev/null)"
+ok "mixed: the script removes the normal session's transcript only" "$(has "$(cat "$CSX" 2>/dev/null)" "$S2.jsonl" && ! has "$(cat "$CSX")" "$S1.jsonl" && echo 0 || echo 1)"
+mv "$DST_M/$FT" "$TMP/mix-dst-transcript"
+ln -s "$TMP/mix-dst-transcript" "$DST_M/$FT"
+run cleanup-script --source "$SRC_M" --target "$DST_M" "$S1" --user-confirmed
+ok "mixed: a target transcript that is a symlink -> refused (got $RC: $OUT)" "$([ "$RC" = 1 ] && has "$OUT" "REFUSED" && echo 0 || echo 1)"
 
 echo "passed: $PASS, failed: $FAIL"
 [ "$FAIL" -eq 0 ]
