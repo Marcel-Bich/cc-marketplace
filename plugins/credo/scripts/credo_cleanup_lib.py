@@ -23,6 +23,7 @@ Layout (all local, never versioned):
     windows.log                 closed tool-call windows of all sessions (ambiguity check)
     windows-info.log            #252: what each closed call may have created ("sid t0 t1 <json>")
     jobs/                       background scan jobs
+    hints/<session_id>.json|.note   #252: leftover-hint state and the queued hint line
     cleanup.log                 every removal, refusal and failure
     stamps/                     once-per-day / once-per-hour markers
   keep dir    ~/.local/share/credo/keep  (keep-list.json inside)

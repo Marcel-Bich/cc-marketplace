@@ -722,6 +722,16 @@ def sweep(args):
                 os.unlink(f)
         except OSError:
             pass
+    # leftover-hint state of sessions that no longer run (#252)
+    for f in glob.glob(os.path.join(L.state_dir(), "hints", "*")):
+        name = os.path.basename(f)
+        if name.rsplit(".", 1)[0] in live:
+            continue
+        try:
+            if now - os.lstat(f).st_mtime > DAY:
+                os.unlink(f)
+        except OSError:
+            pass
     # ledgers of dead sessions: dropped after 30 days when nothing they name is left
     for f in glob.glob(os.path.join(L.state_dir(), "ledger", "*.jsonl")):
         sid = os.path.basename(f)[:-6]
