@@ -254,7 +254,7 @@ RECEIPTS_KEEP = 500          # silent session receipts kept in receipts.json
 SENT_KEEP = 1000             # sent chat messages remembered for a retraction (newest kept)
 RETRACTED_KEEP = 500         # retractions remembered (repeats, tombstones, outcomes)
 RETRACT_WAIT = 10            # seconds retract waits for the other bridge's outcome
-NOTICE_KINDS = ("ack", "receipt", "retracted")   # side notes: never a message to act on
+NOTICE_KINDS = ("ack", "receipt", "retracted")   # side notes, never a message to act on
 RETRACT_STATE_OUT = {"before": "before_delivery", "after": "after_delivery",
                      "gone": "after_delivery", "forwarded": "forwarded"}   # retract tool result
 FED_NOTE = ("It arrived through the always-on mailbox (federation): it does NOT count as "
@@ -1445,7 +1445,7 @@ def link_wait():
 
 
 # ---------------------------------------------------------------------------
-# retraction texts (item #250): the sender's outcome and the recipient's notice. A notice is
+# retraction texts (item #250), the sender's outcome and the recipient's notice. A notice is
 # information only; it never claims that anything done because of the message is undone.
 # ---------------------------------------------------------------------------
 def retract_wait():
@@ -1644,7 +1644,7 @@ class Replies(object):
             self.seq += 1
             if isinstance(item_id, str) and any(i.get("message_id") == item_id
                                                 for i in self.items):
-                # a relayed id that is taken here (64-bit ids: practically never); the
+                # a relayed id that is taken here (64-bit ids, practically never); the
                 # message is kept under a new id, so its sender cannot retract it here
                 log("relayed message id already taken; stored under a new id")
                 audit("relay_id_taken", message_id=item_id)
@@ -1781,7 +1781,7 @@ class Replies(object):
                 continue
             sess, text = rec.get("session_id"), rec.get("text")
             if rec.get("type") == "bridge_retract":
-                # post --retract (#250): applied in the order of the inbox, so a retraction
+                # post --retract (#250) is applied in the order of the inbox, so a retraction
                 # never overtakes the post it retracts
                 tgt, req, sup = rec.get("target"), rec.get("req"), rec.get("superseded_by")
                 if self.retract_req and isinstance(sess, str) and SID_RE.match(sess) \
@@ -1937,7 +1937,7 @@ class Replies(object):
                     seen.add(i["seq"])   # delivered silently: the caller waits for an answer
                     continue
                 if i.get("retracted"):
-                    # retracted after another reader got it (#250): never delivered again,
+                    # retracted after another reader got it (#250), so never delivered again;
                     # this reader gets the retraction notice only
                     seen.add(i["seq"])
                     continue
@@ -3507,7 +3507,7 @@ TOOLS = [
                     "delivered yet is dropped (state before_delivery, nothing reached the "
                     "recipient). For a message already delivered the recipient gets a notice "
                     "that it was retracted and may already have been acted on (state "
-                    "after_delivery, delivered_at); nothing already done is undone, never "
+                    "after_delivery, delivered_at when known); nothing already done is undone, never "
                     "claim otherwise. A message on its way to the other connector is followed "
                     "by the retraction (state forwarded; the outcome comes as a retracted "
                     "item on wait_replies). Error codes are not_retractable (no message of "
@@ -4976,6 +4976,8 @@ class Bridge(object):
         of this pc) or ("fed_session", a pc session, for an item on the mailbox); else None
         (bridge notices, acks, receipts: nobody may retract those)."""
         if rec is not None:
+            if rec.get("by_session"):
+                return ("fed_session", rec["by_session"])
             by = rec.get("by")
             if isinstance(by, str) and by.startswith(FED_OWNER):
                 return ("fed_handle", by[len(FED_OWNER):])
@@ -5101,7 +5103,7 @@ class Bridge(object):
             if item is not None:
                 sent = item.get("at")
                 if not is_mailbox() and self.fed.owner_of(item):
-                    # a session's reply for a mailbox chat: it is read on the mailbox
+                    # a session's reply for a mailbox chat is read on the mailbox
                     pushed = bool(item.get("pushing")) or item["seq"] <= self.fed.pushed_seq
                     if pushed and not self.fed.can("retract"):
                         return {"state": "unsupported", "sent": sent}
@@ -5153,9 +5155,15 @@ class Bridge(object):
             return self._retract_queued(target, req, superseded_by, out["sent"], cli,
                                         {"session": out["post"].get("session")})
         rec = out["rec"]
+        if rec.get("type") == "failed":
+            # this side could not deliver it when it arrived (its sender heard so)
+            with r.cond:
+                self._retract_mark(target, req, "before", sent=rec.get("at"),
+                                   sup=superseded_by, cli=cli)
+            return {"state": "before", "sent": rec.get("at")}
         if rec.get("type") == "session":
             # delivered straight into a session (a pc chat, or a mailbox chat's message the
-            # pc delivered): the session gets the notice
+            # pc delivered), so the session gets the notice
             at = rec.get("delivered") or rec.get("at")
             ok = self.notify_session(rec.get("session") or "",
                                      retract_notice_session(target, rec.get("at"),
@@ -5166,7 +5174,7 @@ class Bridge(object):
             audit("retracted", message_id=target, state="after", notice=bool(ok))
             return {"state": "after", "sent": rec.get("at"), "at": at, "notice_failed": not ok}
         if rec.get("expired"):
-            # it left the queue undelivered (its sender got the error): nothing to follow
+            # it left the queue undelivered (its sender got the error), nothing to follow
             with r.cond:
                 self._retract_mark(target, req, "before", sent=rec.get("at"),
                                    sup=superseded_by, cli=cli)
@@ -5212,6 +5220,34 @@ class Bridge(object):
             return {"state": "full", "sent": sent}
         audit("retract_forwarded", message_id=target)
         return {"state": "forwarded", "sent": sent}
+
+    def note_undelivered(self, it):
+        """A message from the other bridge that this side could not deliver or apply (an
+        unknown session or chat, a dropped item): remembered in the capped sent register,
+        so a later retraction of it answers before, never "delivered earlier". An id this
+        side already knows is left alone."""
+        fid = it.get("fid") if isinstance(it, dict) else None
+        if not isinstance(fid, str) or not FED_ID_RE.match(fid) \
+                or it.get("type") not in ("session", "peer", "reply", "post"):
+            return
+        rec = {"type": "failed"}
+        frm = it.get("from") if isinstance(it.get("from"), dict) else {}
+        sess = it.get("session")
+        if it.get("type") in ("reply", "post"):
+            if not isinstance(sess, str) or not SID_RE.match(sess):
+                return
+            rec["by_session"] = sess
+        elif isinstance(frm.get("handle"), str) and HANDLE_RE.match(frm["handle"]):
+            rec["by"] = FED_OWNER + frm["handle"]
+        else:
+            return
+        r = self.replies
+        with r.cond:
+            if fid in r.sent or any(i.get("message_id") == fid for i in r.items):
+                return
+            rec.update({"t": time.time(), "at": iso_now()})
+            r.sent[fid] = rec
+            r._save()
 
     def retract_wait(self, target, req, superseded_by=None):
         """retract(), and for a forwarded one wait (up to retract_wait()) for the other
@@ -5294,7 +5330,7 @@ class Bridge(object):
             if not rec or rec.get("rid") != rid or rec.get("state") != "forwarded":
                 return True   # a repeat, or a retraction this side no longer knows
             if state == "unknown":
-                # not held there: confirmed handed over earlier = it aged out there after
+                # not held there. Confirmed handed over earlier means it aged out there after
                 # delivery (never "nothing reached it"); else it never arrived and the
                 # tombstone there keeps it out
                 state = "gone" if rec.get("acked") else "before"
@@ -6356,7 +6392,7 @@ def housekeeping_loop(srv):
 # applied before; the pc ignores message fids it applied before (at most once each way).
 # #250 (cap "retract", both ways): {fid, type: "retract", target, session | from_handle,
 # superseded_by?} asks the other side to retract message `target` of that sender (dropped if
-# not fetched, else a notice; unknown: a tombstone keeps it out when it arrives), answered by
+# not fetched, else a notice; an unknown id leaves a tombstone that keeps it out), answered by
 # {fid, type: "retract_result", req: <fid of the retract>, target, state: before | after |
 # refused, delivered_at?}.
 # ---------------------------------------------------------------------------
@@ -6872,6 +6908,8 @@ class MailboxFed(object):
                 # never runs between an item's tombstone check and its delivery
                 with self.apply_lock:
                     ok = self.apply(it)
+                    if not ok:
+                        self.bridge.note_undelivered(it)   # #250: a retraction says before
             except Exception as exc:
                 log("fed apply failed: %s" % type(exc).__name__)
                 ok = False
@@ -7424,7 +7462,8 @@ class PcFed(object):
                     self.applied = self.applied[-FED_SEEN_KEEP:]
                     self._save()
                 try:
-                    self.apply_message(m)
+                    if not self.apply_message(m):
+                        self.bridge.note_undelivered(m)   # #250: a retraction says before
                 except Exception as exc:
                     log("federation: applying a message failed: %s" % type(exc).__name__)
 
@@ -8465,9 +8504,9 @@ def run_post(args):
         if v is not None and not MSG_ID_RE.match(v):
             print("post: %s must be a message_id (16 hex characters)" % name)
             return 2
-    own = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    own = os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("CREDO_SESSION_ID")
     if (args.retract or args.supersede) and own and args.session and args.session != own:
-        # a retraction acts on another post: inside a session only for its own posts
+        # a retraction acts on an earlier post, inside a session only on its own posts
         print("post: --retract and --supersede act only on this session's own posts; "
               "--session names another session")
         return 2

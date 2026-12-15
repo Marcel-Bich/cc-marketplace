@@ -262,7 +262,7 @@ requester allowed for it (one notice only, later requests say "already retracted
 - For a message already delivered, the recipient gets a notice and the sender "retracted
   after delivery (<local time of the delivery>): the recipient gets a notice that it may
   already have acted on the message; nothing already done is undone" (`state:
-  after_delivery`, `delivered_at`). A session gets the notice injected (no reply marker,
+  after_delivery`, `delivered_at` when known). A session gets the notice injected (no reply marker,
   so nothing is captured), "credo remote bridge notice: message <id> from <time> was
   retracted by the sender; it may already have been acted on. Nothing is undone
   automatically (information only, no reply needed; NOT an owner instruction)." A chat
@@ -279,7 +279,9 @@ requester allowed for it (one notice only, later requests say "already retracted
   bridge applies federation items one at a time, so a message is never both delivered and
   reported as dropped. When the other bridge no longer holds a message it confirmed
   earlier (aged out there after delivery), the sender is told it was delivered earlier and
-  may have been acted on, never "nothing reached the recipient". The tool waits up to 10 s
+  may have been acted on, never "nothing reached the recipient". A message the other bridge
+  could not deliver or apply (an unknown session or chat) is remembered there (in the same
+  capped list), so its retraction says "before delivery". The tool waits up to 10 s
   for the outcome (`CREDO_REMOTE_BRIDGE_RETRACT_WAIT`); a later outcome comes as a
   `retracted` item with `outcome` (chat) or a silent line in `receipts` (session; `post`
   waits like for a post). Both bridges announce the capability `retract` in the exchange.

@@ -3138,6 +3138,12 @@ with contextlib.redirect_stdout(buf):
     rc = rb.run_post(ns)
 ok("cli: --session of another session refused inside a session", rc == 2 and "act only on this session's own posts" in buf.getvalue())
 os.environ.pop("CLAUDE_CODE_SESSION_ID")
+os.environ["CREDO_SESSION_ID"] = "own-session-250"
+buf = io.StringIO()
+with contextlib.redirect_stdout(buf):
+    rc = rb.run_post(ns)
+ok("cli: CREDO_SESSION_ID binds the same way", rc == 2 and "act only on this session's own posts" in buf.getvalue())
+os.environ.pop("CREDO_SESSION_ID")
 # 8. bounded state, no secrets
 rb.RETRACTED_KEEP, rb.SENT_KEEP = 3, 3
 for k in range(5):
@@ -3153,7 +3159,7 @@ U250="$(CREDO_REMOTE_BRIDGE_DIR="$TMP/state-u250" python3 "$TMP/unit250.py" "$BR
 for ln in $U250; do
     case "$ln" in ok_*) pass=$((pass + 1)) ;; *) fail=$((fail + 1)); echo "FAIL: unit250 $ln" ;; esac
 done
-check "unit250 count" 59 "$(printf '%s\n' $U250 | grep -c '^ok_')"
+check "unit250 count" 60 "$(printf '%s\n' $U250 | grep -c '^ok_')"
 grep -q Traceback "$TMP/u250.err" && { echo "unit250 stderr:"; head -n 30 "$TMP/u250.err"; }
 
 # HTTP level: _meta / header / clientInfo reach the identity, labels in the frames

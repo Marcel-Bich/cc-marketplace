@@ -1841,6 +1841,19 @@ if role == "pc":
     o2 = br.retract(it["message_id"], {"session": S1})
     p("full_kept", "%s,%s,%s,%s" % (o["state"], kept, o2["state"],
                                     any(i["message_id"] == it["message_id"] for i in br.replies.items)))
+    # review 2: a mailbox message the pc could not deliver (unknown session) is remembered,
+    # so its retraction says before, never "delivered earlier"
+    um = {"seq": 30, "fid": "6000000000000001", "type": "session",
+          "session": "ffffffff-1111-2222-3333-cccccccccccc", "text": "nowhere 250", "from": frm}
+    br.fed.apply({"node": "mailbox", "dropped": [], "caps": list(b.FED_CAPS), "messages": [um]}, 0, set())
+    m = {"seq": 31, "fid": "6000000000000002", "type": "retract", "target": "6000000000000001",
+         "from_handle": "abcdef12"}
+    br.fed.apply({"node": "mailbox", "dropped": [], "caps": list(b.FED_CAPS), "messages": [m]}, 0, set())
+    rr = [e for e in fed_items("retract_result") if e["req"] == "6000000000000002"]
+    m2 = dict(m, seq=32, fid="6000000000000003", from_handle="0badf00d")
+    br.fed.apply({"node": "mailbox", "dropped": [], "caps": list(b.FED_CAPS), "messages": [m2]}, 0, set())
+    rr2 = [e for e in fed_items("retract_result") if e["req"] == "6000000000000003"]
+    p("undelivered_before", "%s,%s" % (rr[0]["state"] if rr else None, rr2[0]["state"] if rr2 else None))
 else:
     br.fed.pc_caps = list(b.FED_CAPS)
     br.fed.sessions = {"t": time.time(), "rows": [{"name": "acme-task", "session": S1, "status": "idle",
@@ -1915,6 +1928,13 @@ else:
     st = [m["state"] for m in got["r"]["messages"] if m.get("type") == "retract_result" and m.get("req") == "400000000000000a"]
     p("mb_race_consistent", "%s,%s" % (st[0] if st else None,
                                        any(i.get("text") == "slow post 250" for i in br.replies.items)))
+    # review 2: a post the mailbox dropped (no such chat) is remembered as undelivered
+    lost = dict(post, fid="400000000000000b", to_handle="0badf00d", text="lost post 250")
+    rlost = {"fid": "400000000000000c", "type": "retract", "target": "400000000000000b", "session": S1}
+    resp = br.fed.exchange({"epoch": br.fed.epoch, "since": br.fed.seq, "caps": list(b.FED_CAPS),
+                            "items": [lost, rlost]}, 0)
+    st = [m["state"] for m in resp["messages"] if m.get("type") == "retract_result" and m.get("req") == "400000000000000c"]
+    p("mb_dropped_before", "%s,%s" % (st[0] if st else None, "400000000000000b" in resp["dropped"]))
 EOF
 for role in pc mailbox; do
     U250="$(CREDO_REMOTE_BRIDGE_DIR="$TMP/u250-$role" CREDO_REMOTE_BRIDGE_ROLE="$role" \
@@ -1930,7 +1950,7 @@ for role in pc mailbox; do
                 "sender_after=after,True" "chat_forwarded=forwarded,True" "chat_late_item=True,True" \
                 "caps_bounded=ctl,ctl" "race_consistent=after,1" "delivered_time=True,True" \
                 "linked_once=after,after,1" "aged_out=forwarded,gone,True" \
-                "full_kept=full,True,forwarded,False"; do
+                "full_kept=full,True,forwarded,False" "undelivered_before=before,refused"; do
             has "250 pc unit $want" "$want" "$U250"
         done
     else
@@ -1938,7 +1958,7 @@ for role in pc mailbox; do
                 "mb_forwarded=forwarded,True,True" "mb_forward_names_sender=True" \
                 "mb_post_before=before,False" "mb_ghost_tomb=unknown" "mb_tomb_blocks=True" \
                 "mb_wrong_session=refused,True" "mb_tomb_bound=True" \
-                "mb_race_consistent=before,False"; do
+                "mb_race_consistent=before,False" "mb_dropped_before=before,True"; do
             has "250 mailbox unit $want" "$want" "$U250"
         done
     fi
