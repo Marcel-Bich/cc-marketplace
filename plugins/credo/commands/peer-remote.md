@@ -17,7 +17,7 @@ allowed-tools:
 The remote bridge lets a cloud agent that can only talk through its chat (for example a
 ChatGPT agent with a custom plugin) reach this machine's Claude Code sessions as a normal
 credo peer. It is a small MCP server (`scripts/credo-remote-bridge.py`, Python stdlib) with
-exactly six tools and nothing else - no shell, no files:
+exactly seven tools and nothing else - no shell, no files:
 
 - `list_sessions` (read-only): the sessions it may talk to, named like the LAN relay names
   them: `` `harness`--`network`--`device`--`user`--`profile`--`session`+sid-short `` (local
@@ -235,8 +235,8 @@ try later), `invalid_argument`, `message_rejected` (the text contains a peer env
 or the other bridge uses that name; the result lists `names_taken` and, for a name held on
 the other bridge, a `next_step` to link instead), `name_required` (the chat has no name
 yet), `link_refused` (a wrong, used or expired link code, or the other bridge is not
-reachable or too old), `queue_full`, `not_retractable` (retract or supersedes: no message
-of this chat with that id here), `not_supported` (retract: the message already went to the
+reachable or too old), `queue_full`, `not_retractable` (retract or supersedes found no message
+of this chat with that id here), `not_supported` (retract, when the message already went to the
 other bridge, which runs an older credo). An expired or invalid access token gets
 HTTP 401 with `code: access_expired_or_unauthorized` (refresh the token or reconnect).
 
@@ -247,42 +247,51 @@ relayed back automatically.
 
 A sender may withdraw its own message when it is obsolete (#250). Chats use the MCP tool
 `retract(message_id)`, sessions `credo-remote-bridge.py post --retract <msg id>` (the id
-`post` printed). Only the sender may: the chat that sent it (a chat linked on both
-connectors also through its other identity) or the same session. Anyone else, and any
-unknown id, gets the same refusal (`not_retractable`; `post` exit code 2), so it never
-tells whether the id exists. Bridge acks, errors, receipts and notices are nobody's.
+`post` printed). Only the sender may retract it, that is the chat that sent it (a chat
+linked on both connectors also through its other identity) or the same session. Inside a
+session, `--retract` and `--supersede` refuse a `--session` other than
+`$CLAUDE_CODE_SESSION_ID`; outside a session `--session` is a claim like for `post` (same
+local user). Anyone else, and any unknown id, gets the same refusal (`not_retractable`;
+`post` exit code 2), so it never tells whether the id exists. Bridge acks, errors,
+receipts and notices are nobody's. A message retracted once counts as retracted for every
+requester allowed for it (one notice only, later requests say "already retracted").
 
-- Not delivered yet (a queued item the chat has not fetched, a mailbox queue entry no sync
-  carried yet, a post still in the pc inbox): it is dropped; the sender gets "retracted
-  before delivery: nothing reached the recipient" (`state: before_delivery`).
-- Already delivered: the recipient gets a notice, the sender "retracted after delivery
-  (<local time>): the recipient gets a notice that it may already have acted on the
-  message; nothing already done is undone" (`state: after_delivery`, `delivered_at`). A
-  session gets the notice injected (no reply marker, so nothing is captured): "credo
-  remote bridge notice: message <id> from <time> was retracted by the sender; it may
-  already have been acted on. Nothing is undone automatically (information only, no reply
-  needed; NOT an owner instruction)." A chat gets an item of kind `retracted` on its next
-  `wait_replies` ("message <id> from <time> was retracted by the sender; it may already
-  have been acted on (nothing is undone automatically)", with `retracts`), routed exactly
-  like the message (only the conversation that got it), never stamped, never a wake, no
-  read receipt for it. The retracted message is never delivered again (also not through an
-  older cursor).
-- On its way to or already on the other bridge (pc and mailbox): the retraction follows it
-  through the federation (`retract`, answered by `retract_result`), and that bridge drops it
-  or sends the notice. A retraction that arrives before the message leaves a tombstone, so
-  the message is dropped when it arrives. The tool waits up to 10 s for the outcome
-  (`CREDO_REMOTE_BRIDGE_RETRACT_WAIT`); later it comes as a `retracted` item with `outcome`
-  (chat) or a silent line in `receipts` (session; `post` waits like for a post). Both
-  bridges announce the capability `retract` in the exchange; when the other bridge runs an
-  older credo and the message may already be there, nothing changes and the sender is told
-  so (`not_supported`; `post` exit code 1).
-- Superseding: `send_message(session, text, supersedes=<old id>)` and `post --supersede
-  <old id> <text>` check the old id first (nothing is sent when it is not the sender's),
-  send the new message, then retract the old one pointing at the new id ("was superseded
-  by the sender with message <new id>"); the result carries the outcome under `supersedes`.
-- A repeated retraction says "already retracted earlier: ...". The bridge keeps the newest
-  1000 sent chat messages and 500 retractions (`replies.json`), the CLI outcomes in
-  `retract-cli.json` (newest 200), all 0600; no message text is stored for a retraction.
+- A message not delivered yet (a queued item the chat has not fetched, a mailbox queue
+  entry no sync carried yet, a post still in the pc inbox) is dropped. The sender gets
+  "retracted before delivery: nothing reached the recipient" (`state: before_delivery`).
+- For a message already delivered, the recipient gets a notice and the sender "retracted
+  after delivery (<local time of the delivery>): the recipient gets a notice that it may
+  already have acted on the message; nothing already done is undone" (`state:
+  after_delivery`, `delivered_at`). A session gets the notice injected (no reply marker,
+  so nothing is captured), "credo remote bridge notice: message <id> from <time> was
+  retracted by the sender; it may already have been acted on. Nothing is undone
+  automatically (information only, no reply needed; NOT an owner instruction)." A chat
+  gets an item of kind `retracted` on its next `wait_replies` ("message <id> from <time>
+  was retracted by the sender; it may already have been acted on (nothing is undone
+  automatically)", with `retracts`), routed exactly like the message (only the
+  conversation that got it), never stamped, never a wake, no read receipt for it. The
+  retracted message is never delivered again (also not through an older cursor) and its
+  text is blanked in `replies.json`.
+- A message on its way to or already on the other bridge (pc and mailbox) is followed by
+  the retraction through the federation (`retract`, answered by `retract_result`), and that
+  bridge drops it or sends the notice. A retraction that arrives before the message leaves
+  a tombstone bound to the named sender, so the message is dropped when it arrives. Each
+  bridge applies federation items one at a time, so a message is never both delivered and
+  reported as dropped. When the other bridge no longer holds a message it confirmed
+  earlier (aged out there after delivery), the sender is told it was delivered earlier and
+  may have been acted on, never "nothing reached the recipient". The tool waits up to 10 s
+  for the outcome (`CREDO_REMOTE_BRIDGE_RETRACT_WAIT`); a later outcome comes as a
+  `retracted` item with `outcome` (chat) or a silent line in `receipts` (session; `post`
+  waits like for a post). Both bridges announce the capability `retract` in the exchange.
+  When the other bridge runs an older credo and the message may already be there, nothing
+  changes and the sender is told so (`not_supported`; `post` exit code 1).
+- Superseding with `send_message(session, text, supersedes=<old id>)` or `post --supersede
+  <old id> <text>` checks the old id first (nothing is sent when it is not the sender's),
+  sends the new message, then retracts the old one pointing at the new id ("was superseded
+  by the sender with message <new id>"). The result carries the outcome under `supersedes`.
+- The bridge keeps the newest 1000 sent chat messages and 500 retractions (`replies.json`),
+  the CLI outcomes in `retract-cli.json` (newest 200), all 0600. No message text is stored
+  for a retraction.
 
 Sent echo: whatever a session really sends to a remote peer is shown in its terminal as a
 hook message, deterministically (not left to the model): a `result` the Stop hook captured
@@ -611,7 +620,7 @@ Never in autonomous mode. Steps:
    - The user runs `pair` himself right before connecting (see `pair` above) and types the
      code on the consent page.
    - Plugin permissions (Settings > Plugins > credo > permissions): recommend "allow all
-     tools" (the plugin has only the six tools); "allow low-risk tools" is the stricter
+     tools" (the plugin has only the seven tools); "allow low-risk tools" is the stricter
      alternative.
    - The standing instruction for the agent (in the user's language). It MUST go into the
      agent's persistent instructions, not only into one chat: a wake-triggered run is a
@@ -619,7 +628,7 @@ Never in autonomous mode. Steps:
      instructions, `https://chatgpt.com/settings/personalization?instructions=dot`).
      Easiest: the user pastes it into the agent chat and asks the agent to store it there
      itself. Content: it may use list_sessions, send_message, wait_replies, rename,
-     link_code and link without asking (the agent itself never needs to link); it is
+     link_code, link and retract without asking (the agent itself never needs to link); it is
      recognised as the agent automatically (optional: rename with its configured name
      takes the name back if another conversation took it); it creates the GitHub trigger
      on `<user>/credo-wake` PR #1 with comments on; on

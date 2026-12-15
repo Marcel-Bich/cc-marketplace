@@ -51,7 +51,7 @@ export CREDO_REMOTE_BRIDGE_TAILSCALE="$TMP/no-tailscale"
 export CREDO_REMOTE_BRIDGE_GH="$TMP/no-gh"
 export CREDO_GLOBAL="$TMP/global-config"
 export CREDO_SKIP_ENSURE=1
-unset CREDO_REMOTE_BRIDGE_RATE CREDO_REMOTE_BRIDGE_PORT
+unset CREDO_REMOTE_BRIDGE_RATE CREDO_REMOTE_BRIDGE_PORT CLAUDE_CODE_SESSION_ID CREDO_SESSION_ID
 # #244: the MTU check reads fixture interfaces, never this machine's (healthy by default)
 export CREDO_REMOTE_BRIDGE_SYS_NET="$TMP/sysnet-ok"
 export CREDO_REMOTE_BRIDGE_PROC_ROUTE="$TMP/no-route"
@@ -3125,6 +3125,19 @@ ok("only a notice waits: no block", "unread" not in call(B, "list_sessions"))
 call(C, "send_message", {"session": "Baker", "text": "real 250"})
 u = call(B, "list_sessions").get("unread") or {}
 ok("a real message plus a notice", u.get("count") == 1 and u.get("also") == "plus 1 receipts/acks/retraction notices")
+# audit fixes: no text kept for a message retracted after delivery; the CLI acts only on
+# the calling session's own posts
+d = rb.read_json(rb.sp("replies.json"))
+ok("retracted after delivery: text blanked", [i["text"] for i in d["items"] if i["message_id"] == m2] == [""])
+import argparse, contextlib, io
+os.environ["CLAUDE_CODE_SESSION_ID"] = "own-session-250"
+ns = argparse.Namespace(to=None, session="other-session-250", kind=None, in_reply_to=None,
+                        text=[], retract="250a000000000002", supersede=None)
+buf = io.StringIO()
+with contextlib.redirect_stdout(buf):
+    rc = rb.run_post(ns)
+ok("cli: --session of another session refused inside a session", rc == 2 and "act only on this session's own posts" in buf.getvalue())
+os.environ.pop("CLAUDE_CODE_SESSION_ID")
 # 8. bounded state, no secrets
 rb.RETRACTED_KEEP, rb.SENT_KEEP = 3, 3
 for k in range(5):
@@ -3140,7 +3153,7 @@ U250="$(CREDO_REMOTE_BRIDGE_DIR="$TMP/state-u250" python3 "$TMP/unit250.py" "$BR
 for ln in $U250; do
     case "$ln" in ok_*) pass=$((pass + 1)) ;; *) fail=$((fail + 1)); echo "FAIL: unit250 $ln" ;; esac
 done
-check "unit250 count" 57 "$(printf '%s\n' $U250 | grep -c '^ok_')"
+check "unit250 count" 59 "$(printf '%s\n' $U250 | grep -c '^ok_')"
 grep -q Traceback "$TMP/u250.err" && { echo "unit250 stderr:"; head -n 30 "$TMP/u250.err"; }
 
 # HTTP level: _meta / header / clientInfo reach the identity, labels in the frames
