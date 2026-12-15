@@ -27,18 +27,19 @@ Helper: `${CLAUDE_PLUGIN_ROOT}/scripts/credo-self-reload.py`
 | Action | What it does |
 |--------|--------------|
 | `check` (default) | Dry run. Resolves the tmux pane of THIS Claude process and verifies it belongs to it (no other Claude process in between), prints the plan (steps, fallback, update allowlist with `--update`) and the current pane state. Types nothing. Exit 1 with the reason when a precondition fails (not in tmux, pane of another process, no session id). |
-| `run (--auto \| --user-confirmed) [--update] [--delay S] [--timeout S] [--nudge-wait S] [--max-nudges N]` | Owner-rule guard first: refused -> exit 3, nothing started. Then validates like `check` (exit 1 + ntfy on failure). Otherwise spawns a fully detached worker and returns at once. **End your turn right after `run`.** Refuses while another self-reload or a `/credo:self-compact` of this session is pending (both type into the same pane and share the wake file). |
+| `run (--auto \| --user-confirmed) [--update] [--delay S] [--timeout S] [--nudge-wait S] [--max-nudges N]` | Runs in every session mode without a question; only `run` without a flag is refused (exit 3, nothing started). Then validates like `check` (exit 1 + ntfy on failure). Otherwise spawns a fully detached worker and returns at once. **End your turn right after `run`.** Refuses while another self-reload or a `/credo:self-compact` of this session is pending (both type into the same pane and share the wake file). |
 | `cancel` | Marks the pending self-reload of THIS session as cancelled, terminates its worker and removes a pending wake file. Another session's self-reload is never touched. |
 | `status` | State line (`pending` / `typing /reload-...` / `waking` / `woken` / `cancelled` / `failed: ...`), the marker `<configdir>/credo/self-reload-<session-id>.json`, whether the wake file is still pending, and the log tail. |
 
 ## Owner rule
 
-- **credo autonomous mode** - `run --auto`, no question. `--auto` is refused (exit 3) unless
-  the credo session mode of THIS session is `autonomous`.
-- **interactive modes (active, passive, no mode)** - ask ONCE via the Ask tool ("Reload
-  plugins and skills now? /reload-plugins and /reload-skills are typed into this session,
-  then it continues on its own."). Only after the user's explicit yes run
-  `run --user-confirmed`. No answer or no -> do nothing.
+- **Harmless - run it, no question, in every mode** (autonomous, active, passive, no mode):
+  `run --auto [--update]`. A reload loses nothing. The conversation, background work and
+  any typed text stay, and every key waits for the pane guards below. Never ask the user
+  first. `--update` only updates the marketplaces the owner allowlisted
+  (`self_update.marketplaces`), so it needs no question either.
+- `--user-confirmed` is the older spelling and still accepted (same behaviour). `run`
+  without a flag is refused (exit 3, nothing started).
 - **Never another session.** Only the pane of the Claude process that runs the helper is
   ever addressed.
 - **Only into an empty input field.** Never while the user is typing, a dialog / Ask
@@ -65,8 +66,8 @@ Helper: `${CLAUDE_PLUGIN_ROOT}/scripts/credo-self-reload.py`
   socket, and have exactly one attached client - the linked one. Every keystroke is
   preceded by a re-check that the agent is alive and still linked.
 - The credo mode of the pre-fork session id (the `--resume <old>.jsonl` of the daemon
-  fork) carries over to the new id, including `autonomous` (so `--auto` stays allowed).
-  A fork started by hand maps nothing.
+  fork) carries over to the new id, including `autonomous`. A fork started by hand maps
+  nothing.
 
 ## What the worker does
 
@@ -131,12 +132,8 @@ reload) against the newest credo version in the plugin cache, and the instructio
 ```bash
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/credo-self-reload.py check --update
 
-# autonomous mode (no question)
+# every mode, no question
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/credo-self-reload.py run --auto --update
-# end the turn immediately
-
-# interactive: ask once via the Ask tool; only after an explicit yes
-python3 ${CLAUDE_PLUGIN_ROOT}/scripts/credo-self-reload.py run --user-confirmed --update
 # end the turn immediately
 
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/credo-self-reload.py status
