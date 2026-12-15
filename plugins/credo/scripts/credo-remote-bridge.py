@@ -1742,10 +1742,12 @@ class Replies(object):
                 self.expiries.append(rec)
                 if mid in self.sent:
                     self.sent[mid]["expired"] = True
-                elif snd[0] in ("key", "fed_handle", "fed_session") and isinstance(mid, str):
+                elif isinstance(mid, str):
                     s = {"type": "failed", "t": now, "at": i.get("at") or iso_now()}
                     if snd[0] == "fed_session":
                         s["by_session"] = snd[1]
+                    elif snd[0] == "session":
+                        s["by_local_session"] = snd[1]   # a session of this pc
                     else:
                         s["by"] = snd[1] if snd[0] == "key" else FED_OWNER + snd[1]
                     self.sent[mid] = s
@@ -5329,6 +5331,8 @@ class Bridge(object):
         if rec is not None:
             if rec.get("by_session"):
                 return ("fed_session", rec["by_session"])
+            if rec.get("by_local_session"):
+                return ("session", rec["by_local_session"])   # #253: expired unread here
             by = rec.get("by")
             if isinstance(by, str) and by.startswith(FED_OWNER):
                 return ("fed_handle", by[len(FED_OWNER):])

@@ -3255,6 +3255,7 @@ lines = [e["line"] for e in rb.read_receipts()["items"] if e["session"] == sid]
 ok("session notice line", any(l.startswith("your message %s from " % sess_ids[0])
    and "to Baker expired unread" in l for l in lines))
 ok("session notice silent", len(wakes) == nw)
+ok("session retract after expiry: before", br.retract(sess_ids[0], {"session": sid}).get("state") == "before")
 res = waitres(B)
 ok("recipient: count of expired", (res.get("expired_unread") or "").startswith("1 older message expired unread"))
 # 5. global cap (7): the oldest unread of all recipients goes
@@ -3328,7 +3329,7 @@ U253="$(CREDO_REMOTE_BRIDGE_DIR="$TMP/state-u253" python3 "$TMP/unit253.py" "$BR
 for ln in $U253; do
     case "$ln" in ok_*) pass=$((pass + 1)) ;; *) fail=$((fail + 1)); echo "FAIL: unit253 $ln" ;; esac
 done
-check "unit253 count" 33 "$(printf '%s\n' $U253 | grep -c '^ok_')"
+check "unit253 count" 34 "$(printf '%s\n' $U253 | grep -c '^ok_')"
 grep -q Traceback "$TMP/u253.err" && { echo "unit253 stderr:"; head -n 30 "$TMP/u253.err"; }
 
 # HTTP level: _meta / header / clientInfo reach the identity, labels in the frames
