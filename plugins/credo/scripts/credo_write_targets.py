@@ -232,7 +232,7 @@ def literal_moves(command, cwd=None):
         return []
     g = _guard()
     cmds = _commands(command)
-    has_cd = any(g.basename((g.strip_prefix(c.words) or [""])[0]) in ("cd", "pushd") for c in cmds)
+    has_cd = any(_changes_dir(c.words) for c in cmds)
     out = []
     for cmd in cmds:
         words = g.strip_prefix(cmd.words)
@@ -510,9 +510,8 @@ def creation_targets(command, cwd=None):
     scripts are not seen."""
     if not isinstance(command, str) or not command:
         return []
-    g = _guard()
     cmds = _commands(command)
-    has_cd = any(g.basename((g.strip_prefix(c.words) or [""])[0]) in ("cd", "pushd") for c in cmds)
+    has_cd = any(_changes_dir(c.words) for c in cmds)
     found = set()
     for cmd in cmds:
         try:
@@ -540,9 +539,107 @@ NO_CREATE_CMDS = {"echo", "printf", "cat", "ls", "grep", "egrep", "fgrep", "head
                   "export", "unset", "set", "exit", "cd", "pushd", "popd"}
 
 
+# #252 re-audit: env / sudo options that leave the command as plain as without the wrapper; any
+# other (env -C / -S, sudo -D / -s / -i, ...) changes the dir or runs a string as a command
+WRAPPER_PLAIN_OPTS = {"env": {"-i", "-u", "-0", "--ignore-environment", "--null"},
+                      "sudo": {"-u", "-g", "-n", "-E", "-H", "-k", "-P", "--non-interactive"}}
+# curl / wget options that write a file the creation parser does not name
+CURL_EXTRA_WRITES = {"--dump-header", "--cookie-jar", "--trace", "--trace-ascii", "--stderr",
+                     "--etag-save", "--hsts", "--alt-svc", "--libcurl", "--config",
+                     "--remote-name", "--remote-name-all", "--remote-header-name"}
+WGET_EXTRA_WRITES = {"-o", "--output-file", "-a", "--append-output", "-e", "--execute", "--config",
+                     "--save-cookies", "--save-headers", "--warc-file", "-r", "--recursive", "-m",
+                     "--mirror", "-x", "--force-directories"}
+# tar options that run a program or extract outside the -C dir
+TAR_RUNS = ("--to-command", "--use-compress-program", "--absolute-names", "--info-script",
+            "--new-volume-script", "--checkpoint-action", "-I", "-P", "-F")
+
+
+def _wrapper_opts(words):
+    """[(wrapper, option)] of the env / sudo wrappers in front of the command word."""
+    g = _guard()
+    head = words[:len(words) - len(g.strip_prefix(words))]
+    out, cur = [], None
+    for w in head:
+        b = g.basename(w)
+        if b in g.WRAPPERS:
+            cur = b if b in WRAPPER_PLAIN_OPTS else None
+        elif cur and w.startswith("-") and len(w) > 1:
+            out.append((cur, w))
+    return out
+
+
+def _changes_dir(words):
+    """True when the simple command is cd / pushd or runs under env -C / sudo -D (--chdir)."""
+    g = _guard()
+    if g.basename((g.strip_prefix(words) or [""])[0]) in ("cd", "pushd"):
+        return True
+    for wrapper, opt in _wrapper_opts(words):
+        letter = "C" if wrapper == "env" else "D"
+        if opt.startswith("--chdir") or (not opt.startswith("--") and letter in opt[1:]):
+            return True
+    return False
+
+
+def _hidden_code(cmd):
+    """True when the simple command holds code the parser does not split out: backticks, a $(...)
+    inside ${...}, a substitution in a heredoc body (an unquoted heredoc expands it)."""
+    texts = list(cmd.words) + [w for _, w in cmd.redirects] + list(cmd.herestrings)
+    for t in texts:
+        if "`" in t or ("${" in t and "$(" in t):
+            return True
+    return any("`" in h or "$(" in h for h in cmd.heredocs)
+
+
+def _extra_writes(name, args):
+    """True when a known creating command also writes or runs something it does not name."""
+    if name == "curl":
+        remote = outs = False
+        for a in args:
+            if a.startswith("--"):
+                key = a.split("=", 1)[0]
+                if key in CURL_EXTRA_WRITES:
+                    return True
+                outs = outs or key in ("--output", "--output-dir")
+            elif a.startswith("-") and len(a) > 1:
+                for c in a[1:]:
+                    if c in "DcKJ":
+                        return True
+                    if c == "O":
+                        remote = True
+                    if c in CURL_VALUED:
+                        outs = outs or c == "o"
+                        break
+        return remote and outs
+    if name == "wget":
+        for a in args:
+            key = a.split("=", 1)[0]
+            if key in WGET_EXTRA_WRITES or (re.match(r"^-[A-Za-z]+$", a) and set(a[1:]) & set("oaerxm")):
+                return True
+        return False
+    if name == "git":  # a hook path or template brings its own hooks, which run during the clone
+        return any(a == "-c" or a.startswith(("--config", "--template", "-c")) for a in args)
+    if name == "tar":
+        for a in args:
+            if a.startswith("--"):
+                if a.split("=", 1)[0] in TAR_RUNS:
+                    return True
+            elif a.startswith("-") and set(a[1:]) & set("IPF"):
+                return True
+            elif a is args[0] and set(a) & set("IPF"):
+                return True
+        return False
+    return False
+
+
 def _simple_known(cmd, cwd, has_cd_):
     """True when this simple command creates nothing beyond literal targets the ledger names."""
     g = _guard()
+    if _hidden_code(cmd):
+        return False
+    for wrapper, opt in _wrapper_opts(cmd.words):
+        if opt.split("=", 1)[0] not in WRAPPER_PLAIN_OPTS[wrapper]:
+            return False  # env -C / -S, sudo -D / -s / -i ...: another dir or a command string
     for op, word in cmd.redirects:
         if "<" in op and ">" not in op:
             continue
@@ -552,12 +649,17 @@ def _simple_known(cmd, cwd, has_cd_):
             return False  # a relative or variable redirect target: not named
     words = g.strip_prefix(cmd.words)
     if not words:
-        return True
+        return len(_wrapper_opts(cmd.words)) == 0 and not any(
+            g.basename(w) in g.WRAPPERS for w in cmd.words)  # a bare wrapper (sudo -s) is not known
     name, args = g.basename(words[0]), words[1:]
     if name in NO_CREATE_CMDS:
         return True
     made = _creations_of(cmd.words, cwd, has_cd_)
     if made:
+        if any(kind in ("pip", "build") for _, kind, _ in made):
+            return False  # pip builds and cmake configure run the project's own code
+        if _extra_writes(name, args):
+            return False
         for word, _, base in made:
             if base is not None:
                 b = _resolve(base, cwd, has_cd_)
@@ -592,8 +694,7 @@ def fully_known(command, cwd=None):
     cmds = _commands(command)
     if not cmds:
         return False
-    g = _guard()
-    has_cd_ = any(g.basename((g.strip_prefix(c.words) or [""])[0]) in ("cd", "pushd") for c in cmds)
+    has_cd_ = any(_changes_dir(c.words) for c in cmds)
     try:
         return all(_simple_known(c, cwd, has_cd_) for c in cmds)
     except Exception:  # noqa: BLE001 - an odd argument list is not understood
@@ -607,8 +708,7 @@ def has_cd(command):
     cmds = _commands(command)
     if not cmds:
         return True
-    g = _guard()
-    return any(g.basename((g.strip_prefix(c.words) or [""])[0]) in ("cd", "pushd") for c in cmds)
+    return any(_changes_dir(c.words) for c in cmds)
 
 
 def cd_dirs(command, cwd=None):
@@ -626,6 +726,8 @@ def cd_dirs(command, cwd=None):
     for c in cmds:
         words = g.strip_prefix(c.words)
         if not words or g.basename(words[0]) not in ("cd", "pushd"):
+            if _changes_dir(c.words):
+                return None  # env -C / sudo -D: the dir is not followed here, it may be anywhere
             continue
         args = [a for a in words[1:] if a not in ("-L", "-P", "--")]
         if not args:

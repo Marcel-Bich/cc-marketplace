@@ -1787,14 +1787,16 @@ def clone_local_work(repo, timeout=20):
     """Reason when a repository inside a clone this session made holds local work (#252): changed,
     staged or untracked (not ignored) files, or commits on a local branch that no remote has. Such
     a clone is no longer only what the session downloaded (the owner or another agent may have
-    worked in it). None when it is clean; a failed or slow git call refuses (unsure)."""
+    worked in it): a local branch, a detached HEAD, a stash or a local tag. None when it is clean; a
+    failed or slow git call refuses (unsure)."""
     status = _git_out(repo, ["status", "--porcelain"], timeout)
     if status is None:
         return "%s: its git status could not be read (refused, unsure about local work)" % repo
     if status.strip():
         return ("%s is a clone with local changes (git status lists %d path(s)); commit, push or "
                 "discard them first" % (repo, len(status.strip().splitlines())))
-    ahead = _git_out(repo, ["log", "--branches", "--not", "--remotes", "--format=%h", "-n", "50"], timeout)
+    # --all: local branches, a detached HEAD, the stash and local tags; an empty clone lists nothing
+    ahead = _git_out(repo, ["log", "--all", "--not", "--remotes", "--format=%h", "-n", "50"], timeout)
     if ahead is None:
         return "%s: its git log could not be read (refused, unsure about local commits)" % repo
     if ahead.strip():
@@ -1850,7 +1852,7 @@ def created_tree_refusal(p, st, since, entries, limit_s=30.0):
             if not any(is_under(path, c) for c in clones):
                 return ("%s is a repository this session did not clone (a likely result, never a "
                         "plain delete)" % path), info
-            why = clone_local_work(path)
+            why = clone_local_work(path, timeout=max(1.0, min(20.0, t_end - now())))
             if why:
                 return why, info
         try:

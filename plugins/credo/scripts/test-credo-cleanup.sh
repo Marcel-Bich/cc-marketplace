@@ -1146,8 +1146,51 @@ echo start > /tmp/run.log && ls -la | grep x 2>/dev/null
 git clone -q https://h.invalid/o/r /t/r && cp /t/r/a /t/b
 cat /t/f | wc -l > /tmp/n
 test -d /t && true
+echo `./gen.sh` > /tmp/g
+echo ${X:=$(./gen.sh)} > /tmp/g
+env -S './dl.sh' > /tmp/s
+env -C /data mkdir z
+sudo -D /data mkdir z
+sudo -s
+cmake -B /t/build -S /src
+pip install --target /t/pt pkg
+curl -o /t/c1 -D /t/hdr https://h.invalid/f
+curl -o /t/c2 -O https://h.invalid/f
+wget -O /t/w1 -o /t/w.log https://h.invalid/f
+tar -xf /t/a.tar -C /t/x --to-command=./x.sh
+tar -xPf /t/a.tar -C /t/x
+git clone -c core.hooksPath=/h https://h.invalid/o/r /t/r2
+tar -xf /t/a.tar -C /t/x
+env -i FOO=1 cat /t/f > /tmp/e
 EOF
 )"
+contains "complete: backticks are not" "echo \`./gen.sh\` > /tmp/g => False" "$o"
+contains "complete: a substitution inside \${...} is not" "echo \${X:=\$(./gen.sh)} > /tmp/g => False" "$o"
+contains "complete: env -S is not" "env -S './dl.sh' > /tmp/s => False" "$o"
+contains "complete: env -C is not" "env -C /data mkdir z => False" "$o"
+contains "complete: sudo -D is not" "sudo -D /data mkdir z => False" "$o"
+contains "complete: a bare sudo -s is not" "sudo -s => False" "$o"
+contains "complete: cmake configure is not" "cmake -B /t/build -S /src => False" "$o"
+contains "complete: pip install is not" "pip install --target /t/pt pkg => False" "$o"
+contains "complete: curl -D is not" "-D /t/hdr https://h.invalid/f => False" "$o"
+contains "complete: curl -o plus -O is not" "-O https://h.invalid/f => False" "$o"
+contains "complete: wget -o is not" "-o /t/w.log https://h.invalid/f => False" "$o"
+contains "complete: tar --to-command is not" "--to-command=./x.sh => False" "$o"
+contains "complete: tar -P is not" "tar -xPf /t/a.tar -C /t/x => False" "$o"
+contains "complete: git clone -c is not" "/t/r2 => False" "$o"
+contains "complete: plain tar -C" "tar -xf /t/a.tar -C /t/x => True" "$o"
+contains "complete: env -i with an assignment" "env -i FOO=1 cat /t/f > /tmp/e => True" "$o"
+o2="$(python3 -I - "$SCRIPT_DIR" <<'EOF'
+import sys
+sys.path.insert(0, sys.argv[1])
+import credo_write_targets as W
+print(W.fully_known("cat > /tmp/h <<X252\n$(mkdir /data/h)\nX252", "/w"),
+      W.fully_known("cat > /tmp/h <<X252\nplain\nX252", "/w"),
+      W.has_cd("env -C /data mkdir z"), W.cd_dirs("env -C /data mkdir z", "/w"),
+      W.creation_targets("env -C /data mkdir z", "/w/cw"))
+EOF
+)"
+check "heredoc with a substitution not complete, plain one complete; env -C counts as a cd" "False True True None []" "$o2"
 contains "complete: a redirected unknown program is not" "uv sync > /tmp/sync.log 2>&1 => False" "$o"
 contains "complete: a script piped into tee is not" "./fetch-models.sh | tee /tmp/fetch.log => False" "$o"
 contains "complete: mkdir plus a python script is not" "python download.py => False" "$o"
@@ -1227,6 +1270,17 @@ git -C "$D/clone-ahead" commit -q --allow-empty -m local
 o="$(helper own-rm "$D/clone-ahead")"
 contains "a clone with an unpushed commit refused" "is a clone with 1 local commit(s) that no remote has" "$o"
 check "  the clone with the commit kept" yes "$(exists "$D/clone-ahead/.git")"
+real_call "git clone -q file://$SRC $D/clone-stash"
+echo stash >> "$D/clone-stash/$(ls "$D/clone-stash" | head -n 1)"
+git -C "$D/clone-stash" -c user.name=t -c user.email=t@t.invalid stash -q
+o="$(helper own-rm "$D/clone-stash")"
+contains "a clone with a stash refused" "local commit(s) that no remote has" "$o"
+check "  the clone with the stash kept" yes "$(exists "$D/clone-stash/.git")"
+real_call "git clone -q file://$SRC $D/clone-detached"
+git -C "$D/clone-detached" checkout -q --detach
+git -C "$D/clone-detached" -c user.name=t -c user.email=t@t.invalid commit -q --allow-empty -m detached
+o="$(helper own-rm "$D/clone-detached")"
+contains "a clone with a commit on a detached HEAD refused" "local commit(s) that no remote has" "$o"
 SUPER="$TMP/super252"; git init -q -b main "$SUPER"
 git -C "$SUPER" -c protocol.file.allow=always submodule add -q "file://$SRC" sub >/dev/null 2>&1
 git -C "$SUPER" commit -q -m super

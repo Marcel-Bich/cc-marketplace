@@ -163,7 +163,7 @@ this), and the helper deletes only in these places:
   inside (also what python or a later call put there) goes with it, when nothing inside is older
   than the directory's birth, belongs to another user, is a mount or another file system, or is a
   repository the session did not clone (a `git clone` dir with its `.git` is fine unless it holds
-  local work: `git status --porcelain` output or commits no remote has; a repository with linked
+  local work: `git status --porcelain` output, commits no remote has or a stash; a repository with linked
   worktrees or a clone with submodules never). Modification times are not checked there (archives
   and wget keep old ones). A path inside such a directory may go on its own too. Whatever anyone (the owner
   too) later puts into such a directory counts as part of it, so check before deleting that
