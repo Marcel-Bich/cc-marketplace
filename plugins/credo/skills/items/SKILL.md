@@ -755,7 +755,9 @@ An item may move into `2_done/` ONLY when ALL of these hold. This gate is hard.
    Write/Edit tool or a Bash command (literal write target, #212) created in temp dirs, confirmed by the transcript and idle for 30 minutes; `--now` uses the 2 minutes of
    own-rm when no subagent of the session runs in parallel; it lists the session TMPDIR and
    everything else), then `credo-cleanup.py own-rm <path>...` for listed
-   entries that are yours and not a result. Results the owner wants to keep go through
+   entries that are yours and not a result. Check `credo-cleanup.py report` (sizes, and a
+   `leftovers` line for own paths outside the temp dirs, such as downloads, venvs, clones, extracted
+   archives, #252) and own-rm those too when surely no longer needed. Results the owner wants to keep go through
    `credo-cleanup.py keep`. Never `~/.claude*/` (session transcripts stay forever) and never
    project data the owner keeps. A refusal or a failed delete is NOT a blocker and is never
    asked about. List the paths in the item's History or the run report and move on (credo

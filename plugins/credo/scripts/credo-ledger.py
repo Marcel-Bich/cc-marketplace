@@ -21,8 +21,18 @@ Modes (hook input JSON on stdin):
                     $HOME (depth 2) is scanned by a detached background job; a literal write
                     target outside those roots (> / tee / cp ... DEST / dd of=, missing before,
                     a regular file born during the call) is recorded as root_kind "target" (#248)
+                  - Bash, #252: the topmost path a well-known creating command made (mkdir, git
+                    clone, curl/wget downloads, venvs, pip --target, huggingface-cli --local-dir,
+                    tar -x -C, unzip -d, 7z x -o, cmake -B; literal words only, missing at pre)
+                    is recorded with evidence "created" when it is a dir or regular file of this
+                    user born inside the call (drvfs: a regular file with its change time inside);
+                    only stat calls, no walk
                   - every ledger write runs a rate-limited boyscout pass over a small batch of
                     entries (credo_cleanup_lib, #248)
+                  - hands a queued leftover hint (see stop) to the main agent once, as context
+  stop            Stop (#252): one hint line when the session's own leftovers outside the temp
+                  dirs reach cleanup.leftover_hint_mb (default 500, 0 = off), once per session and
+                  threshold; queued for the agent's next tool call
   session-start   SessionStart: creates the session TMPDIR, exports TMPDIR and CREDO_CLEANUP
                   through $CLAUDE_ENV_FILE (when Claude Code provides it), starts the detached
                   maintenance (sweep, merged worktrees, Playwright prune once a day)
@@ -316,6 +326,15 @@ def pre(data):
         absent = [p for p in W.evidence_targets(command) if not os.path.lexists(p)]
         if absent:
             info["absent"] = absent[:64]
+        # #252: the topmost missing path of each well-known creating command (mkdir, git clone,
+        # downloads, venvs, pip --target, extracts, cmake -B); only lexists calls, no walk
+        created = []
+        for p, kind in W.creation_targets(command, data.get("cwd") or ""):
+            top = top_missing(p)
+            if top:
+                created.append([top, kind, p])
+        if created:
+            info["created"] = created[:64]
         # #248, who calls the cleanup helper (Claude Code's agent_id, absent for the main agent)
         for args in W.helper_calls(command):
             L.write_ticket(sid, args, data.get("agent_id") or "")
@@ -635,6 +654,57 @@ def target_files(absent, roots, t0, t1):
     return found
 
 
+def created_records(created, t0, t1, agent_id, windows):
+    """#252: records for the topmost paths the creating commands of the call made ([top, kind,
+    target] from pre, where top was missing). Each must now exist as a directory or regular file
+    of this user, with a birth time inside the call window. On a Windows drive (drvfs has no birth
+    time) a regular file counts when its change time lies inside the window (per-file fallback);
+    a directory there is recorded without a birth time and stays report-only. Never recorded:
+    ~/.claude*, the state and keep dirs, the session dirs, a symlink, a FUSE or network mount. A
+    birth while another credo session had a tool call open marks the record ambiguous (#248).
+    The paths are only stat-ed here, never walked."""
+    groups = {}
+    for item in created or []:
+        if not isinstance(item, list) or len(item) != 3 or not all(isinstance(x, str) for x in item):
+            continue
+        top, kind, target = item
+        if not os.path.isabs(top):
+            continue
+        g = groups.setdefault(top, {"kinds": [], "clones": []})
+        g["kinds"].append(kind)
+        if kind == "clone":
+            g["clones"].append(target)
+    recs = []
+    uid = None if L.NT else os.getuid()
+    for top, g in groups.items():
+        path = L.real_target(top) or top
+        if excluded(path) or L.remote_mount_of(path):
+            continue
+        try:
+            st = os.lstat(path)
+        except OSError:
+            continue
+        if not (stat.S_ISDIR(st.st_mode) or stat.S_ISREG(st.st_mode)):
+            continue
+        if uid is not None and st.st_uid != uid:
+            continue
+        bt = L.birth_time(path)
+        if bt is None:
+            if not L.win_drive_path(path) or st.st_ctime < t0 - L.SLACK or st.st_ctime > t1 + 1:
+                continue
+        elif not t0 <= bt <= t1 + 1:
+            continue
+        rec = L.make_record(path, st, "Bash", "created", "created", agent_id,
+                            ambiguous_for(bt if bt is not None else st.st_ctime, windows), bt)
+        rec["created_by"] = g["kinds"][0]
+        clones = sorted({os.path.join(path, os.path.relpath(c, top)) if c != top else path
+                         for c in g["clones"] if L.is_under(c, top)})
+        if clones:
+            rec["clones"] = clones
+        recs.append(rec)
+    return recs
+
+
 def build_records(found, sid, tool, cmd, kind, agent_id, windows, cwd="", absent=()):
     recs = []
     for path, st, bt in found:
@@ -657,6 +727,8 @@ def post(data):
         return
     tool = data.get("tool_name") or ""
     tuid = re.sub(r"[^A-Za-z0-9_-]", "", str(data.get("tool_use_id") or "")) or "call"
+    if not data.get("agent_id"):
+        deliver_note(sid, "PostToolUse")  # #252, the main agent gets a queued leftover hint once
     t0, info = take_mark(sid, tuid)
     if t0 is None:
         return
@@ -720,11 +792,13 @@ def post(data):
     for src, dst in (info or {}).get("moves") or []:
         L.move_tree_entries(sid, src, dst)  # #248, own entries follow a literal mv / git mv
     roots = temp_scan_roots(cwd)
+    recs += created_records((info or {}).get("created"), t0, t1, agent_id, windows)  # #252
+    done = {r["path"] for r in recs}
     for root in roots:
-        recs += build_records(scan_root(root, t0, t1), sid, tool, cmd, "temp", agent_id, windows, cwd,
-                              absent)
-    recs += build_records(target_files(absent, roots, t0, t1), sid, tool, cmd, "target", agent_id,
-                          windows, cwd, absent)
+        found = [f for f in scan_root(root, t0, t1) if f[0] not in done]
+        recs += build_records(found, sid, tool, cmd, "temp", agent_id, windows, cwd, absent)
+    found = [f for f in target_files(absent, roots, t0, t1) if f[0] not in done]
+    recs += build_records(found, sid, tool, cmd, "target", agent_id, windows, cwd, absent)
     L.append_ledger(sid, recs)
     home_root = L.ov("home_root", L.home())
     if home_root == "none" or not home_root:
@@ -740,6 +814,121 @@ def post(data):
     with open(jp, "w", encoding="utf-8") as fh:
         json.dump(job, fh)
     L.detach([sys.executable, "-I", os.path.abspath(__file__), "home-scan", jp])
+
+
+# --------------------------------------------------------------------------- leftover hint (#252)
+
+
+HINT_CACHE_S = 600     # the leftover threshold read from the config is reused this long
+HINT_MEASURE_S = 120   # sizes are measured at most this often per session
+
+
+def hint_files(sid):
+    d = os.path.join(L.state_dir(), "hints")
+    return d, os.path.join(d, sid + ".json"), os.path.join(d, sid + ".note")
+
+
+def deliver_note(sid, event):
+    """Hand a queued leftover hint to the agent once, as context of this hook (a Stop hook cannot
+    add context without blocking, so stop queues it for the next tool call)."""
+    _, _, note = hint_files(sid)
+    if not os.path.exists(note):
+        return
+    try:
+        with open(note, encoding="utf-8") as fh:
+            text = fh.read().strip()
+        os.unlink(note)
+    except OSError:
+        return
+    if text:
+        L.emit({"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}})
+
+
+def hint_threshold_mb():
+    """cleanup.leftover_hint_mb of the local config (default 500; 0 or false = off), None when the
+    config cannot be read."""
+    if L.ov("leftover_hint_mb") is not None:
+        return float(L.ov("leftover_hint_mb"))
+    cfg = L.local_config(timeout=3)
+    if cfg is None:
+        return None
+    v = cfg.get("leftover_hint_mb", L.LEFTOVER_HINT_MB)
+    if v is False or v is None:
+        return 0.0
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return float(L.LEFTOVER_HINT_MB)
+
+
+def stop(data):
+    """Stop hook: when the session's own leftovers outside the temp dirs (credo-cleanup.py report:
+    downloads, venvs, clones, extracts, Bash write targets) reach the size threshold, one line for
+    the owner (systemMessage) and the same line queued for the agent's next tool call; at most once
+    per session and threshold. Cheap when nothing changed: the ledger's mtime is compared first,
+    the threshold read is reused for 10 minutes, and sizes are measured at most every 2 minutes,
+    within 3 seconds."""
+    sid = data.get("session_id") or ""
+    if not L.valid_sid(sid):
+        return
+    try:
+        m = os.stat(L.ledger_path(sid)).st_mtime
+    except OSError:
+        return
+    d, stamp, note = hint_files(sid)
+    try:
+        with open(stamp, encoding="utf-8") as fh:
+            state = json.load(fh)
+        if not isinstance(state, dict):
+            state = {}
+    except (OSError, ValueError):
+        state = {}
+    if state.get("mtime") == m:
+        return
+
+    def save():
+        L.ensure_dir(d)
+        with open(stamp, "w", encoding="utf-8") as fh:
+            json.dump(state, fh)
+    state["mtime"] = m
+    entries = L.load_ledger(sid)
+    if not any(e.get("evidence") == "created" or e.get("root_kind") == "target" for e in entries.values()):
+        save()
+        return
+    t = time.time()
+    if isinstance(state.get("thr"), (int, float)) and t - float(state.get("thr_ts") or 0) < HINT_CACHE_S \
+            and L.ov("leftover_hint_mb") is None:
+        thr = float(state["thr"])  # the config read costs a shell start: reuse it for a while
+    else:
+        thr = hint_threshold_mb()
+        if thr is None:
+            return  # config unreadable: try again on the next stop
+        state["thr"], state["thr_ts"] = thr, t
+    hinted = state.get("hinted") if isinstance(state.get("hinted"), list) else []
+    if thr <= 0 or thr in hinted:
+        save()
+        return
+    if t - float(state.get("measured") or 0) < float(L.ov("hint_measure_s", HINT_MEASURE_S)):
+        save()
+        return  # sizes were measured a moment ago: not on every stop
+    state["measured"] = t
+    items = L.own_leftovers(sid, entries, budget_s=float(L.ov("hint_budget_s", 3.0)))
+    total = sum(s for _, _, s in items if s)
+    if total < thr * 1024 * 1024:
+        save()
+        return
+    state["hinted"] = hinted + [thr]
+    save()
+    big = max(items, key=lambda x: x[2] or 0)
+    helper = os.path.join(HERE, "credo-cleanup.py")
+    py = "python" if L.NT else "python3"
+    msg = ("[credo-cleanup] Own leftovers outside the temp dirs: %d path(s), %s (biggest %s %s). "
+           "Remove what is surely no longer needed (no open item, no deliverable): %s %s own-rm "
+           "<path>; sizes: %s %s report" % (len(items), L.human_size(total), big[0],
+                                            L.human_size(big[2]), py, helper, py, helper))
+    with open(note, "w", encoding="utf-8") as fh:
+        fh.write(msg + "\n")
+    L.emit({"systemMessage": msg})
 
 
 def home_scan_job(job):
@@ -830,9 +1019,11 @@ def session_start(data):
             "own leftovers without a prompt only through: %s %s own-rm <path>... (only inside "
             "this TMPDIR or the session scratchpad, files the Write tool or a Bash command (literal "
             "> / tee / cp target, missing before) of this session created - also in another repo - "
-            "and directories whose every entry the ledger proves as this session's, or "
+            "and directories whose every entry the ledger proves as this session's, what a literal "
+            "mkdir, git clone, curl/wget download, venv, pip --target or extract command of this "
+            "session created (as a whole), or "
             "build-output dirs such as node_modules of a worktree this session created; everything else "
-            "is report-only (python/shell-created output outside the temp dirs is not provable); only "
+            "is report-only (other python/shell-created output outside the temp dirs is not provable); only "
             "what is surely no longer needed, never another agent's; never rm -rf "
             "outside the cwd). What the session left: %s %s report%s\n"
             % (stmp_env, " (exported as $TMPDIR)" if wrote else "", py, helper, py, helper,
@@ -872,6 +1063,8 @@ def main():
             pre(data)
         elif mode == "post":
             post(data)
+        elif mode == "stop":
+            stop(data)
     except Exception as exc:  # noqa: BLE001 - a hook never blocks on its own error
         L.log("%s failed: %r" % (mode, exc))
 

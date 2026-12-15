@@ -545,6 +545,11 @@ A DoD line whose only open part is a possible veto counts as done (tick it; the 
 stays open in the footer until resolved). A veto is never a reason for "waits on the owner",
 a GO stall or an idle heartbeat; `credo-go-stall.sh` lists such lines as `veto-only: tick it`.
 
+**Own leftovers before the end-of-run report.** Run `credo-cleanup.py report` and own-rm what
+the run created and surely no longer needs (its `leftovers` line sums own downloads, venvs,
+clones and extracted archives outside the temp dirs, #252; credo `safety`); list what stays in
+the report. Never a blocker.
+
 **Fresh-listing backstop (mandatory before declaring done or powering down).** Before an
 autonomous run declares itself "finished" OR starts the power-down / suspend sequence, it
 MUST FRESHLY list the GO folder right then - do not trust an earlier snapshot:

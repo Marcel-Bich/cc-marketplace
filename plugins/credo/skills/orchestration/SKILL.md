@@ -200,7 +200,9 @@ the security block):
   longer needed with `python3 <credo>/scripts/credo-cleanup.py own-rm <literal path>` (no
   prompt for the session's own TMPDIR and scratchpad files, for the main agent and its
   subagents alike; a file changed in the last 2 minutes is only reported, the done-gate
-  purge takes it later); never write and run a file in the same command; no `VAR=$(...); $VAR/script` calls, literal paths only;
+  purge takes it later); downloads, venvs, clones and extracted archives a literal creating
+  command made elsewhere (#252) go the same way once surely no longer needed, the subagent's
+  report names what it left; never write and run a file in the same command; no `VAR=$(...); $VAR/script` calls, literal paths only;
   multi-file edits with the Edit tool per file and a literal path (or one literal `sed` per
   file), never `for f in ...; do sed -i ... $f` or any `$var` as a target path (more readable,
   reviewable, and it passes dogma without a prompt); read files with the Read tool (no `cat`

@@ -18,6 +18,10 @@ mv targets count for the new-file guard only (write_targets), never as own-rm ev
 (evidence_targets): a cross-filesystem mv copies and then deletes the source, so its target is
 a new inode born during the call that holds the only copy of someone else's file.
 
+creation_targets (#252) is separate: the paths well-known creating commands make (mkdir, git
+clone, curl/wget downloads, venvs, pip --target, huggingface-cli --local-dir, extracts, cmake -B);
+there a relative literal path counts too, joined to the call's cwd when the command has no cd.
+
 Conservative on purpose: only absolute literal paths count. A word with a variable, command
 substitution, glob or brace character ($ ` * ? [ ] { }), a ~ path, a relative path or a path
 ending in / never counts. Commands inside bash -c "..." strings are not parsed. Any parse error
@@ -258,6 +262,272 @@ def literal_moves(command, cwd=None):
         if paths:
             out.append((paths[:-1], paths[-1], into))
     return out
+
+
+# --------------------------------------------------------------------------- creations (#252)
+# The paths well-known creating commands make: a new directory or a downloaded file. The ledger
+# records the topmost of them that was missing before the call (see credo-ledger.py), so own-rm can
+# later remove a download, a venv, a clone or an extracted archive as a whole.
+
+CURL_VALUED = set("AbcCdDeEFHKmoPQrTuUwxXyYzt")  # short options of curl that take a value
+CURL_LONG_VALUED = {"--output", "--output-dir", "--user-agent", "--header", "--data", "--data-raw",
+                    "--data-binary", "--data-urlencode", "--form", "--user", "--request", "--referer",
+                    "--proxy", "--cookie", "--cookie-jar", "--max-time", "--connect-timeout", "--range",
+                    "--retry", "--config", "--cert", "--key", "--cacert", "--write-out", "--upload-file",
+                    "--continue-at", "--dump-header", "--limit-rate", "--resolve", "--url"}
+GIT_CLONE_VALUED = {"-b", "--branch", "-o", "--origin", "-c", "--config", "-j", "--jobs", "-u",
+                    "--upload-pack", "--depth", "--reference", "--reference-if-able", "--template",
+                    "--filter", "--shallow-since", "--shallow-exclude", "--server-option", "--bundle-uri",
+                    "--separate-git-dir"}
+VIRTUALENV_VALUED = {"-p", "--python", "--prompt", "--activators", "--seeder", "--creator", "--app-data",
+                     "--extra-search-dir", "--pip", "--setuptools", "--wheel"}
+UV_VENV_VALUED = {"-p", "--python", "--prompt", "--index-url", "--extra-index-url", "--find-links",
+                  "--index-strategy", "--keyring-provider", "--link-mode", "--exclude-newer", "--cache-dir",
+                  "--directory", "--project", "--config-file"}
+
+
+def _resolve(word, cwd, has_cd):
+    """Normalized absolute path of a literal path word: absolute, or relative and joined to cwd when
+    the command has no cd / pushd. None for variables, globs, ~ paths, '-' and /dev paths."""
+    if not isinstance(word, str) or not word or word == "-" or word.startswith("~"):
+        return None
+    if any(c in UNSAFE_CHARS for c in word) or "\n" in word or "\0" in word:
+        return None
+    if not word.startswith("/"):
+        if has_cd or not cwd or not os.path.isabs(cwd):
+            return None
+        word = os.path.join(cwd, word)
+    p = os.path.normpath(word)
+    if p == "/" or p == "/dev" or p.startswith("/dev/"):
+        return None
+    return p
+
+
+def _url_name(url):
+    """The file name curl -O gives a URL (last path segment, query and fragment cut), else None."""
+    if "://" not in url:
+        return None
+    rest = url.split("://", 1)[1].split("?", 1)[0].split("#", 1)[0]
+    if "/" not in rest:
+        return None
+    name = rest.rsplit("/", 1)[1]
+    return name if name and name not in (".", "..") else None
+
+
+def _clone_dir(url):
+    """The directory git clone derives from a URL (its last path part without .git)."""
+    u = url.rstrip("/")
+    if u.endswith("/.git"):
+        u = u[:-5]
+    name = re.split(r"[/:]", u)[-1] if u else ""
+    if name.endswith(".git"):
+        name = name[:-4]
+    return name if name and name not in (".", "..") else None
+
+
+def _operands(args, valued, flag_values=False):
+    """(operands, options {name: value}) of an argument list; options in `valued` take the next word
+    (or --opt=value). flag_values: a long option with '=' also counts as given."""
+    operands, opts, i, done = [], {}, 0, False
+    while i < len(args):
+        a = args[i]
+        if not done and a == "--":
+            done = True
+        elif not done and a.startswith("--") and "=" in a:
+            k, v = a.split("=", 1)
+            opts[k] = v
+        elif not done and a.startswith("-") and len(a) > 1:
+            if a in valued:
+                opts[a] = args[i + 1] if i + 1 < len(args) else None
+                i += 1
+            elif len(a) > 2 and not a.startswith("--") and a[:2] in valued:
+                opts[a[:2]] = a[2:]  # -tDIR, -BDIR
+            else:
+                opts[a] = True
+        else:
+            operands.append(a)
+        i += 1
+    return operands, opts
+
+
+def _curl(args):
+    """[(word, base)] of the files curl writes: -o FILE values, or one -O URL name (with
+    --output-dir). base: the --output-dir word for -O names, else None."""
+    outs, remote, header_name, urls, out_dir, i = [], 0, False, [], None, 0
+    while i < len(args):
+        a = args[i]
+        if a in ("-O", "--remote-name"):
+            remote += 1
+        elif a == "--remote-name-all":
+            remote += 1
+        elif a in ("-J", "--remote-header-name"):
+            header_name = True
+        elif a == "--output" or a == "--output-dir":
+            if i + 1 < len(args):
+                if a == "--output":
+                    outs.append(args[i + 1])
+                else:
+                    out_dir = args[i + 1]
+            i += 1
+        elif a.startswith("--"):
+            if a in CURL_LONG_VALUED:
+                i += 1
+        elif a.startswith("-") and len(a) > 1:
+            j = 1
+            while j < len(a):
+                c = a[j]
+                if c == "O":
+                    remote += 1
+                elif c == "J":
+                    header_name = True
+                elif c in CURL_VALUED:
+                    val = a[j + 1:]
+                    if not val:
+                        val = args[i + 1] if i + 1 < len(args) else None
+                        i += 1
+                    if c == "o" and val is not None:
+                        outs.append(val)
+                    break
+                j += 1
+        elif "://" in a:
+            urls.append(a)
+        i += 1
+    found = [(w, None) for w in outs]
+    if remote and not outs and not header_name and len(urls) == 1:
+        name = _url_name(urls[0])
+        if name:
+            found.append((name, out_dir))
+    return found
+
+
+def _creations_of(words, cwd, has_cd):
+    """[(word, kind, base)] the simple command creates; base: a dir word the word is relative to."""
+    g = _guard()
+    words = g.strip_prefix(words)
+    if not words:
+        return []
+    name, args = g.basename(words[0]), words[1:]
+    py = PYTHON_RE.match(name) is not None
+    if py:  # python3 [flags] -m venv|pip ...
+        i = 0
+        while i < len(args) and PYTHON_FLAGS_RE.match(args[i]):
+            i += 1
+        if i + 1 < len(args) and args[i] == "-m":
+            name, args = args[i + 1], args[i + 2:]
+        else:
+            return []
+    elif name == "uv" and args[:1] in (["venv"], ["pip"]):
+        if args[0] == "venv":
+            ops, _ = _operands(args[1:], UV_VENV_VALUED)
+            return [((ops[0] if ops else ".venv"), "venv", None)]
+        name, args = "pip", args[1:]
+    elif name == "git":
+        if args[:1] != ["clone"]:
+            return []
+        ops, opts = _operands(args[1:], GIT_CLONE_VALUED)
+        if any(k in opts for k in ("--separate-git-dir", "--bare", "--mirror")) or not ops or len(ops) > 2:
+            return []
+        d = ops[1] if len(ops) == 2 else _clone_dir(ops[0])
+        return [(d, "clone", None)] if d else []
+    if name == "mkdir":
+        ops, _ = _operands(args, {"-m", "--mode", "--context"})
+        return [(o, "mkdir", None) for o in ops]
+    if name == "venv" and py:
+        ops, _ = _operands(args, {"--prompt"})
+        return [(o, "venv", None) for o in ops]
+    if name == "virtualenv":
+        ops, _ = _operands(args, VIRTUALENV_VALUED)
+        return [(ops[0], "venv", None)] if len(ops) == 1 else []
+    if name in ("pip", "pip3") or (name.startswith("pip3.") and name[5:].isdigit()):
+        if args[:1] != ["install"]:
+            return []
+        _, opts = _operands(args[1:], {"-t", "--target", "-r", "--requirement", "-c", "--constraint",
+                                       "-i", "--index-url", "--extra-index-url", "-f", "--find-links",
+                                       "-e", "--editable", "--prefix", "--root", "--python"})
+        t = opts.get("--target") or opts.get("-t")
+        return [(t, "pip", None)] if isinstance(t, str) else []
+    if name in ("huggingface-cli", "hf"):
+        if args[:1] != ["download"]:
+            return []
+        _, opts = _operands(args[1:], {"--local-dir", "--cache-dir", "--revision", "--repo-type", "--token",
+                                       "--include", "--exclude", "--max-workers"})
+        t = opts.get("--local-dir")
+        return [(t, "download", None)] if isinstance(t, str) else []
+    if name == "curl":
+        return [(w, "download", base) for w, base in _curl(args)]
+    if name == "wget":
+        _, opts = _operands(args, {"-O", "--output-document", "-P", "--directory-prefix", "-o",
+                                   "--output-file", "-a", "--append-output", "-i", "--input-file",
+                                   "-U", "--user-agent", "--header", "-e", "--execute", "-t", "--tries",
+                                   "-T", "--timeout", "-w", "--wait"})
+        out = []
+        for k in ("-O", "--output-document"):
+            if isinstance(opts.get(k), str):
+                out.append((opts[k], "download", None))
+        for k in ("-P", "--directory-prefix"):
+            if isinstance(opts.get(k), str):
+                out.append((opts[k], "download", None))
+        return out
+    if name == "tar":
+        first = next((a for a in args if a), "")
+        extract = any(a in ("--extract", "--get") for a in args) or \
+            any(re.match(r"^-[A-Za-z]*x", a) and not a.startswith("--") for a in args) or \
+            (not first.startswith("-") and "x" in first)
+        if not extract:
+            return []
+        out = []
+        for i, a in enumerate(args):
+            if a in ("-C", "--directory") and i + 1 < len(args):
+                out.append((args[i + 1], "extract", None))
+            elif a.startswith("--directory="):
+                out.append((a.split("=", 1)[1], "extract", None))
+        return out
+    if name == "unzip":
+        for i, a in enumerate(args):
+            if a == "-d" and i + 1 < len(args):
+                return [(args[i + 1], "extract", None)]
+            if a.startswith("-d") and len(a) > 2:
+                return [(a[2:], "extract", None)]
+        return []
+    if name in ("7z", "7za", "7zz", "7zr"):
+        if args[:1] not in (["x"], ["e"]):
+            return []
+        return [(a[2:], "extract", None) for a in args[1:] if a.startswith("-o") and len(a) > 2]
+    if name == "cmake":
+        _, opts = _operands(args, {"-B", "-S", "-G", "-T", "-A", "-C", "-D", "-U", "-P"})
+        t = opts.get("-B")
+        return [(t, "build", None)] if isinstance(t, str) else []
+    return []
+
+
+def creation_targets(command, cwd=None):
+    """Sorted [(path, kind)] of what the command's well-known creating commands make (#252): mkdir
+    dirs, git clone dirs, curl -o / -O and wget -O / -P downloads, python -m venv / virtualenv /
+    uv venv dirs, pip install --target dirs, huggingface-cli download --local-dir dirs, tar -x -C /
+    unzip -d / 7z x -o dirs and cmake -B dirs. kind: mkdir, clone, download, venv, pip, extract,
+    build. Literal paths only: absolute, or relative to cwd when the command has no cd / pushd; a
+    word with a variable, glob, brace or ~ never counts. Commands inside bash -c strings and
+    scripts are not seen."""
+    if not isinstance(command, str) or not command:
+        return []
+    g = _guard()
+    cmds = _commands(command)
+    has_cd = any(g.basename((g.strip_prefix(c.words) or [""])[0]) in ("cd", "pushd") for c in cmds)
+    found = set()
+    for cmd in cmds:
+        try:
+            made = _creations_of(cmd.words, cwd, has_cd)
+        except Exception:  # noqa: BLE001 - an odd argument list is no creation
+            continue
+        for word, kind, base in made:
+            if base is not None:
+                b = _resolve(base, cwd, has_cd)
+                p = _resolve(os.path.join(b, word), cwd, has_cd) if b else None
+            else:
+                p = _resolve(word, cwd, has_cd)
+            if p:
+                found.add((p, kind))
+    return sorted(found)
 
 
 def uses_mktemp(command):

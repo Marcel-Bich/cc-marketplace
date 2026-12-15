@@ -129,7 +129,8 @@ this), and the helper deletes only in these places:
   hook saw no file there, it was born during the call while no other credo session had a tool
   call open, dev+inode are unchanged, and a transcript of the session (main agent or a subagent)
   holds a successful Bash call naming exactly that path as a write target; the usual 2-minute
-  and open-file checks apply. Directories stay report-only;
+  and open-file checks apply. Directories stay report-only here (a directory made by a creating
+  command follows the #252 bullet below);
 - known build-output directories (`node_modules`, `dist`, `build`, `out`, `coverage`, `.next`,
   `.nuxt`, `.turbo`, `.cache`, `target`, `__pycache__`, `.pytest_cache`, `.mypy_cache`,
   `playwright-report`, `test-results`, `.venv`) ignored by a tracked `.gitignore` (no negation
@@ -147,7 +148,25 @@ this), and the helper deletes only in these places:
   Windows temp dirs. A literal `mv` or `git mv` of the session moves the ledger entry at once; any
   other move or rename on the same file system is found by its identity for about a day (until the
   boyscout prunes the old path). A cross-file-system move is not own any more, and moving someone
-  else's material never makes it own.
+  else's material never makes it own;
+- what a well-known creating command of a Bash call made (#252), by an explicit `own-rm <path>`
+  only, anywhere: `mkdir [-p]` (the topmost new dir), `git clone <url> [<dir>]`, `curl -o`/`-O`,
+  `wget -O`/`-P`, `python -m venv`, `virtualenv`, `uv venv`, `pip install --target`,
+  `huggingface-cli download --local-dir`, `tar -x -C`, `unzip -d`, `7z x -o` and `cmake -B`. The
+  path is a literal word of the command (absolute, or relative without a `cd` in the command; never
+  through a variable, glob or `~`), the pre hook saw it missing, it was born during the call as a
+  dir or regular file of this user while no other credo session had a tool call open, and the
+  transcript holds the successful call. Such a directory counts as own as a whole. Everything
+  inside (also what python or a later call put there) goes with it, when nothing inside is older
+  than the directory's birth, belongs to another user, is a mount or another file system, or is a
+  repository the session did not clone (a `git clone` dir with its `.git` is fine; a repository
+  with linked worktrees never). Modification times are not checked there (archives and wget keep
+  old ones). A path inside such a directory may go on its own too. Whatever anyone (the owner
+  too) later puts into such a directory counts as part of it, so check before deleting that
+  nothing of the owner's lies inside. On a Windows drive through
+  drvfs (no birth time) only a single downloaded file goes (change time inside the call, NTFS file
+  id unchanged); a created directory there stays report-only. Delete Windows-side material through
+  drvfs with own-rm, never with PowerShell `Remove-Item`.
 
 Own material, the agent rule (owner decision for #248). Agents may delete what they created
 themselves, since they are its owner. Main agents delete their own material and that of their own
@@ -161,12 +180,22 @@ remove only ledger entries with its own agent id. Without a ticket (a call from 
 caller is unknown and no ledger entry goes. The session TMPDIR and the scratchpad stay shared by
 all agents of the session. Whether something is still needed is the agent's judgement.
 
-What python or shell code created outside the temp dirs (`os.makedirs`, `mkdir`, a script's
-output files) is not in the ledger, so it is not provable and never deleted without the owner. Put such throwaway
-output into the session TMPDIR from the start, or leave it in place and list it for the owner. A
+What python or shell code created outside the temp dirs on its own (`os.makedirs`, a script's
+output files, a tool not in the list above, a target through a variable, files a background
+process writes after the call ended) is not in the ledger, so it is not provable and never deleted
+without the owner, unless it lies inside a directory of the creation bullet above. Put such
+throwaway output into the session TMPDIR from the start, create its directory with a literal
+`mkdir` first, or leave it in place and list it for the owner. A
 plain `rm` outside the cwd stays with the delete guards (dogma's delete setting, and a third-party
 rm guard may block `rm -r` outside the cwd whatever the setting); its block message names
 `own-rm` for own material.
+
+Clean up actively (#252). At the end of an item, of an autonomous run, and before going idle after
+building, run `credo-cleanup.py report` (it lists sizes and a `leftovers` line for own paths
+outside the temp dirs) and own-rm what is surely no longer needed (downloads, venvs, clones,
+extracted archives, build dirs). A Stop hook adds one hint line when those own leftovers reach
+`cleanup.leftover_hint_mb` of the local config (default 500 MB, 0 = off), at most once per
+session and threshold; the agent gets the same line with its next tool call.
 
 The ledger cleans itself. What own-rm removes is dropped from it (rewritten under its lock), and a
 boyscout pass on ledger writes and own-rm checks a small batch of entries and drops those whose
