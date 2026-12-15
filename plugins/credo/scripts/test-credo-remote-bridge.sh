@@ -335,8 +335,8 @@ check "initialize version" "2025-06-18" "$(jq -r .result.protocolVersion "$B")"
 has "238 D initialize carries the instructions" "first call wait_replies without a filter" "$(jq -r .result.instructions "$B")"
 check "notification 202" 202 "$(mcp "$ACC1" '{"jsonrpc":"2.0","method":"notifications/initialized"}')"
 mcp "$ACC1" '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' >/dev/null
-check "exactly six tools" "list_sessions,send_message,wait_replies,rename,link_code,link" "$(jq -r '[.result.tools[].name] | join(",")' "$B")"
-check "read-only hints" "true,false,true,false,false,false" "$(jq -r '[.result.tools[].annotations.readOnlyHint] | map(tostring) | join(",")' "$B")"
+check "exactly seven tools" "list_sessions,send_message,wait_replies,rename,link_code,link,retract" "$(jq -r '[.result.tools[].name] | join(",")' "$B")"
+check "read-only hints" "true,false,true,false,false,false,false" "$(jq -r '[.result.tools[].annotations.readOnlyHint] | map(tostring) | join(",")' "$B")"
 has "pc tool list names the connector role" "Connector role: pc bridge" "$(jq -r '.result.tools[0].description' "$B")"
 
 # --- MCP session id + per-request audit (measurement, item #230 phase 1) -------------------------
@@ -2967,6 +2967,182 @@ done
 check "unit242 count" 55 "$(printf '%s\n' $U242 | grep -c '^ok_')"
 grep -q Traceback "$TMP/u242.err" && { echo "unit242 stderr:"; head -n 20 "$TMP/u242.err"; }
 
+# --- #250: a sender retracts (or supersedes) its own message (one pc bridge, no mailbox) --------
+cat > "$TMP/unit250.py" <<'EOF'
+import importlib.util, json, os, sys, time
+spec = importlib.util.spec_from_file_location("rb", sys.argv[1])
+rb = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(rb)
+sid = sys.argv[2]
+frames = sys.argv[3]
+out = []
+def ok(name, cond):
+    out.append(("ok_" if cond else "NOK_") + name.replace(" ", "_"))
+os.environ["CREDO_REMOTE_BRIDGE_CONFIG_JSON"] = json.dumps(
+    {"sessions": "all", "agents": [{"name": "Pilot", "kind": "ChatGPT dot"}]})
+rb.config(refresh=True)
+st = os.environ["CREDO_REMOTE_BRIDGE_DIR"]
+br = rb.Bridge("https://box-1.example.ts.net")
+wakes = []
+br.replies.on_queued = lambda: wakes.append(1)
+A = {"session": "conv-250-a", "meta_keys": ["openai/locale"]}
+B = {"session": "conv-250-b", "meta_keys": ["openai/locale"]}
+C = {"session": "conv-250-c", "meta_keys": ["openai/locale"]}
+def call(ctx, tool, args=None):
+    return br.call_tool("cli-250", tool, args or {}, ctx)["structuredContent"]
+def wait(ctx, **kw):
+    return call(ctx, "wait_replies", dict({"timeout": 0}, **kw))["replies"]
+def nframes():
+    return open(frames).read()
+for ctx, name in ((A, "Able"), (B, "Baker"), (C, "Charlie")):
+    call(ctx, "rename", {"name": name})
+ok("retract is a tool", "retract" in call(A, "list_sessions")["tools"])
+ok("send_message documents supersedes", "supersedes" in [t for t in rb.TOOLS if t["name"] == "send_message"][0]["inputSchema"]["properties"])
+# 1. chat to chat, not fetched yet: dropped, the recipient never sees it nor a notice
+m1 = call(A, "send_message", {"session": "Baker", "text": "obsolete 250 one"})["message_id"]
+r = call(A, "retract", {"message_id": m1})
+ok("before delivery state", r.get("retracted") is True and r.get("state") == "before_delivery")
+ok("before delivery note", r.get("note") == "retracted before delivery: nothing reached the recipient")
+got = wait(B)
+ok("before delivery: the recipient gets nothing", got == [])
+ok("before delivery: gone from the queue", not any(i.get("message_id") == m1 for i in br.replies.items))
+# 2. chat to chat, fetched: a retracted item for exactly that reader, never stamped, no wake
+m2 = call(A, "send_message", {"session": "Baker", "text": "obsolete 250 two"})["message_id"]
+ok("baker fetched it", [i["text"] for i in wait(B) if i["kind"] == "message"] == ["obsolete 250 two"])
+wait(A)   # the read receipt
+nw = len(wakes)
+r = call(A, "retract", {"message_id": m2})
+ok("after delivery state", r.get("state") == "after_delivery" and r.get("delivered_at"))
+ok("after delivery note", r.get("note", "").startswith("retracted after delivery (")
+   and "nothing already done is undone" in r["note"] and rb.show_time(r["delivered_at"]) in r["note"])
+got = wait(B)
+ok("after delivery: one retracted item", len(got) == 1 and got[0]["kind"] == "retracted"
+   and got[0]["retracts"] == m2)
+ok("notice wording", got[0]["text"].startswith("message %s from " % m2)
+   and "was retracted by the sender; it may already have been acted on" in got[0]["text"]
+   and "nothing is undone automatically" in got[0]["text"])
+ok("notice names the sender", got[0].get("from_peer", {}).get("display_name") == "Able")
+ok("notice never stamped", "CREDO ORDER" not in got[0]["text"])
+ok("notice never wakes", len(wakes) == nw)
+ok("a notice sends no read receipt", [i for i in wait(A) if i["kind"] == "receipt"] == [])
+ok("the retracted message never comes back (older cursor)", not any(
+   i.get("message_id") == m2 for i in call(B, "wait_replies", {"timeout": 0, "cursor": 0})["replies"]))
+ok("charlie never sees the notice", wait(C) == [])
+# 3. only the sender: another chat or an unknown id get the same refusal (no existence leak)
+r1 = call(C, "retract", {"message_id": m2})
+m3 = call(A, "send_message", {"session": "Baker", "text": "obsolete 250 three"})["message_id"]
+r2 = call(C, "retract", {"message_id": m3})
+r3 = call(C, "retract", {"message_id": "0123456789abcdef"})
+ok("other chat refused", r2.get("code") == "not_retractable")
+ok("same refusal for unknown, foreign and retracted ids", r1 == r2 == r3)
+ok("the refusal changed nothing", any(i.get("message_id") == m3 for i in br.replies.items))
+ok("the recipient cannot retract it either", call(B, "retract", {"message_id": m3}).get("code") == "not_retractable")
+ok("invalid id", call(A, "retract", {"message_id": "xyz"}).get("code") == "invalid_argument")
+r = call(A, "retract", {"message_id": m2})
+ok("repeat says already", r.get("retracted") is True and r.get("note", "").startswith("already retracted earlier: retracted after delivery"))
+# 4. a chat's message delivered into a session: an injected notice, never a reply marker
+m4 = call(A, "send_message", {"session": sid, "text": "obsolete 250 four"})["message_id"]
+r = call(A, "retract", {"message_id": m4})
+ok("session: after delivery", r.get("state") == "after_delivery")
+fr = [l for l in nframes().splitlines() if ("message %s from " % m4) in l]
+ok("session got the notice", len(fr) == 1 and "was retracted by the sender; it may already have been acted on" in fr[0])
+ok("session notice is no owner instruction", "NOT an owner instruction" in fr[0] and "information only" in fr[0])
+ok("session notice has no reply marker", "[credo-bridge" not in fr[0])
+ok("session notice from the bridge", "credo remote bridge notice:" in fr[0])
+ok("another chat cannot retract it", call(B, "retract", {"message_id": m4}).get("code") == "not_retractable")
+# 5. supersedes: checked first, sent, the old one retracted pointing at the new id
+before = nframes()
+r = call(B, "send_message", {"session": sid, "text": "nope", "supersedes": m3})
+ok("supersedes a foreign id refused", r.get("code") == "not_retractable" and "nothing was sent" in r.get("error", ""))
+ok("nothing was sent", nframes() == before)
+ok("supersedes format checked", call(A, "send_message", {"session": sid, "text": "x", "supersedes": "zz"}).get("code") == "invalid_argument")
+m5 = call(A, "send_message", {"session": sid, "text": "plan v1 250"})["message_id"]
+r = call(A, "send_message", {"session": sid, "text": "plan v2 250", "supersedes": m5})
+ok("superseding message delivered", r.get("delivered") is True and r.get("message_id") != m5)
+s = r.get("supersedes") or {}
+ok("supersede outcome", s.get("state") == "after_delivery" and s.get("superseded_by") == r["message_id"]
+   and s.get("note", "").startswith("superseded after delivery ("))
+fr = [l for l in nframes().splitlines() if ("message %s from " % m5) in l]
+ok("session told the old one is superseded", len(fr) == 1 and ("superseded by the sender with message %s" % r["message_id"]) in fr[0])
+m6 = call(A, "send_message", {"session": "Baker", "text": "plan v1 to baker"})["message_id"]
+r = call(A, "send_message", {"session": "Baker", "text": "plan v2 to baker", "supersedes": m6})
+ok("chat supersede before delivery", (r.get("supersedes") or {}).get("state") == "before_delivery")
+ok("baker gets only the new one", [i["text"] for i in wait(B) if i["kind"] == "message"
+                                   and i["text"].startswith("plan")] == ["plan v2 to baker"])
+# 6. a session's posts (post --retract through the inbox)
+inbox = os.path.join(st, "inbox")
+os.makedirs(inbox, exist_ok=True)
+able = rb.identity_handle(br.identities.resolve("Able"))
+n = [0]
+def drop(rec):
+    n[0] += 1
+    with open(os.path.join(inbox, "%d-%04d.json" % (time.time_ns(), n[0])), "w") as fh:
+        json.dump(rec, fh)
+def post(text, item_id):
+    drop({"type": "bridge_post", "session_id": sid, "text": text, "kind": "message",
+          "item_id": item_id, "to_peer": able})
+def retract(target, req, session=sid, sup=None):
+    rec = {"type": "bridge_retract", "session_id": session, "target": target, "req": req}
+    if sup:
+        rec["superseded_by"] = sup
+    drop(rec)
+    br.replies.ingest()
+    return rb.retract_cli_get(req)
+post("session post 250 a", "250a000000000001")
+o = retract("250a000000000001", "250f000000000001")
+ok("post retracted before delivery", o and o["state"] == "before")
+ok("post and retraction in one ingest: never delivered", not any(i["text"] == "session post 250 a" for i in wait(A)))
+post("session post 250 b", "250a000000000002")
+br.replies.ingest()
+ok("able fetched the post", [i["text"] for i in wait(A) if i.get("message_id") == "250a000000000002"] == ["session post 250 b"])
+o = retract("250a000000000002", "250f000000000002", session="other-session-250")
+ok("another session refused", o and o["state"] == "refused")
+o = retract("250a000000000002", "250f000000000003")
+ok("post retracted after delivery", o and o["state"] == "after" and o.get("at"))
+got = wait(A)
+ok("able gets the post's notice", len(got) == 1 and got[0]["kind"] == "retracted" and got[0]["retracts"] == "250a000000000002" and got[0]["session_id"] == sid)
+o = retract("250a000000000002", "250f000000000004")
+ok("post repeat says already", o and o["state"] == "already" and o.get("prev") == "after")
+ok("a chat cannot retract a session's post", call(A, "retract", {"message_id": "250a000000000002"}).get("code") == "not_retractable")
+ok("a session cannot retract a chat's message", retract(m3, "250f000000000005")["state"] == "refused")
+ok("bridge acks are nobody's", retract([i for i in br.replies.items if i.get("kind") == "ack"][0]["message_id"], "250f000000000006")["state"] == "refused")
+post("session post 250 c", "250a000000000003")
+br.replies.ingest()
+o = retract("250a000000000003", "250f000000000007", sup="250a000000000004")
+ok("post superseded before delivery", o and o["state"] == "before" and o.get("sup") == "250a000000000004")
+lines, rc = rb.retract_cli_lines(o, "250a000000000003")
+ok("cli line: superseded", rc == 0 and lines == ["post: msg 250a000000000003: superseded before delivery: nothing reached the recipient"])
+lines, rc = rb.retract_cli_lines({"state": "refused"}, "250a000000000009")
+ok("cli line: refused rc 2", rc == 2 and lines[0].startswith("post: no message of this session with id 250a000000000009"))
+ok("own_post: retracted posts no longer count", rb.own_post(sid, "250a000000000002") is False and rb.own_post(sid, "250a000000000003") is False)
+post("session post 250 d", "250a000000000005")
+ok("own_post sees a post still in the inbox", rb.own_post(sid, "250a000000000005") and not rb.own_post("other-session-250", "250a000000000005"))
+# 7. unread block: a retraction notice is a side note like receipts and acks
+m7 = call(A, "send_message", {"session": "Baker", "text": "unread 250"})["message_id"]
+wait(B)
+call(A, "retract", {"message_id": m7})
+ok("only a notice waits: no block", "unread" not in call(B, "list_sessions"))
+call(C, "send_message", {"session": "Baker", "text": "real 250"})
+u = call(B, "list_sessions").get("unread") or {}
+ok("a real message plus a notice", u.get("count") == 1 and u.get("also") == "plus 1 receipts/acks/retraction notices")
+# 8. bounded state, no secrets
+rb.RETRACTED_KEEP, rb.SENT_KEEP = 3, 3
+for k in range(5):
+    mid = call(A, "send_message", {"session": sid, "text": "cap %d" % k})["message_id"]
+    call(A, "retract", {"message_id": mid})
+d = rb.read_json(rb.sp("replies.json"))
+ok("retractions capped", len(d["retracted"]) <= 3 and len(br.replies.retracted) <= 3)
+ok("sent records capped", len(d["sent"]) <= 3)
+ok("no conversation id in the state", "conv-250" not in json.dumps(d))
+print("\n".join(out))
+EOF
+U250="$(CREDO_REMOTE_BRIDGE_DIR="$TMP/state-u250" python3 "$TMP/unit250.py" "$BRIDGE" "$SID" "$TMP/fake/frames.jsonl" 2>"$TMP/u250.err")"
+for ln in $U250; do
+    case "$ln" in ok_*) pass=$((pass + 1)) ;; *) fail=$((fail + 1)); echo "FAIL: unit250 $ln" ;; esac
+done
+check "unit250 count" 57 "$(printf '%s\n' $U250 | grep -c '^ok_')"
+grep -q Traceback "$TMP/u250.err" && { echo "unit250 stderr:"; head -n 30 "$TMP/u250.err"; }
+
 # HTTP level: _meta / header / clientInfo reach the identity, labels in the frames
 full_pair; T230="$ACC"
 callm() { # token meta-json tool args-json [curl args...] -> structuredContent
@@ -3040,6 +3216,47 @@ has_rcpt238() { python3 "$BRIDGE" receipts --session "$SID" | grep -q "msg $PID2
 for _ in $(seq 1 40); do has_rcpt238 && break; sleep 0.2; done
 has_rcpt238; check "238 the posting session gets a silent read receipt" 0 "$?"
 check "238 the receipt is not injected on its own" 0 "$(grep -c "msg $PID238" "$TMP/fake/frames.jsonl")"
+# #250: post --retract / --supersede against the running bridge
+post_id250() { sed -n 's/^post: queued for .*(msg \([0-9a-f]\{16\}\))$/\1/p'; }
+P1="$(python3 "$BRIDGE" post --session "$SID" --to Research "obsolete post 250" | post_id250)"
+OUT="$(python3 "$BRIDGE" post --session "$SID" --retract "$P1")"; RC=$?
+check "250 retract before delivery (rc)" 0 "$RC"
+check "250 retract before delivery line" "post: msg $P1: retracted before delivery: nothing reached the recipient" "$OUT"
+check "250 the chat never gets it" 0 "$(callm "$T230" "$MCHAT" wait_replies '{"timeout":1}' | jq --arg m "$P1" '[.replies[] | select(.message_id == $m or .retracts == $m)] | length')"
+P2="$(python3 "$BRIDGE" post --session "$SID" --to Research "fetched post 250" | post_id250)"
+check "250 the chat fetched it" "fetched post 250" "$(callm "$T230" "$MCHAT" wait_replies '{"timeout":3}' | jq -r --arg m "$P2" '.replies[] | select(.message_id == $m) | .text')"
+OUT="$(python3 "$BRIDGE" post --session "$SID" --retract "$P2")"
+has "250 retract after delivery line" "post: msg $P2: retracted after delivery (" "$OUT"
+has "250 retract after delivery: nothing undone" "nothing already done is undone" "$OUT"
+RI="$(callm "$T230" "$MCHAT" wait_replies '{"timeout":3}' | jq -c --arg m "$P2" '[.replies[] | select(.retracts == $m)][0]')"
+check "250 the chat gets a retracted item" retracted "$(printf '%s' "$RI" | jq -r .kind)"
+has "250 retracted item wording" "was retracted by the sender; it may already have been acted on" "$(printf '%s' "$RI" | jq -r .text)"
+OUT="$(python3 "$BRIDGE" post --session "$SID" --retract "$P2")"
+has "250 a repeat says already" "post: msg $P2 was already retracted earlier: retracted after delivery" "$OUT"
+OUT="$(python3 "$BRIDGE" post --session "other-session-250" --retract "$P2")"; RC=$?
+check "250 another session refused (rc)" 2 "$RC"
+OUT2="$(python3 "$BRIDGE" post --session "other-session-250" --retract 0123456789abcdef)"
+check "250 refusal does not say whether the id exists" "$(printf '%s' "$OUT" | sed "s/$P2/ID/")" "$(printf '%s' "$OUT2" | sed 's/0123456789abcdef/ID/')"
+check "250 --retract takes no text (rc)" 2 "$(python3 "$BRIDGE" post --session "$SID" --retract "$P2" extra >/dev/null; echo $?)"
+check "250 --retract id format (rc)" 2 "$(python3 "$BRIDGE" post --session "$SID" --retract nope >/dev/null; echo $?)"
+N250="$(wc -l < "$CREDO_REMOTE_BRIDGE_DIR/audit.log")"
+OUT="$(python3 "$BRIDGE" post --session "$SID" --to Research --supersede 0123456789abcdef "never sent 250")"; RC=$?
+check "250 --supersede a foreign id refused (rc)" 2 "$RC"
+has "250 --supersede refusal: nothing sent" "nothing sent" "$OUT"
+check "250 --supersede refusal queued nothing" 0 "$(tail -n +"$((N250 + 1))" "$CREDO_REMOTE_BRIDGE_DIR/audit.log" | grep -c reply_queued)"
+P3="$(python3 "$BRIDGE" post --session "$SID" --to Research "plan v1 post 250" | post_id250)"
+OUT="$(python3 "$BRIDGE" post --session "$SID" --to Research --supersede "$P3" "plan v2 post 250")"; RC=$?
+check "250 --supersede (rc)" 0 "$RC"
+P4="$(printf '%s' "$OUT" | post_id250)"
+has "250 --supersede line" "post: msg $P3: superseded before delivery: nothing reached the recipient" "$OUT"
+check "250 the chat gets only the new plan" "plan v2 post 250" "$(callm "$T230" "$MCHAT" wait_replies '{"timeout":3}' | jq -r '[.replies[] | select(.text | startswith("plan v"))][].text')"
+check "250 new plan id" 1 "$(printf '%s' "$P4" | grep -cE '^[0-9a-f]{16}$')"
+MID250="$(callm "$T230" "$MCHAT" send_message "{\"session\":\"$SID\",\"text\":\"chat question 250\"}" | jq -r .message_id)"
+R250="$(callm "$T230" "$MCHAT" retract "{\"message_id\":\"$MID250\"}")"
+check "250 http chat retract after delivery" after_delivery "$(printf '%s' "$R250" | jq -r .state)"
+wait_for_frame250() { for _ in $(seq 1 20); do grep -q "message $MID250 from " "$TMP/fake/frames.jsonl" && return 0; sleep 0.1; done; return 1; }
+wait_for_frame250; check "250 the session got the notice" 0 "$?"
+check "250 the dot cannot retract the chat's message" not_retractable "$(callm "$T230" "$MDOT" retract "{\"message_id\":\"$MID250\"}" | jq -r .code)"
 # #233: the Stop-hook capture keeps registered names readable (known-names.json cache)
 LONGN="acme-conversation-with-long-name-alpha1"
 RN="$(callm "$T230" "$MCHAT" rename "{\"name\":\"$LONGN\"}")"

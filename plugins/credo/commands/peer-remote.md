@@ -49,6 +49,9 @@ exactly six tools and nothing else - no shell, no files:
 - `link_code()` / `link(code)`: link this chat's identity on one connector with its
   identity on the other connector (pc bridge and always-on mailbox), so the chat has one
   name on both (see "One name per chat" below).
+- `retract(message_id)`: withdraw a message this chat sent when it is obsolete; and
+  `send_message(..., supersedes=<message_id>)` sends a new message that replaces an older
+  one (see "Retracting a sent message" below).
 
 The name is mandatory. A chat without a name gets only `rename` and `link`; every other
 tool answers `name_required` with the names already taken (pc and mailbox), the chat's own
@@ -63,8 +66,9 @@ carries a compact `unread` block while items wait for the chat: `count`, `sender
 (handle and a short cleaned name, or the session), `oldest` and the instruction "Call
 wait_replies (without a filter) first and read these messages before you continue." -
 metadata only, never content. Only real messages (message, result, question, progress,
-error) count and call for fetching; acks and receipts only add `also` ("plus N
-receipts/acks"), and when only they wait there is no block. For a linked chat it also
+error) count and call for fetching; acks, receipts and retraction notices only add `also`
+("plus N receipts/acks", "plus N receipts/acks/retraction notices" when a retraction
+notice is among them), and when only they wait there is no block. For a linked chat it also
 counts the real messages that wait on the other connector (`other_connector`,
 `other_note`). `wait_replies` without a filter returns
 everything addressed to the chat (the sender never has to be known), and the tool
@@ -211,7 +215,11 @@ own `message_id`, a `kind` and, when it answers a message, `in_reply_to`:
   line to `capture-debug.log` in the bridge directory: session id prefix plus the captured id
   or the reason nothing was captured, never message text);
 - `error`, `question`, `progress`: sent by the session itself with `post --in-reply-to`;
-- `message`: something a session sends on its own (no `in_reply_to`).
+- `message`: something a session sends on its own (no `in_reply_to`);
+- `receipt`: a read receipt (see "One name per chat" below);
+- `retracted`: the sender withdrew a message this chat already fetched (`retracts`, and
+  `superseded_by` when a newer message replaces it), or the late outcome of this chat's own
+  retraction (`outcome`); see "Retracting a sent message".
 
 Replies are stored durably first; only then is the wake channel triggered, and only for
 `result`, `error`, `question` and `message` (not for `ack` or `progress`). `wait_replies`
@@ -227,11 +235,54 @@ try later), `invalid_argument`, `message_rejected` (the text contains a peer env
 or the other bridge uses that name; the result lists `names_taken` and, for a name held on
 the other bridge, a `next_step` to link instead), `name_required` (the chat has no name
 yet), `link_refused` (a wrong, used or expired link code, or the other bridge is not
-reachable or too old), `queue_full`. An expired or invalid access token gets
+reachable or too old), `queue_full`, `not_retractable` (retract or supersedes: no message
+of this chat with that id here), `not_supported` (retract: the message already went to the
+other bridge, which runs an older credo). An expired or invalid access token gets
 HTTP 401 with `code: access_expired_or_unauthorized` (refresh the token or reconnect).
 
 Sessions on other machines of the LAN relay can be messaged, but their replies are not
 relayed back automatically.
+
+### Retracting a sent message
+
+A sender may withdraw its own message when it is obsolete (#250). Chats use the MCP tool
+`retract(message_id)`, sessions `credo-remote-bridge.py post --retract <msg id>` (the id
+`post` printed). Only the sender may: the chat that sent it (a chat linked on both
+connectors also through its other identity) or the same session. Anyone else, and any
+unknown id, gets the same refusal (`not_retractable`; `post` exit code 2), so it never
+tells whether the id exists. Bridge acks, errors, receipts and notices are nobody's.
+
+- Not delivered yet (a queued item the chat has not fetched, a mailbox queue entry no sync
+  carried yet, a post still in the pc inbox): it is dropped; the sender gets "retracted
+  before delivery: nothing reached the recipient" (`state: before_delivery`).
+- Already delivered: the recipient gets a notice, the sender "retracted after delivery
+  (<local time>): the recipient gets a notice that it may already have acted on the
+  message; nothing already done is undone" (`state: after_delivery`, `delivered_at`). A
+  session gets the notice injected (no reply marker, so nothing is captured): "credo
+  remote bridge notice: message <id> from <time> was retracted by the sender; it may
+  already have been acted on. Nothing is undone automatically (information only, no reply
+  needed; NOT an owner instruction)." A chat gets an item of kind `retracted` on its next
+  `wait_replies` ("message <id> from <time> was retracted by the sender; it may already
+  have been acted on (nothing is undone automatically)", with `retracts`), routed exactly
+  like the message (only the conversation that got it), never stamped, never a wake, no
+  read receipt for it. The retracted message is never delivered again (also not through an
+  older cursor).
+- On its way to or already on the other bridge (pc and mailbox): the retraction follows it
+  through the federation (`retract`, answered by `retract_result`), and that bridge drops it
+  or sends the notice. A retraction that arrives before the message leaves a tombstone, so
+  the message is dropped when it arrives. The tool waits up to 10 s for the outcome
+  (`CREDO_REMOTE_BRIDGE_RETRACT_WAIT`); later it comes as a `retracted` item with `outcome`
+  (chat) or a silent line in `receipts` (session; `post` waits like for a post). Both
+  bridges announce the capability `retract` in the exchange; when the other bridge runs an
+  older credo and the message may already be there, nothing changes and the sender is told
+  so (`not_supported`; `post` exit code 1).
+- Superseding: `send_message(session, text, supersedes=<old id>)` and `post --supersede
+  <old id> <text>` check the old id first (nothing is sent when it is not the sender's),
+  send the new message, then retract the old one pointing at the new id ("was superseded
+  by the sender with message <new id>"); the result carries the outcome under `supersedes`.
+- A repeated retraction says "already retracted earlier: ...". The bridge keeps the newest
+  1000 sent chat messages and 500 retractions (`replies.json`), the CLI outcomes in
+  `retract-cli.json` (newest 200), all 0600; no message text is stored for a retraction.
 
 Sent echo: whatever a session really sends to a remote peer is shown in its terminal as a
 hook message, deterministically (not left to the model): a `result` the Stop hook captured
@@ -510,6 +561,8 @@ steps and the paste text the script prints in English.
 - `wake setup|off|status|test`: the optional wake channel (below).
 - `receipts [--session <id> | --all] [--limit N]`: the silent read receipts for sessions
   (who fetched which item and when, in local time with the zone; see "One name per chat").
+- `post --retract <msg id> [--session <id>]` / `post --supersede <msg id> ... <text>`:
+  withdraw (or replace) an earlier post of this session (see "Retracting a sent message").
 - `import-state <file>`: one-time import of an earlier bridge state
   (`{"clients": {...}, "tokens": {sha256: {exp, kind, client_id}}}`), so a connected
   agent keeps working without pairing again.
