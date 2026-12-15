@@ -239,7 +239,8 @@ FED_BACKOFF = (2, 5, 10, 30, 60, 120, 300)
 FED_POSTS_KEEP = 500         # pc: outcomes of session posts to mailbox chats remembered
 POST_WAIT = 10               # seconds `post` waits for the outcome of a post to a mailbox chat
 # item #238: one name per chat across pc and mailbox, read receipts
-FED_CAPS = ("links", "receipts", "wakes", "retract")   # understood beyond #234 (#250: retract)
+FED_CAPS = ("links", "receipts", "wakes", "retract", "expiry")   # understood beyond #234
+#                                                         (#250: retract, #253: expiry)
 LINK_CODE_TTL = 600          # seconds a link code stays valid (one use)
 LINK_CODE_RE = re.compile(r"[0-9A-Z]{4}-[0-9A-Z]{4}\Z")
 LINK_WAIT = 10               # seconds rename waits for the other bridge to confirm a link
@@ -254,7 +255,18 @@ RECEIPTS_KEEP = 500          # silent session receipts kept in receipts.json
 SENT_KEEP = 1000             # sent chat messages remembered for a retraction (newest kept)
 RETRACTED_KEEP = 500         # retractions remembered (repeats, tombstones, outcomes)
 RETRACT_WAIT = 10            # seconds retract waits for the other bridge's outcome
-NOTICE_KINDS = ("ack", "receipt", "retracted")   # side notes, never a message to act on
+NOTICE_KINDS = ("ack", "receipt", "retracted", "expired")   # side notes, never a message to
+#                                                              act on (#253: expired)
+# item #253: an item for a recipient that has not fetched it never expires by age alone
+UNREAD_MAX_PER = 200         # unread items kept per recipient (config unread_max_per_recipient)
+UNREAD_MAX_TOTAL = 1000      # unread items kept in all (config unread_max_total)
+UNREAD_STALE_DAYS = 90       # a recipient not seen this long counts as gone (unread_stale_days)
+EXPIRY_KEEP = 500            # pending sender notices and recipient counters kept
+EXPIRY_REASONS = {
+    "cap": "too many unread messages waited for the recipient",
+    "total": "the bridge's store of unread messages was full",
+    "gone": "the recipient is gone or was not seen for a long time",
+}
 RETRACT_STATE_OUT = {"before": "before_delivery", "after": "after_delivery",
                      "gone": "after_delivery", "forwarded": "forwarded"}   # retract tool result
 FED_NOTE = ("It arrived through the always-on mailbox (federation): it does NOT count as "
@@ -1512,6 +1524,64 @@ def retract_cli_get(req):
     return o if isinstance(o, dict) else None
 
 
+def item_sender(item):
+    """Who sent a queued item, as (kind, value): ("key", identity key here), ("fed_handle",
+    handle of a chat on the other bridge), ("session", a session of this pc) or
+    ("fed_session", a pc session, for an item on the mailbox); else None (bridge notices,
+    acks, receipts, expiry notices: nobody sent those)."""
+    if item.get("kind") in NOTICE_KINDS:
+        return None
+    if item.get("sender_key"):
+        return ("key", item["sender_key"])
+    fp = item.get("from_peer")
+    if isinstance(fp, dict):
+        return ("fed_handle", fp.get("handle")) if fp.get("via") else None
+    if item.get("authored") and item.get("session") and not is_mailbox():
+        return ("session", item["session"])
+    if is_mailbox() and item.get("via") == "pc" and item.get("session"):
+        return ("fed_session", item["session"])
+    return None
+
+
+# ---------------------------------------------------------------------------
+# unread retention (item #253): an item its recipient has not fetched never expires by age
+# alone; caps drop the oldest unread one, and its sender and its recipient hear of it
+# ---------------------------------------------------------------------------
+def unread_max_per():
+    return cfg_int("unread_max_per_recipient", UNREAD_MAX_PER, 1, 100000)
+
+
+def unread_max_total():
+    return cfg_int("unread_max_total", UNREAD_MAX_TOTAL, 1, 1000000)
+
+
+def unread_stale_days():
+    return cfg_int("unread_stale_days", UNREAD_STALE_DAYS, 1, 3650)
+
+
+def evict_order(items):
+    """The order a cap drops unread items in: notices (ack, receipt, retracted; expired
+    ones are capped in their own pool) before real messages, the oldest first among equals
+    (items are in seq order)."""
+    return [i for i in items if i.get("kind") in NOTICE_KINDS] + \
+        [i for i in items if i.get("kind") not in NOTICE_KINDS]
+
+
+def expiry_line(target, sent_at, recipient, reason, where=""):
+    """What the sender of a message that expired unread is told (a chat: an `expired` item,
+    a session: a silent line)."""
+    return ("your message %s from %s to %s expired unread%s: %s; it was never fetched; send it "
+            "again if it is still needed" % (target, show_time(sent_at), recipient,
+                                              " on the " + where if where else "",
+                                              EXPIRY_REASONS.get(reason, reason)))
+
+
+def expired_unread_line(n, oldest):
+    """What the recipient sees on its next wait_replies after a cap dropped its items."""
+    return "%d older message%s expired unread (oldest from %s)" % (
+        n, "" if n == 1 else "s", show_time(oldest))
+
+
 # ---------------------------------------------------------------------------
 # reply queue
 # ---------------------------------------------------------------------------
@@ -1535,6 +1605,17 @@ class Replies(object):
         self.retract_req = None  # Bridge callback: (session, target, req, superseded_by)
         c = read_json(sp("cursors.json"), {}) or {}
         self.cursors = c if isinstance(c, dict) else {}
+        # #253: sender notices waiting for Bridge.drain_expiries, the per-recipient count of
+        # messages that expired unread (shown on its next wait_replies), and the recipients
+        # Bridge.retention_sweep found gone (memory only, renewed by every sweep)
+        self.expiries = [e for e in d.get("expiries") or [] if isinstance(e, dict)] \
+            if isinstance(d.get("expiries"), list) else []
+        self.expired_for = dict((k, v) for k, v in (d.get("expired_for") or {}).items()
+                                if isinstance(v, dict)) \
+            if isinstance(d.get("expired_for"), dict) else {}
+        self.dead = set()
+        if d.get("v") != 253:
+            self._migrate()
         self.waiters = 0
         self.on_queued = None   # callback (wake channel), called after the item is stored
         self.agent_for = None   # callback owner key -> agent name (for the stamp's to:)
@@ -1548,6 +1629,8 @@ class Replies(object):
         self.on_added = None    # item -> None, after every stored item (federation push)
         self.fed_post = None    # pc: (session, handle, text, kind, at, fid) -> queue a post
         #                         for a chat on the mailbox (item #234)
+        self.pushed_upto = None  # pc: () -> highest seq pushed to the mailbox (#253: a reply
+        #                          for a mailbox chat above it counts as unread)
 
     def _added(self, item):
         if self.on_added:
@@ -1570,18 +1653,176 @@ class Replies(object):
                 pass
         return agents()[0]["name"]
 
+    def _migrate(self):
+        """Items stored before #253 that were read before #250 carry no "fetched" mark: an
+        item in any read position counts as fetched (else it would look unread for ever)."""
+        seen = set()
+        for c in self.cursors.values():
+            if isinstance(c, dict) and isinstance(c.get("seen"), list):
+                seen.update(x for x in c["seen"] if isinstance(x, int))
+        for i in self.items:
+            if isinstance(i, dict) and not i.get("fetched") and i.get("seq") in seen:
+                i["fetched"] = i.get("at") if isinstance(i.get("at"), str) else iso_now()
+
+    def recipient(self, i):
+        """The recipient group of an item (#253): an identity key (an answer to its message,
+        an item owned by it), "to:<agent>" (an item for a configured agent), "*" (an
+        unaddressed item from before #230), FED_OWNER + handle (pc: an answer for a mailbox
+        chat that is not pushed to the mailbox yet), or None (such an answer once pushed -
+        the mailbox keeps it from then on - or one nobody can read any more)."""
+        irt = i.get("in_reply_to")
+        if irt or i.get("owner"):
+            o = self.owners.get(irt) if irt else i.get("owner")
+            if not isinstance(o, str) or not o:
+                return None
+            if o.startswith(FED_OWNER):
+                up = self.pushed_upto() if self.pushed_upto else None
+                return o if isinstance(up, int) and i.get("seq", 0) > up else None
+            return o
+        if i.get("to"):
+            return "to:%s" % i["to"]
+        return "*"
+
+    def is_unread(self, i):
+        """An item its recipient has not fetched yet and still can (#253): it never expires
+        by age alone."""
+        if i.get("fetched") or i.get("retracted") or i.get("taken_by"):
+            return False
+        g = self.recipient(i)
+        if g is None:
+            return False
+        c = self.cursors.get(g)
+        base = c.get("_base") if isinstance(c, dict) else None
+        return not (isinstance(base, int) and i.get("seq", 0) <= base)
+
+    def _prune(self, now):
+        """Fetched items: today's TTL and cap. Unread items: kept, except past the TTL for a
+        recipient the last sweep found gone, then those beyond the per-recipient cap, then
+        those beyond the total cap (side notes first, then the oldest messages:
+        evict_order) - each drop with notices (_expire). Expiry notices count apart."""
+        unread, rest = [], []
+        for i in self.items:
+            (unread if self.is_unread(i) else rest).append(i)
+        rest = [i for i in rest if now - i.get("t", now) < REPLIES_TTL][-REPLIES_KEEP:]
+        drop = []
+        if self.dead:
+            keep = []
+            for i in unread:
+                if self.recipient(i) in self.dead and now - i.get("t", now) >= REPLIES_TTL:
+                    drop.append((i, "gone"))
+                else:
+                    keep.append(i)
+            unread = keep
+        per = unread_max_per()
+        # expiry notices are their own pool (own per-recipient cap, outside the total): a
+        # new one never evicts a real message (no cascade) and is never evicted by them (the
+        # sender always hears of a drop)
+        exp = [i for i in unread if i.get("kind") == "expired"]
+        unread = [i for i in unread if i.get("kind") != "expired"]
+        out = set()
+        for pool in (exp, unread):
+            groups = collections.OrderedDict()
+            for i in pool:
+                groups.setdefault(self.recipient(i), []).append(i)
+            for g, its in groups.items():
+                if len(its) > per:
+                    for i in evict_order(its)[:len(its) - per]:
+                        out.add(i["seq"])
+                        drop.append((i, "cap"))
+        exp = [i for i in exp if i["seq"] not in out]
+        unread = [i for i in unread if i["seq"] not in out]
+        total = unread_max_total()
+        if len(unread) > total:
+            out = set()
+            for i in evict_order(unread)[:len(unread) - total]:
+                out.add(i["seq"])
+                drop.append((i, "total"))
+            unread = [i for i in unread if i["seq"] not in out]
+        if drop:
+            self._expire(drop, now)
+        kept = set(i["seq"] for i in rest) | set(i["seq"] for i in unread) \
+            | set(i["seq"] for i in exp)
+        self.items = [i for i in self.items if i["seq"] in kept]
+
+    def _expire(self, drop, now):
+        """(lock held) Items dropped unread: the recipient's count (real messages only), a
+        sender notice for Bridge.drain_expiries, and a sent record so a later retraction says
+        "before" (nothing reached the recipient)."""
+        for i, why in drop:
+            g = self.recipient(i)
+            fed = isinstance(g, str) and g.startswith(FED_OWNER)
+            # a mailbox chat (pc, unpushed answer) reads on the mailbox, not here: no count
+            if i.get("kind") not in NOTICE_KINDS and not fed:
+                e = self.expired_for.pop(g, None) or {"n": 0, "oldest": ""}
+                e["n"] = int(e.get("n") or 0) + 1
+                at = i.get("at") if isinstance(i.get("at"), str) else ""
+                if at and (not e.get("oldest") or at < e["oldest"]):
+                    e["oldest"] = at
+                e["t"] = now
+                self.expired_for[g] = e
+            snd = item_sender(i)
+            mid = i.get("message_id")
+            if snd and snd[1]:
+                rec = dict((k, i[k]) for k in ("message_id", "at", "kind", "session",
+                                               "sender_key", "from_peer", "authored", "via")
+                           if i.get(k) is not None)
+                rec.update(recipient=g, reason=why, t=now)
+                self.expiries.append(rec)
+                if mid in self.sent:
+                    self.sent[mid]["expired"] = True
+                elif isinstance(mid, str):
+                    s = {"type": "failed", "t": now, "at": i.get("at") or iso_now()}
+                    if snd[0] == "fed_session":
+                        s["by_session"] = snd[1]
+                    elif snd[0] == "session":
+                        s["by_local_session"] = snd[1]   # a session of this pc
+                    else:
+                        s["by"] = snd[1] if snd[0] == "key" else FED_OWNER + snd[1]
+                    self.sent[mid] = s
+            audit("unread_expired", reason=why, message_id=mid, kind=i.get("kind"),
+                  target=g[len(FED_OWNER):] if fed else identity_handle(g)
+                  if g and g != "*" and not g.startswith("to:") else g)
+
+    def take_expired(self, who, holders=None, single=True):
+        """The "N older messages expired unread" line for `who` (its own count and those of
+        groups it reads: its agent's, the unaddressed ones), once; else None."""
+        with self.cond:
+            got = []
+            for g in list(self.expired_for):
+                pseudo = {} if g == "*" else ({"to": g[3:]} if g.startswith("to:")
+                                              else {"owner": g})
+                if self.visible(pseudo, who, holders, single):
+                    got.append(self.expired_for.pop(g))
+            if not got:
+                return None
+            self._save()
+        n = sum(int(e.get("n") or 0) for e in got)
+        olds = [e["oldest"] for e in got if isinstance(e.get("oldest"), str) and e["oldest"]]
+        return expired_unread_line(n, min(olds) if olds else None) if n else None
+
     def _save(self):
         now = time.time()
-        self.items = [i for i in self.items if now - i.get("t", now) < REPLIES_TTL][-REPLIES_KEEP:]
+        self._prune(now)
         if len(self.owners) > 1000:
-            self.owners = dict(list(self.owners.items())[-1000:])
+            # an owner an item still answers stays (else that unread item could not be read)
+            need = set(i.get("in_reply_to") for i in self.items if i.get("in_reply_to"))
+            cut = len(self.owners) - 1000
+            self.owners = dict(kv for n, kv in enumerate(self.owners.items())
+                               if n >= cut or kv[0] in need)
         if len(self.sent) > SENT_KEEP:
             self.sent = dict(list(self.sent.items())[-SENT_KEEP:])
         if len(self.retracted) > RETRACTED_KEEP:
             self.retracted = dict(list(self.retracted.items())[-RETRACTED_KEEP:])
-        write_json(sp("replies.json"), {"seq": self.seq, "items": self.items,
+        self.expiries = self.expiries[-EXPIRY_KEEP:]
+        if len(self.expired_for) > EXPIRY_KEEP:
+            newest = sorted(self.expired_for, key=lambda g: -float(
+                self.expired_for[g].get("t") or 0))[:EXPIRY_KEEP]
+            self.expired_for = dict((g, self.expired_for[g]) for g in newest)
+        write_json(sp("replies.json"), {"v": 253, "seq": self.seq, "items": self.items,
                                         "owners": self.owners, "sent": self.sent,
-                                        "retracted": self.retracted})
+                                        "retracted": self.retracted,
+                                        "expiries": self.expiries,
+                                        "expired_for": self.expired_for})
 
     def record_sent(self, msg_id, by, typ, **fields):
         """Remember a chat message sent through this bridge (#250): `by` is the sender's
@@ -1739,7 +1980,8 @@ class Replies(object):
         return item
 
     def add_notice(self, route, text, fields):
-        """A retraction notice (#250, kind retracted) for exactly the reader(s) of `route`
+        """A retraction notice (#250, kind retracted; #253: fields kind "expired" for an
+        expiry notice) for exactly the reader(s) of `route`
         (the retracted item: its owner, to, taken_by, in_reply_to, session and from_peer are
         copied) or, without a route item, for identity fields["owner"]. Never stamped, never
         a wake, never answered with a read receipt."""
@@ -1755,7 +1997,10 @@ class Replies(object):
             self.items.append(item)
             self._save()
             self.cond.notify_all()
-        audit("retract_notice_queued", target=fields.get("retracts"))
+        if item["kind"] == "expired":
+            audit("expiry_notice_queued", target=fields.get("expired"))
+        else:
+            audit("retract_notice_queued", target=fields.get("retracts"))
         self._added(item)
         return item
 
@@ -1920,6 +2165,7 @@ class Replies(object):
             base = c["_base"]
             seen = set(c.get("seen", []))
             out = []
+            silent = []   # acks skipped for this caller: delivered too (#253: fetched)
             for i in self.items:
                 if i["seq"] <= base:
                     continue
@@ -1935,6 +2181,7 @@ class Replies(object):
                     continue
                 if skip_ack and i.get("kind") == "ack":
                     seen.add(i["seq"])   # delivered silently: the caller waits for an answer
+                    silent.append(i["seq"])
                     continue
                 if i.get("retracted"):
                     # retracted after another reader got it (#250), so never delivered again;
@@ -1952,7 +2199,7 @@ class Replies(object):
                 live = set(i["seq"] for i in self.items)
                 c["seen"] = sorted((seen | set(i["seq"] for i in out)) & live)
                 write_json(sp("cursors.json"), self.cursors)
-            if out:
+            if out or silent:
                 # an item for a configured agent goes to ONE of its conversations: a later
                 # binding holder does not get what an earlier one already read
                 got = set(i["seq"] for i in out if i.get("to"))
@@ -1961,7 +2208,7 @@ class Replies(object):
                     i["taken_by"] = who["key"]
                 # #250: when it was first fetched (a retraction after that is "after
                 # delivery"), set under the same lock a retraction takes
-                outs = set(i["seq"] for i in out)
+                outs = set(i["seq"] for i in out) | set(silent)
                 first = [i for i in self.items if i["seq"] in outs and not i.get("fetched")]
                 now = iso_now()
                 for i in first:
@@ -3437,10 +3684,13 @@ TOOLS = [
     {"name": "wait_replies",
      "description": "Wait up to timeout seconds (max %d) for new replies and messages. "
                     "Each item has message_id, kind (ack, result, error, question, "
-                    "progress, message, receipt, retracted) and in_reply_to (absent for "
-                    "spontaneous messages); a retracted item (retracts = the id, "
+                    "progress, message, receipt, retracted, expired) and in_reply_to (absent "
+                    "for spontaneous messages); a retracted item (retracts = the id, "
                     "superseded_by = the replacing id if any) says its sender withdrew a "
                     "message you already got (information only, nothing is undone by it); "
+                    "an expired item (expired = the id) says a message of yours expired "
+                    "unread at its recipient; expired_unread in the result says how many "
+                    "older messages for you expired unread before you fetched them; "
                     "a message from another remote chat carries from_peer (name, kind, "
                     "handle). You only get items meant for this conversation. "
                     "Omit session for every session; in_reply_to waits only for the answers "
@@ -3592,6 +3842,7 @@ class Bridge(object):
         if not is_mailbox():
             self.replies.fed_post = self.fed.queue_post
             self.replies.retract_req = self.retract_session
+            self.replies.pushed_upto = lambda: self.fed.pushed_seq
         self.waiting = collections.Counter()   # identity key -> calls waiting in wait_replies
         self.takeover_pushed = 0.0             # last ntfy about a taken-over agent name
         self.rate = Rate()
@@ -4288,7 +4539,7 @@ class Bridge(object):
                  "session": names.get(i["session"], i["session"]), "session_id": i["session"],
                  "text": i["text"], "at": i["at"], "seq": i["seq"]}
             for k in ("in_reply_to", "cut", "redelivered", "from_peer", "via", "receipts",
-                      "retracts", "superseded_by", "outcome"):
+                      "retracts", "superseded_by", "outcome", "expired", "reason"):
                 if k in i:
                     r[k] = i[k]
             out.append(r)
@@ -4296,6 +4547,10 @@ class Bridge(object):
             self.send_receipts(who, items)
         audit("wait_replies", client=who["client"][:6], identity=who["handle"], count=len(out))
         res = {"replies": out, "cursor": self.replies.seq}
+        # #253: what a cap dropped unread for this chat, once
+        gone = self.replies.take_expired(who, self.holders(), self.single())
+        if gone:
+            res["expired_unread"] = gone
         if row is not None:
             res["session"] = row["name"]   # the full name a short session name resolved to
         return text_result(res)
@@ -4472,6 +4727,7 @@ class Bridge(object):
         # only real messages call for fetching; acks and receipts are a side note
         minor = sum(1 for i in items if i.get("kind") in NOTICE_KINDS)
         retr = sum(1 for i in items if i.get("kind") == "retracted")
+        expd = sum(1 for i in items if i.get("kind") == "expired")
         items = [i for i in items if i.get("kind") not in NOTICE_KINDS]
         if not items and not other:
             return None
@@ -4486,7 +4742,7 @@ class Bridge(object):
             out["note"] = UNREAD_NOTE_UNNAMED if unnamed else UNREAD_NOTE
         if minor:
             out["also"] = "plus %d receipts/acks%s" % (
-                minor, "/retraction notices" if retr else "")
+                minor, ("/retraction notices" if retr else "") + ("/expiry notices" if expd else ""))
         if len(senders) > 5:
             out["more_senders"] = len(senders) - 5
         ats = [i.get("at") for i in items if isinstance(i.get("at"), str)]
@@ -4868,7 +5124,7 @@ class Bridge(object):
             for i in items:
                 s = byseq.get(i["seq"])
                 if s is None or s.get("rcpt") or i.get("redelivered") \
-                        or s.get("kind") in ("receipt", "retracted") \
+                        or s.get("kind") in ("receipt", "retracted", "expired") \
                         or not (s.get("from_peer") or s.get("session")):
                     continue
                 s["rcpt"] = True
@@ -4922,6 +5178,142 @@ class Bridge(object):
             self.notice_receipts(sess, "%s via %s" % (reader_label(reader), via), lines)
             return True
         return False
+
+    # unread retention (#253) ----------------------------------------------------------
+    def recipient_live(self, g):
+        """May the recipient group `g` still fetch its items? An agent group while the agent
+        is configured (and its bound conversation, if any, is live); an identity while it is
+        registered and linked or seen within unread_stale_days. Never called with
+        replies.cond held (identity lock order)."""
+        if g == "*":
+            return True
+        if g.startswith(FED_OWNER):
+            # pc: an unpushed answer for a mailbox chat waits while the pc is linked (the
+            # mailbox judges its own chats); unlinked, it can never be pushed
+            return bool(fed_link() and fed_secret())
+        if g.startswith("to:"):
+            if g[3:] not in set(a["name"] for a in agents()):
+                return False
+            holder = self.identities.holder(g[3:])
+            return self.recipient_live(holder) if holder else True
+        ent = self.identities.get(g)
+        if not ent:
+            return False
+        if self.identities.partner(g):
+            return True
+        last = float(ent.get("last_seen") or ent.get("created") or 0)
+        return time.time() - last < unread_stale_days() * 86400
+
+    def retention_sweep(self):
+        """Find the recipients of unread items that are gone (recipient_live), then prune:
+        their items older than the TTL go, with the sender notice."""
+        r = self.replies
+        with r.cond:
+            groups = set(r.recipient(i) for i in r.items if r.is_unread(i))
+        groups.discard(None)
+        dead = set(g for g in groups if not self.recipient_live(g))
+        with r.cond:
+            r.dead = dead
+            if dead:
+                r._save()
+        return len(dead)
+
+    def recipient_label(self, g):
+        """How a sender notice names the recipient group: the agent, the chat's display
+        name, else its handle."""
+        if not isinstance(g, str) or g == "*":
+            return "the recipient"
+        if g.startswith("to:"):
+            return g[3:]
+        if g.startswith(FED_OWNER):
+            fp = fed_post_peer(g[len(FED_OWNER):])
+            return "the mailbox chat %s" % (fp["name"] if fp else g[len(FED_OWNER):])
+        if self.identities.get(g):
+            return self.identities.display_name(g)
+        return "handle %s" % identity_handle(g)
+
+    def drain_expiries(self):
+        """Tell the senders of items that expired unread (Replies._expire): a chat here an
+        `expired` item on its next wait_replies, a session of this pc a silent line, a sender
+        on the other bridge an `expiry` message (capability expiry; an older bridge is
+        skipped). Returns the notices made."""
+        r = self.replies
+        with r.cond:
+            todo, r.expiries = list(r.expiries), []
+            if todo:
+                r._save()
+        n = 0
+        for rec in todo:
+            try:
+                n += 1 if self.expiry_notice(rec) else 0
+            except Exception as exc:
+                log("expiry notice failed: %s" % type(exc).__name__)
+        return n
+
+    def expiry_notice(self, rec):
+        snd = item_sender(rec)
+        mid, reason, g = rec.get("message_id"), rec.get("reason"), rec.get("recipient")
+        if not snd or not snd[1] or not isinstance(mid, str) or reason not in EXPIRY_REASONS:
+            return False
+        at = rec.get("at") if isinstance(rec.get("at"), str) and AT_RE.match(rec["at"]) else None
+        if snd[0] == "key":
+            self.replies.add_notice(None, expiry_line(mid, at, self.recipient_label(g), reason),
+                                    {"owner": snd[1], "kind": "expired", "expired": mid,
+                                     "reason": reason})
+            return True
+        if snd[0] == "session":
+            self.notice_line(snd[1], expiry_line(mid, at, self.recipient_label(g), reason))
+            return True
+        if not self.fed.can("expiry"):
+            audit("expiry_notice_skipped", message_id=mid, reason="older credo on the other side")
+            return False
+        e = {"type": "expiry", "fid": secrets.token_hex(8), "target": mid, "reason": reason}
+        if at:
+            e["at"] = at
+        if isinstance(g, str) and g.startswith("to:"):
+            e["recipient"] = {"display_name": g[3:]}
+        elif isinstance(g, str) and g != "*":
+            e["recipient"] = {"handle": identity_handle(g),
+                              "display_name": self.recipient_label(g)}
+        e["to_handle" if snd[0] == "fed_handle" else "session"] = snd[1]
+        if self.fed.queue(e) is None:
+            audit("expiry_notice_skipped", message_id=mid, reason="queue full")
+            return False
+        return True
+
+    def apply_expiry(self, it):
+        """An expiry from the other bridge (type expiry): a message one of this side's chats
+        or (on the pc) sessions sent expired unread there; the sender hears of it like a
+        local expiry, and a later retraction of it says before."""
+        target, reason = it.get("target"), it.get("reason")
+        if not isinstance(target, str) or not MSG_ID_RE.match(target) \
+                or reason not in EXPIRY_REASONS:
+            return False
+        at = it.get("at") if isinstance(it.get("at"), str) and AT_RE.match(it["at"]) else None
+        rc = it.get("recipient") if isinstance(it.get("recipient"), dict) else {}
+        if isinstance(rc.get("handle"), str) and HANDLE_RE.match(rc["handle"]):
+            label = reader_label(rc)
+        else:
+            label = notice_name(rc.get("display_name")) or "the recipient"
+        line = expiry_line(target, at, label, reason, "pc" if is_mailbox() else "mailbox")
+        h, sess = it.get("to_handle"), it.get("session")
+        if isinstance(h, str) and HANDLE_RE.match(h):
+            k = self.identities.key_of(h)
+            if k is None:
+                return False
+            self.replies.add_notice(None, line, {"owner": k, "kind": "expired",
+                                                 "expired": target, "reason": reason})
+        elif not is_mailbox() and isinstance(sess, str) and SID_RE.match(sess):
+            self.notice_line(sess, line)
+        else:
+            return False
+        r = self.replies
+        with r.cond:
+            if target in r.sent:
+                r.sent[target]["expired"] = True
+                r._save()
+        audit("expiry_applied", message_id=target, reason=reason)
+        return True
 
     def notice_receipts(self, sid, reader, lines, more=0):
         """Receipts for a session are SILENT (owner Q466): stored in receipts.json, never
@@ -4978,22 +5370,13 @@ class Bridge(object):
         if rec is not None:
             if rec.get("by_session"):
                 return ("fed_session", rec["by_session"])
+            if rec.get("by_local_session"):
+                return ("session", rec["by_local_session"])   # #253: expired unread here
             by = rec.get("by")
             if isinstance(by, str) and by.startswith(FED_OWNER):
                 return ("fed_handle", by[len(FED_OWNER):])
             return ("key", by) if isinstance(by, str) and by else None
-        if item.get("kind") in NOTICE_KINDS:
-            return None
-        if item.get("sender_key"):
-            return ("key", item["sender_key"])
-        fp = item.get("from_peer")
-        if isinstance(fp, dict):
-            return ("fed_handle", fp.get("handle")) if fp.get("via") else None
-        if item.get("authored") and item.get("session") and not is_mailbox():
-            return ("session", item["session"])
-        if is_mailbox() and item.get("via") == "pc" and item.get("session"):
-            return ("fed_session", item["session"])
-        return None
+        return item_sender(item)
 
     @staticmethod
     def retract_allowed(req, sender):
@@ -6365,6 +6748,9 @@ def housekeeping_loop(srv):
             sweep_pairing(srv.bridge.store)
             if is_mailbox():
                 srv.bridge.fed.expire()
+            if n % 30 == 0:
+                srv.bridge.retention_sweep()   # #253: recipients gone for good
+            srv.bridge.drain_expiries()        # #253: senders of items dropped unread
             srv.public.flush()
             n += 1
             if n % 300 == 0:
@@ -6402,7 +6788,7 @@ def fed_class(entry):
     t = entry.get("type") if isinstance(entry, dict) else None
     if t == "post":
         return "post"
-    if t in ("receipt", "link", "link_result", "retract", "retract_result"):
+    if t in ("receipt", "link", "link_result", "retract", "retract_result", "expiry"):
         return "ctl"
     return "msg"
 
@@ -6971,6 +7357,8 @@ class MailboxFed(object):
             return self.bridge.apply_retract(it)
         if it.get("type") == "retract_result":
             return self.bridge.apply_retract_result(it)
+        if it.get("type") == "expiry":
+            return self.bridge.apply_expiry(it)
         if it.get("type") != "reply":
             return False
         if self.bridge.retracted_before(it.get("fid"), ("fed_session", it.get("session"))):
@@ -7053,7 +7441,7 @@ POST_KEYS = ("fid", "type", "to_handle", "from", "session", "kind", "at")
 # every field an exchange item or message may carry (#238 added link, link_result, receipt)
 FED_ITEM_KEYS = ("fid", "type", "to_handle", "from", "session", "kind", "at", "text", "code",
                  "req", "ok", "reason", "link", "receipts", "target", "from_handle",
-                 "superseded_by", "state", "delivered_at")
+                 "superseded_by", "state", "delivered_at", "recipient")
 POST_FINAL = ("delivered", "dropped", "full", "expired", "retracted")
 
 
@@ -7510,6 +7898,8 @@ class PcFed(object):
             return self.bridge.apply_retract(m)
         if m.get("type") == "retract_result":
             return self.bridge.apply_retract_result(m)
+        if m.get("type") == "expiry":
+            return self.bridge.apply_expiry(m)
         if m.get("type") != "session":
             return False
         sid, text, fid = m.get("session"), m.get("text"), m["fid"]

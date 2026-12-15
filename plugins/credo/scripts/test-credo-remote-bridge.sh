@@ -3162,6 +3162,209 @@ done
 check "unit250 count" 60 "$(printf '%s\n' $U250 | grep -c '^ok_')"
 grep -q Traceback "$TMP/u250.err" && { echo "unit250 stderr:"; head -n 30 "$TMP/u250.err"; }
 
+# --- #253: unread items never expire silently (one pc bridge, no mailbox) ----------------------
+cat > "$TMP/unit253.py" <<'EOF'
+import importlib.util, json, os, sys, time
+spec = importlib.util.spec_from_file_location("rb", sys.argv[1])
+rb = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(rb)
+sid = sys.argv[2]
+out = []
+def ok(name, cond):
+    out.append(("ok_" if cond else "NOK_") + name.replace(" ", "_"))
+os.environ["CREDO_REMOTE_BRIDGE_CONFIG_JSON"] = json.dumps(
+    {"sessions": "all", "agents": [{"name": "Pilot", "kind": "ChatGPT dot"}],
+     "unread_max_per_recipient": 3, "unread_max_total": 7, "unread_stale_days": 90})
+rb.config(refresh=True)
+br = rb.Bridge("https://box-1.example.ts.net")
+wakes = []
+br.replies.on_queued = lambda: wakes.append(1)
+A = {"session": "conv-253-a", "meta_keys": ["openai/locale"]}
+B = {"session": "conv-253-b", "meta_keys": ["openai/locale"]}
+C = {"session": "conv-253-c", "meta_keys": ["openai/locale"]}
+D = {"session": "conv-253-d", "meta_keys": ["openai/locale"]}
+def call(ctx, tool, args=None):
+    return br.call_tool("cli-253", tool, args or {}, ctx)["structuredContent"]
+def waitres(ctx, **kw):
+    return call(ctx, "wait_replies", dict({"timeout": 0}, **kw))
+def wait(ctx, **kw):
+    return waitres(ctx, **kw)["replies"]
+def send(frm, to, text):
+    return call(frm, "send_message", {"session": to, "text": text})["message_id"]
+def age(mid, days):
+    with br.replies.cond:
+        for i in br.replies.items:
+            if i["message_id"] == mid:
+                i["t"] = time.time() - days * 86400
+        br.replies._save()
+def held(mid):
+    return any(i["message_id"] == mid for i in br.replies.items)
+for ctx, name in ((A, "Able"), (B, "Baker"), (C, "Charlie"), (D, "Delta")):
+    call(ctx, "rename", {"name": name})
+for ctx in (A, B, C, D):
+    wait(ctx)
+kB = [k for k in br.identities.live() if br.identities.display_name(k) == "Baker"][0]
+kD = [k for k in br.identities.live() if br.identities.display_name(k) == "Delta"][0]
+# 1. an unread item older than the old 7-day TTL survives; a fetched one is pruned
+m1 = send(A, "Baker", "old unread 253")
+age(m1, 8)
+ok("unread older than 7 days survives", held(m1))
+m2 = send(A, "Charlie", "fetched 253")
+ok("charlie fetched it", [i["text"] for i in wait(C)] == ["fetched 253"])
+age(m2, 8)
+ok("fetched older than 7 days pruned", not held(m2))
+ok("baker still gets the old one", [i["text"] for i in wait(B)] == ["old unread 253"])
+age(m1, 8)
+ok("fetched now: pruned too", not held(m1))
+wait(A)   # read receipts
+# 2. per-recipient cap: the oldest unread goes, the sender and the recipient hear of it
+ids = [send(A, "Baker", "cap 253 %d" % n) for n in range(3)]
+at0 = [i["at"] for i in br.replies.items if i["message_id"] == ids[0]][0]
+ids.append(send(A, "Baker", "cap 253 3"))
+ok("cap keeps the newest three", [held(x) for x in ids] == [False, True, True, True])
+nw = len(wakes)
+n = br.drain_expiries()
+ok("one sender notice drained", n == 1 and br.replies.expiries == [])
+got = wait(A)
+ex = [i for i in got if i["kind"] == "expired"]
+ok("sender gets one expired item", len(ex) == 1 and ex[0].get("expired") == ids[0])
+ok("expired item wording", ex[0]["text"].startswith("your message %s from " % ids[0])
+   and "to Baker expired unread: too many unread messages waited for the recipient" in ex[0]["text"]
+   and "it was never fetched; send it again if it is still needed" in ex[0]["text"])
+ok("expired item never stamped, never a wake", "CREDO ORDER" not in ex[0]["text"] and len(wakes) == nw)
+ok("expired item is no receipt trigger", [i for i in wait(A) if i["kind"] == "receipt"] == [])
+res = waitres(B)
+ok("recipient gets the three newest", [i["text"] for i in res["replies"]] == ["cap 253 1", "cap 253 2", "cap 253 3"])
+ok("recipient expired_unread line", res.get("expired_unread")
+   == "1 older message expired unread (oldest from %s)" % rb.show_time(at0))
+ok("expired_unread shown once", "expired_unread" not in waitres(B))
+wait(A)
+# 3. a retraction of an expired message says before: nothing reached the recipient
+r = call(A, "retract", {"message_id": ids[0]})
+ok("retract after expiry: before", r.get("state") == "before_delivery")
+# 4. a session's message that expires unread: a silent receipt line, no item, no wake
+sess_ids = []
+for n in range(4):
+    it = br.replies.add(sid, "session post 253 %d" % n, owner=kB, authored=True, posted=True,
+                        unstamped=True)
+    sess_ids.append(it["message_id"])
+ok("session cap drop", not held(sess_ids[0]) and held(sess_ids[3]))
+nw = len(wakes)
+br.drain_expiries()
+lines = [e["line"] for e in rb.read_receipts()["items"] if e["session"] == sid]
+ok("session notice line", any(l.startswith("your message %s from " % sess_ids[0])
+   and "to Baker expired unread" in l for l in lines))
+ok("session notice silent", len(wakes) == nw)
+ok("session retract after expiry: before", br.retract(sess_ids[0], {"session": sid}).get("state") == "before")
+res = waitres(B)
+ok("recipient: count of expired", (res.get("expired_unread") or "").startswith("1 older message expired unread"))
+# 5. global cap (7): the oldest unread of all recipients goes
+for n in range(3):
+    send(A, "Delta", "delta 253 %d" % n)
+for n in range(3):
+    send(A, "Baker", "baker 253 %d" % n)
+for n in range(2):
+    send(C, "Able", "able 253 %d" % n)
+unread = [i for i in br.replies.items if not i.get("fetched") and i.get("kind") == "message"]
+ok("global cap holds", len([i for i in br.replies.items if br.replies.is_unread(i)]) <= 7)
+ok("global cap dropped the oldest (delta 0)", not any(i["text"] == "delta 253 0" for i in br.replies.items)
+   and any(i["text"] == "able 253 1" for i in br.replies.items))
+br.drain_expiries()
+ex = [i for i in wait(A) if i["kind"] == "expired"]
+ok("global cap: sender told", any("the bridge's store of unread messages was full" in i["text"] for i in ex))
+# 6. a recipient gone (not seen for unread_stale_days) loses its old unread items, with notice
+for ctx in (B, D, A):
+    wait(ctx)
+g = send(A, "Delta", "to a stale chat 253")
+age(g, 8)
+br.retention_sweep()
+ok("live recipient keeps its old unread item", held(g))
+with br.identities.lock:
+    br.identities.ids[kD]["last_seen"] = time.time() - 91 * 86400
+br.retention_sweep()
+ok("stale recipient: old unread item pruned", not held(g))
+br.drain_expiries()
+ex = [i for i in wait(A) if i["kind"] == "expired" and i.get("expired") == g]
+ok("stale recipient: sender told", len(ex) == 1 and "the recipient is gone or was not seen for a long time" in ex[0]["text"])
+g2 = send(A, "Baker", "fresh for later 253")
+with br.identities.lock:
+    br.identities.ids[kB]["last_seen"] = time.time() - 91 * 86400
+br.retention_sweep()
+ok("stale recipient: a young item stays", held(g2))
+# 7. notices never cause notices; acks fetched silently count as fetched
+ok("an expired item has no sender", rb.item_sender({"kind": "expired", "sender_key": "x:y"}) is None)
+ok("expired is a notice kind", "expired" in rb.NOTICE_KINDS)
+m7 = send(A, sid, "to a session 253")
+waitres(A, in_reply_to=m7)
+acks = [i for i in br.replies.items if i.get("in_reply_to") == m7 and i.get("kind") == "ack"]
+ok("ack seen silently counts as fetched", acks and all(i.get("fetched") for i in acks))
+# 8. migration: an item from before #253 without "fetched" but in a read position counts as read
+d = rb.read_json(rb.sp("replies.json"))
+seq = d["seq"] + 1
+d["seq"] = seq
+d["items"].append({"seq": seq, "message_id": "2530000000000001", "kind": "message", "session": "",
+                   "text": "legacy 253", "t": time.time() - 8 * 86400, "owner": kB, "at": "2001-01-01T00:00:00Z"})
+d.pop("v", None)
+rb.write_json(rb.sp("replies.json"), d)
+cur = rb.read_json(rb.sp("cursors.json"))
+cur.setdefault(kB, {}).setdefault("seen", []).append(seq)
+rb.write_json(rb.sp("cursors.json"), cur)
+r2 = rb.Replies()
+ok("migration: a read legacy item counts as fetched", any(i["message_id"] == "2530000000000001" and i.get("fetched") for i in r2.items))
+r2._save()
+ok("migration: then pruned by age", not any(i["message_id"] == "2530000000000001" for i in r2.items))
+# 9. tool description and bounded state
+wr = [t for t in rb.TOOLS if t["name"] == "wait_replies"][0]
+ok("wait_replies describes expired", "expired" in wr["description"] and "expired_unread" in wr["description"])
+rb.EXPIRY_KEEP = 2
+with br.replies.cond:
+    br.replies.expiries = [{"message_id": "%016x" % n} for n in range(5)]
+    br.replies.expired_for = dict(("g%d" % n, {"n": 1, "oldest": "", "t": n}) for n in range(5))
+    br.replies._save()
+d = rb.read_json(rb.sp("replies.json"))
+ok("expiry records capped", len(d["expiries"]) <= 2 and len(d["expired_for"]) <= 2)
+# 10. a cap evicts notices (ack, receipt, retracted, expired) before real messages; among
+# equals the oldest goes first (per recipient cap 3, total cap 7)
+r3 = rb.Replies()
+r3.expiries, r3.expired_for = [], {}
+def mk(seq, g, kind):
+    return {"seq": seq, "message_id": "%016x" % (0x2530 * 1000 + seq), "kind": kind,
+            "session": "", "text": "m2 %d" % seq, "t": time.time(), "owner": g,
+            "at": "2001-01-01T00:00:%02dZ" % seq}
+G, H, J, K = "x:m2g", "x:m2h", "x:m2j", "x:m2k"
+r3.items = [mk(1, G, "message"), mk(2, G, "ack"), mk(3, G, "message"), mk(4, G, "receipt"),
+            mk(5, G, "ack")]
+r3._prune(time.time())
+ok("per cap evicts the two oldest notices", [i["seq"] for i in r3.items] == [1, 3, 5])
+r3.items = [mk(1, K, "message"), mk(2, K, "message"), mk(3, K, "message"), mk(4, K, "message")]
+r3._prune(time.time())
+ok("per cap without notices: oldest message", [i["seq"] for i in r3.items] == [2, 3, 4])
+r3.items = [mk(1, G, "retracted"), mk(2, G, "message"), mk(3, G, "message"),
+            mk(4, H, "message"), mk(5, H, "message"), mk(6, H, "message"),
+            mk(7, J, "message"), mk(8, J, "message"), mk(9, J, "receipt")]
+r3.expiries = []
+r3._prune(time.time())
+ok("total cap evicts notices first", [i["seq"] for i in r3.items] == [2, 3, 4, 5, 6, 7, 8])
+ok("evicted notices cause no sender notice", r3.expiries == [])
+# expiry notices are their own pool: never evicted by messages nor evicting them (no
+# cascade, the sender always hears of a drop), bounded by their own per-recipient cap
+r3.items = [mk(1, G, "message"), mk(2, G, "message"), mk(3, G, "message"), mk(4, G, "expired"),
+            mk(5, H, "message"), mk(6, H, "message"), mk(7, H, "message"), mk(8, J, "message"),
+            mk(9, J, "expired")]
+r3._prune(time.time())
+ok("expired notices outside the caps of messages", [i["seq"] for i in r3.items] == list(range(1, 10)))
+r3.items = [mk(n, G, "expired") for n in range(1, 6)]
+r3._prune(time.time())
+ok("expired pool capped per recipient, oldest first", [i["seq"] for i in r3.items] == [3, 4, 5])
+print("\n".join(out))
+EOF
+U253="$(CREDO_REMOTE_BRIDGE_DIR="$TMP/state-u253" python3 "$TMP/unit253.py" "$BRIDGE" "$SID" 2>"$TMP/u253.err")"
+for ln in $U253; do
+    case "$ln" in ok_*) pass=$((pass + 1)) ;; *) fail=$((fail + 1)); echo "FAIL: unit253 $ln" ;; esac
+done
+check "unit253 count" 40 "$(printf '%s\n' $U253 | grep -c '^ok_')"
+grep -q Traceback "$TMP/u253.err" && { echo "unit253 stderr:"; head -n 30 "$TMP/u253.err"; }
+
 # HTTP level: _meta / header / clientInfo reach the identity, labels in the frames
 full_pair; T230="$ACC"
 callm() { # token meta-json tool args-json [curl args...] -> structuredContent

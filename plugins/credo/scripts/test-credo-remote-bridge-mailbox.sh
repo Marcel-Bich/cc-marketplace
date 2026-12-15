@@ -1964,6 +1964,186 @@ for role in pc mailbox; do
     fi
 done
 
+# --- 12c. #253 unit level: unread items never expire silently, across the federation ---------
+cat > "$TMP/unit253.py" <<'EOF'
+import importlib.util, json, os, sys, time
+spec = importlib.util.spec_from_file_location("bridge_mod", sys.argv[1])
+b = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(b)
+role = sys.argv[2]
+S1 = "aaaaaaaa-1111-2222-3333-cccccccccccc"
+os.environ["CREDO_REMOTE_BRIDGE_CONFIG_JSON"] = json.dumps(
+    {"sessions": "all", "unread_max_per_recipient": 2})
+b.config(refresh=True)
+br = b.Bridge("https://box-1.example.ts.net")
+br.name_gate = False
+frm = {"handle": "abcdef12", "name": "Xray", "display_name": "Xray", "kind": "chat",
+       "platform": "chatgpt", "label": "Xray chat abcd"}
+key = br.identities.touch("client-1", "0123456789abcdef", "chat", "chatgpt")
+br.replies.base(key)
+h = b.identity_handle(key)
+def p(name, val):
+    print("%s=%s" % (name, val))
+def fed_items(typ):
+    return [e for e in br.fed.outbox if e.get("type") == typ]
+def held(fid):
+    return any(i.get("message_id") == fid for i in br.replies.items)
+p("caps", "%s,%s" % ("expiry" in b.FED_CAPS, b.fed_class({"type": "expiry"})))
+p("keys", "recipient" in b.FED_ITEM_KEYS)
+if role == "mailbox":
+    br.fed.pc_caps = list(b.FED_CAPS)
+    def post(fid, text):
+        return br.fed.apply({"fid": fid, "type": "post", "to_handle": h, "session": S1,
+                             "kind": "message", "text": text})
+    # a pc session's posts for a mailbox chat: the cap drops the oldest, the session hears of
+    # it through the federation (an expiry entry for the pc)
+    post("2530000000000001", "p1")
+    post("2530000000000002", "p2")
+    post("2530000000000003", "p3")
+    p("mb_cap", "%s,%s" % (held("2530000000000001"), held("2530000000000003")))
+    br.drain_expiries()
+    ex = [e for e in fed_items("expiry") if e.get("target") == "2530000000000001"]
+    p("mb_session_notice", "%s,%s,%s" % (len(ex) == 1, ex and ex[0].get("session") == S1,
+                                         ex and ex[0].get("reason") == "cap"))
+    p("mb_notice_names_recipient", ex and ex[0].get("recipient", {}).get("handle") == h)
+    p("mb_recipient_count", br.replies.expired_for.get(key, {}).get("n"))
+    # a pc chat's relayed message dropped unread: the expiry goes to that chat's handle
+    br.replies.take(br.who_key(key), holders=br.holders(), single=br.single())
+    b.fed_relay_peer(br, {"fid": "2530000000000004", "type": "peer", "to_handle": h,
+                          "from": frm, "text": "r1"}, "pc")
+    post("2530000000000005", "p5")
+    post("2530000000000006", "p6")
+    br.drain_expiries()
+    ex = [e for e in fed_items("expiry") if e.get("target") == "2530000000000004"]
+    p("mb_chat_notice", "%s,%s" % (len(ex) == 1, ex and ex[0].get("to_handle") == "abcdef12"))
+    # an older pc (no expiry capability): nothing queued, the record is still settled
+    br.fed.pc_caps = ["links", "receipts", "wakes", "retract"]
+    n0 = len(fed_items("expiry"))
+    post("2530000000000007", "p7")
+    br.drain_expiries()
+    p("mb_old_pc", "%s,%s" % (len(fed_items("expiry")) == n0, br.replies.expiries == []))
+    # the expiry entry is a control message with its own cap, it never takes the messages' room
+    p("mb_ctl", b.fed_class(fed_items("expiry")[0]))
+    # a full control queue: the notice is dropped with an audit line, never silently
+    br.fed.pc_caps = list(b.FED_CAPS)
+    br.fed.queue = lambda e: None
+    sent = br.expiry_notice({"message_id": "2530000000000008", "session": S1, "via": "pc",
+                             "kind": "message", "recipient": key, "reason": "cap"})
+    log = [json.loads(l) for l in open(b.sp("audit.log"))]
+    p("mb_queue_full_audited", "%s,%s" % (sent, any(
+        r.get("event") == "expiry_notice_skipped" and r.get("reason") == "queue full"
+        and r.get("message_id") == "2530000000000008" for r in log)))
+else:
+    notes = []
+    br.notify_session = lambda sid, text: notes.append((sid, text)) or True
+    b.write_json(b.sp("fed-link.json"), {"url": "http://127.0.0.1:9"})
+    b.write_private(b.sp("fed-secret"), "a" * 64 + "\n")
+    br.fed.mb_caps = list(b.FED_CAPS)
+    rec = {"handle": "0badf00d", "display_name": "Yan"}
+    def apply(m):
+        br.fed.apply({"node": "mailbox", "dropped": [], "caps": list(b.FED_CAPS), "messages": [m]}, 0, set())
+    # a chat's message the mailbox dropped unread: an expired item for that chat
+    br.replies.record_sent("2530000000000011", key, "fed_peer", handle="0badf00d",
+                           at="2001-02-03T04:05:06Z")
+    apply({"seq": 1, "fid": "2530000000000101", "type": "expiry", "to_handle": h,
+           "target": "2530000000000011", "at": "2001-02-03T04:05:06Z", "reason": "cap",
+           "recipient": rec})
+    got = br.replies.take(br.who_key(key), holders=br.holders(), single=br.single())
+    ex = [i for i in got if i.get("kind") == "expired"]
+    p("pc_chat_item", "%s,%s" % (len(ex) == 1, ex and ex[0].get("expired") == "2530000000000011"))
+    p("pc_chat_wording", ex and ex[0]["text"].startswith("your message 2530000000000011 from ")
+      and 'to handle 0badf00d ("Yan") expired unread on the mailbox: too many unread messages '
+          'waited for the recipient' in ex[0]["text"])
+    p("pc_retract_before", br.retract("2530000000000011", {"key": key})["state"])
+    # a session's post the mailbox dropped unread: a silent line for that session
+    apply({"seq": 2, "fid": "2530000000000102", "type": "expiry", "session": S1,
+           "target": "2530000000000012", "at": "2001-02-03T04:05:06Z", "reason": "gone",
+           "recipient": rec})
+    lines = [e["line"] for e in b.read_receipts()["items"] if e["session"] == S1]
+    p("pc_session_line", "%s,%d" % (any(l.startswith("your message 2530000000000012 from ")
+                                        and "expired unread on the mailbox: the recipient is gone" in l
+                                        for l in lines), len(notes)))
+    # junk is refused, nothing stored
+    n0 = len(br.replies.items)
+    apply({"seq": 3, "fid": "2530000000000103", "type": "expiry", "to_handle": h,
+           "target": "nope", "reason": "cap"})
+    apply({"seq": 4, "fid": "2530000000000104", "type": "expiry", "to_handle": h,
+           "target": "2530000000000013", "reason": "bogus"})
+    p("pc_junk", len(br.replies.items) == n0)
+    # the pc's own drop of a mailbox chat's message goes back through the queue
+    it = br.replies.add_peer(key, b.fed_from_peer(b.fed_clean_peer(frm), "mailbox"), "from mbx",
+                             item_id="2530000000000021")
+    for n in range(2):
+        br.replies.add_peer(key, b.fed_from_peer(b.fed_clean_peer(frm), "mailbox"), "more %d" % n)
+    br.drain_expiries()
+    ex = [e for e in fed_items("expiry") if e.get("target") == "2530000000000021"]
+    p("pc_back_to_mailbox", "%s,%s" % (len(ex) == 1, ex and ex[0].get("to_handle") == "abcdef12"))
+    req, top, ids = br.fed.build()
+    p("pc_crosses", any(i.get("type") == "expiry" and i.get("recipient", {}).get("handle") == h
+                        for i in req["items"]))
+    # a reply for a mailbox chat that is not pushed yet counts as unread: no age-out while the
+    # mailbox is unreachable, the cap drops it with the session's notice, and after the push
+    # (or once the pc is unlinked) the normal rules apply
+    S2 = "aaaaaaaa-1111-2222-3333-dddddddddddd"
+    mh = "1234abcd"
+    def age(fid, days):
+        with br.replies.cond:
+            for i in br.replies.items:
+                if i.get("message_id") == fid:
+                    i["t"] = time.time() - days * 86400
+            br.replies._save()
+    def s2_lines():
+        return [e["line"] for e in b.read_receipts()["items"] if e["session"] == S2]
+    br.replies.own("2530000000000031", b.FED_OWNER + mh)
+    br.fed.pushed_seq = br.replies.seq
+    u1 = br.replies.add(S2, "to mbx 1", msg_id="2530000000000031", authored=True)["message_id"]
+    age(u1, 8)
+    br.retention_sweep()
+    p("pc_unpushed_kept", held(u1))
+    u2 = br.replies.add(S2, "to mbx 2", msg_id="2530000000000031", authored=True)["message_id"]
+    u3 = br.replies.add(S2, "to mbx 3", msg_id="2530000000000031", authored=True)["message_id"]
+    p("pc_unpushed_cap", "%s,%s,%s" % (held(u1), held(u2), held(u3)))
+    br.drain_expiries()
+    p("pc_unpushed_notice", any(l.startswith("your message %s from " % u1)
+                                and "to the mailbox chat %s expired unread" % mh in l
+                                for l in s2_lines()))
+    p("pc_unpushed_no_local_count", not any(str(g).startswith(b.FED_OWNER)
+                                            for g in br.replies.expired_for))
+    br.fed.pushed_seq = br.replies.seq
+    age(u2, 8)
+    p("pc_pushed_ages_out", "%s,%s" % (held(u2), held(u3)))
+    br.fed.pushed_seq = 0
+    age(u3, 8)
+    b.write_json(b.sp("fed-link.json"), {})
+    b.config(refresh=True)
+    br.retention_sweep()
+    br.drain_expiries()
+    p("pc_unlinked_gone", "%s,%s" % (held(u3), any(l.startswith("your message %s from " % u3)
+                                                  and "the recipient is gone" in l
+                                                  for l in s2_lines())))
+EOF
+for role in pc mailbox; do
+    U253="$(CREDO_REMOTE_BRIDGE_DIR="$TMP/u253-$role" CREDO_REMOTE_BRIDGE_ROLE="$role" \
+        python3 "$TMP/unit253.py" "$BRIDGE" "$role" 2>"$TMP/u253.err")"
+    grep -q Traceback "$TMP/u253.err" && { fail=$((fail + 1)); echo "FAIL: unit253 $role crashed"; head -n 20 "$TMP/u253.err"; }
+    has "253 caps ($role)" "caps=True,ctl" "$U253"
+    has "253 keys ($role)" "keys=True" "$U253"
+    if [ "$role" = pc ]; then
+        for want in "pc_chat_item=True,True" "pc_chat_wording=True" "pc_retract_before=before" \
+                "pc_session_line=True,0" "pc_junk=True" "pc_back_to_mailbox=True,True" "pc_crosses=True" \
+                "pc_unpushed_kept=True" "pc_unpushed_cap=False,True,True" "pc_unpushed_notice=True" \
+                "pc_unpushed_no_local_count=True" "pc_pushed_ages_out=False,True" \
+                "pc_unlinked_gone=False,True"; do
+            has "253 pc unit $want" "$want" "$U253"
+        done
+    else
+        for want in "mb_cap=False,True" "mb_session_notice=True,True,True" "mb_notice_names_recipient=True" \
+                "mb_recipient_count=1" "mb_chat_notice=True,True" "mb_old_pc=True,True" "mb_ctl=ctl" "mb_queue_full_audited=False,True"; do
+            has "253 mailbox unit $want" "$want" "$U253"
+        done
+    fi
+done
+
 # --- 13. #239 polish from the live tests: dot once, honest pc state, version, local times --
 cat > "$TMP/unit239.py" <<'EOF'
 import importlib.util, json, os, sys, time

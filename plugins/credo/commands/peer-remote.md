@@ -68,7 +68,8 @@ wait_replies (without a filter) first and read these messages before you continu
 metadata only, never content. Only real messages (message, result, question, progress,
 error) count and call for fetching; acks, receipts and retraction notices only add `also`
 ("plus N receipts/acks", "plus N receipts/acks/retraction notices" when a retraction
-notice is among them), and when only they wait there is no block. For a linked chat it also
+notice is among them, ".../expiry notices" when an `expired` notice is), and when only they
+wait there is no block. For a linked chat it also
 counts the real messages that wait on the other connector (`other_connector`,
 `other_note`). `wait_replies` without a filter returns
 everything addressed to the chat (the sender never has to be known), and the tool
@@ -84,6 +85,48 @@ out for the post (see Wake channel), that line ends with "the wake signal prompt
 fetch this, no manual nudge needed" instead ("the wake signal already out prompts it to
 fetch this too, ..." when an unfetched wake is already out, "it is waiting in wait_replies
 right now and gets this directly" when the chat is waiting).
+
+Retention (#253, pc and mailbox alike): an item addressed to a recipient (a chat identity,
+also a linked one, the dot through its agent, a reply to a chat's message) that the
+recipient has not fetched never expires by age, however long the chat does not poll.
+Fetched items keep the 7-day lifetime (newest 500). State stays bounded by caps instead:
+`unread_max_per_recipient` (200) and `unread_max_total` (1000). When a cap is reached, side
+notes go first (acks, read receipts, retraction notices; the oldest first), and only then the
+oldest unread message of that recipient (or, for the total cap, the oldest of all), so real
+messages are never lost to piled-up notices. Expiry notices (kind `expired`) count apart:
+they never push out a message and are never pushed out by one, each recipient keeps at most
+`unread_max_per_recipient` of them (the oldest goes). When a message goes, nobody is left in
+the dark:
+
+- the sender is told: a chat gets an item of kind `expired` on its next `wait_replies`
+  ("your message <id> from <time> to <recipient> expired unread: too many unread messages
+  waited for the recipient; it was never fetched; send it again if it is still needed",
+  with `expired` = the id and `reason` = `cap`, `total` or `gone`), never stamped, never a
+  wake; a session gets the same line silently, like a read receipt (`receipts`, and the
+  receipt block of the next delivery into it);
+- the recipient sees on its next `wait_replies` the field `expired_unread`: "N older
+  messages expired unread (oldest from <local time>)", once;
+- a sender on the other bridge hears of it through the federation (`expiry` message,
+  capability `expiry`; the line then says "expired unread on the mailbox" or "on the pc").
+  An older bridge on the other side does not get it (its sender is not told; both sides
+  still keep unread items);
+- a later retraction of such a message says "retracted before delivery".
+
+A recipient that is gone (dropped from the identity registry, an agent no longer
+configured) or not seen for `unread_stale_days` (90; a linked chat counts as seen) loses
+its unread items older than 7 days, with the same sender notice (reason `gone`). Acks,
+receipts and notices never cause a notice themselves.
+
+On the pc, a session's answer to a mailbox chat's message counts as unread until the pc has
+pushed it to the mailbox: while the mailbox is unreachable it does not age out after 7 days
+or under the cap of 500 fetched items; only the unread caps apply, with the same silent line
+to the session that wrote it ("... to the mailbox chat <name> expired unread ..."). Once
+pushed, the mailbox keeps it under the same rules. If the pc is unlinked from the mailbox,
+such an answer can never be pushed and goes after 7 days (reason `gone`). A session's `post`
+to a mailbox chat waits in the federation queue instead, which keeps `queue_ttl_hours` and
+tells the session when the post was not delivered. A notice that cannot be queued for the
+other bridge because the federation queue is full is recorded in the audit log
+(`expiry_notice_skipped`, reason `queue full`).
 
 ## Remote identities (one per conversation)
 
@@ -1030,7 +1073,8 @@ asks, empty = the system resolver only), `redirect_patterns` (empty = the ChatGP
 every message once a stamp key exists, the default; `off`), `sign_ttl_hours` (2, 1..24),
 `agent_messages_as_owner` (true), `own_request_prefixes` (`["[eigene Anfrage", "[own
 request"]`), `sign_chats` (false; true also stamps replies to chats not bound to an agent),
-`role` (`pc`, the default, or `mailbox`; env `CREDO_REMOTE_BRIDGE_ROLE`), and for the
+`unread_max_per_recipient` (200), `unread_max_total` (1000) and `unread_stale_days` (90)
+(unread retention, see "Chats only see a message when they poll"), `role` (`pc`, the default, or `mailbox`; env `CREDO_REMOTE_BRIDGE_ROLE`), and for the
 mailbox `sync_port` (48621), `queue_max` (200), `queue_ttl_hours` (24, 1..168),
 `federation_peer_login` (empty = no login check), `federation_secret_file` (empty =
 `fed-secret` in the state dir), `wake_token_file` (empty = `wake-token` in the state dir)

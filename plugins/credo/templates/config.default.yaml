@@ -468,6 +468,15 @@ remote:
     # true: also stamp replies to remote chats that are not bound to a configured agent
     # (default: only items for the agent are stamped)
     sign_chats: false
+    # unread retention (pc and mailbox): an item a chat has not fetched yet never expires by
+    # age; fetched items go after 7 days. Caps: unread items per recipient and in all; when a
+    # cap drops the oldest unread item, its sender gets an "expired unread" notice and the
+    # recipient sees "N older messages expired unread" on its next wait_replies. A recipient
+    # gone from the registry or not seen for unread_stale_days loses its unread items older
+    # than 7 days (with the same sender notice).
+    unread_max_per_recipient: 200
+    unread_max_total: 1000
+    unread_stale_days: 90
     # pc (default): everything on this machine. mailbox: an optional always-on device (NAS,
     # mini server) with its own Tailscale node and connector; no sessions, no stamping, it
     # queues session messages for the pc (see /credo:peer-remote "Always-on mailbox").
