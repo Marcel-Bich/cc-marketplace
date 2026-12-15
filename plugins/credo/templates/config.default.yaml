@@ -305,11 +305,15 @@ optimize:
 #                   ~/.claude*/** is always protected and need not be listed
 #   cache_caps      {"<cache dir>": <MB>}: size cap per shared cache; over the cap is
 #                   reported (credo-cleanup.py caches), never deleted per session
+#   leftover_hint_mb  a Stop hook hints once per session when the session's own leftovers
+#                   outside the temp dirs (downloads, venvs, clones, extracts; #252) reach
+#                   this many MB; 0 or false -> no hint
 cleanup:
   enabled: true
   session_tmpdir: true
   keep_paths: []
   cache_caps: {}
+  leftover_hint_mb: 500
 
 # --- GO stall check (credo-go-stall.sh, the autonomous idle path) ------------
 # A GO item in 2_go is listed as stalled when neither its file nor its last History line

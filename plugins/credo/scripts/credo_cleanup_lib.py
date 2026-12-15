@@ -21,7 +21,9 @@ Layout (all local, never versioned):
     ledger/<session_id>.jsonl   append-only records and events (removed, moved)
     marks/<session_id>/<t0>_<tool_use_id>   time marks of running tool calls
     windows.log                 closed tool-call windows of all sessions (ambiguity check)
+    windows-info.log            #252: what each closed call may have created ("sid t0 t1 <json>")
     jobs/                       background scan jobs
+    hints/<session_id>.json|.note   #252: leftover-hint state and the queued hint line
     cleanup.log                 every removal, refusal and failure
     stamps/                     once-per-day / once-per-hour markers
   keep dir    ~/.local/share/credo/keep  (keep-list.json inside)
@@ -1142,6 +1144,38 @@ def mount_at_or_below(p):
     return None
 
 
+REMOTE_FS = ("nfs", "nfs4", "cifs", "smb3", "smbfs", "sshfs", "davfs", "ceph", "glusterfs")
+_MOUNT_TYPES = None
+
+
+def remote_mount_of(p):
+    """The FUSE or network mount p lies on (cloud drives, NFS, SMB), else None (#252: a Bash
+    creation there is never recorded). drvfs (9p) is no remote mount here: its own rules apply."""
+    global _MOUNT_TYPES
+    if NT:
+        return None
+    if _MOUNT_TYPES is None:
+        types = {}
+        try:
+            with open(ov("mountinfo") or "/proc/self/mountinfo", encoding="utf-8", errors="replace") as fh:
+                for line in fh:
+                    left, sep, right = line.partition(" - ")
+                    parts = left.split()
+                    if sep and len(parts) > 4 and right.split():
+                        mp = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), parts[4])
+                        types[mp] = right.split()[0]
+        except OSError:
+            pass
+        _MOUNT_TYPES = types
+    best = None
+    for m, fstype in _MOUNT_TYPES.items():
+        if m != "/" and is_under(p, m) and (best is None or len(m) > len(best[0])):
+            best = (m, fstype)
+    if best and (best[1].startswith("fuse") or best[1] in REMOTE_FS):
+        return best[0]
+    return None
+
+
 SYSTEM_DENY = ["/", "/bin", "/boot", "/dev", "/etc", "/home", "/lib", "/lib64", "/mnt", "/media",
                "/opt", "/proc", "/root", "/run", "/sbin", "/srv", "/sys", "/usr", "/var", "/tmp",
                "/var/tmp", "/dev/shm", "/snap"]
@@ -1286,20 +1320,24 @@ class TreeInfo:
 
 
 SLACK = 2.0  # seconds of clock/rounding slack between a parent's and a child's birth
+CREATED_SLACK = 0.01  # #252: only the 3-decimal rounding of a recorded birth time
 
 
-def foreign_inode(st, bt, since):
+def foreign_inode(st, bt, since, mtime_check=True):
     """Reason when an inode cannot be this session's work: no birth time, born before the
     provenance start (pre-existing data moved in on the same file system), or a modification
     time older than its own birth (moved across file systems, extracted, copied with preserved
-    times). None when it may be own."""
+    times). None when it may be own. mtime_check False (#252, a Bash-created tree): no
+    modification-time rule, and the birth slack shrinks to CREATED_SLACK - since is the recorded
+    birth of the created path on the same clock, so a file born up to SLACK before it and moved
+    in would otherwise pass."""
     if bt is None:
         return "birth time unknown"
     if since is None:
         return "no recorded provenance start"
-    if bt < since - SLACK:
+    if bt < since - (SLACK if mtime_check else CREATED_SLACK):
         return "older than the session's entry (pre-existing data moved in)"
-    if st.st_mtime < bt - SLACK and not stat.S_ISLNK(st.st_mode):
+    if mtime_check and st.st_mtime < bt - SLACK and not stat.S_ISLNK(st.st_mode):
         return "modification time older than its birth (moved across file systems or extracted)"
     return None
 
@@ -1519,14 +1557,25 @@ def _bash_targets(command):
         return []
 
 
+def _bash_creations(command, cwd):
+    """Paths the well-known creating commands of a Bash command make (#252, credo_write_targets)."""
+    try:
+        import credo_write_targets
+        return [p for p, _ in credo_write_targets.creation_targets(command, cwd)]
+    except Exception:  # noqa: BLE001 - no parser: no creation evidence
+        return []
+
+
 def _written_paths(f):
-    """{"write": paths, "bash": paths} of successful calls in one transcript. "write": the file
-    of a Write/Edit/MultiEdit/NotebookEdit call; "bash" (#212): the literal write targets of a
-    Bash command (> / >> / tee / cp|install ... DEST / dd of=; never mv). A call counts with its
-    tool_result that is no error (is_error not true and no error text as toolUseResult). Read
-    calls, rejected and failed calls do not count."""
+    """{"write": paths, "bash": paths, "created": paths} of successful calls in one transcript.
+    "write": the file of a Write/Edit/MultiEdit/NotebookEdit call; "bash" (#212): the literal write
+    targets of a Bash command (> / >> / tee / cp|install ... DEST / dd of=; never mv); "created"
+    (#252): what its creating commands make (mkdir, git clone, downloads, venvs, ...; relative paths
+    against the cwd of the transcript line). A call counts with its tool_result that is no error
+    (is_error not true and no error text as toolUseResult). Read calls, rejected and failed calls
+    do not count."""
     uses, ok = {}, set()
-    found = {"write": set(), "bash": set()}
+    found = {"write": set(), "bash": set(), "created": set()}
     try:
         fh = open(f, encoding="utf-8", errors="replace")
     except OSError:
@@ -1551,15 +1600,19 @@ def _written_paths(f):
                     if isinstance(fp, str) and os.path.isabs(fp) and c.get("id"):
                         uses[c["id"]] = ("write", [os.path.normpath(fp)])
                 elif c.get("type") == "tool_use" and c.get("name") == "Bash" and c.get("id"):
-                    targets = _bash_targets((c.get("input") or {}).get("command"))
+                    command = (c.get("input") or {}).get("command")
+                    targets = _bash_targets(command)
                     if targets:
                         uses[c["id"]] = ("bash", targets)
+                    made = _bash_creations(command, d.get("cwd") if isinstance(d.get("cwd"), str) else None)
+                    if made:
+                        uses[c["id"] + "\0created"] = ("created", made)
                 elif c.get("type") == "tool_result" and c.get("tool_use_id"):
                     if c.get("is_error") is True or isinstance(d.get("toolUseResult"), str):
                         continue
                     ok.add(c["tool_use_id"])
     for i, (kind, paths) in uses.items():
-        if i in ok:
+        if i.split("\0", 1)[0] in ok:
             found[kind].update(paths)
     return found
 
@@ -1581,6 +1634,19 @@ def transcript_wrote(sid, path, kind="write"):
     return False
 
 
+def transcript_created(sid, path):
+    """True when a transcript of this session holds a successful Bash call whose creating commands
+    (#252) make exactly path or something below it (the ledger records the topmost path that was
+    missing before the call: mkdir -p a/b with a missing records a)."""
+    for f in transcript_files(sid):
+        if f not in _TRANSCRIPTS:
+            _TRANSCRIPTS[f] = _written_paths(f)
+        for q in _TRANSCRIPTS[f]["created"]:
+            if is_under(q, path) or is_under(real_target(q) or q, path):
+                return True
+    return False
+
+
 def not_deletable_entry(p, e, sid=None, anywhere=False):
     """Report-only reason for a ledger entry that may never be deleted without a prompt. Deletable
     are, inside a temp root (not in the home, not in a worktrees dir): a file the Write/Edit tool
@@ -1596,8 +1662,16 @@ def not_deletable_entry(p, e, sid=None, anywhere=False):
     proof), and a directory the Write tool created on the way ("write-parent", recorded with the
     file it was created for) counts as own as well. The done-gate purge keeps anywhere=False:
     it never removes anything outside the temp roots on its own. A moved entry is checked against
-    the path it was recorded at ("origin")."""
+    the path it was recorded at ("origin").
+
+    #252: an entry with "created" evidence (the topmost new path of a well-known creating command:
+    mkdir, git clone, curl/wget downloads, venvs, pip --target, extracts, cmake -B) goes only by an
+    explicit own-rm, never by the done-gate purge; a directory needs a recorded birth time (on a
+    Windows drive, drvfs, only a single downloaded file goes), and the transcript must hold the
+    successful Bash call that names it."""
     origin = e.get("origin") or e.get("path") or p
+    if e.get("evidence") == "created":
+        return created_refusal(p, e, origin, sid, anywhere)
     bash_target = (e.get("evidence") == "command" and e.get("write_target") is True
                    and e.get("tool") == "Bash" and e.get("root_kind") in ("temp", "target")
                    and e.get("btime") is not None and not e.get("ambiguous"))
@@ -1634,6 +1708,163 @@ def not_deletable_entry(p, e, sid=None, anywhere=False):
     if sid is not None and not bash_target and not transcript_wrote(sid, origin):
         return "report only: no successful Write/Edit call for exactly this file in this session's transcript"
     return None
+
+
+def created_refusal(p, e, origin, sid=None, anywhere=False):
+    """Report-only reason for a "created" entry (#252, see not_deletable_entry), else None."""
+    if e.get("tool") != "Bash":
+        return "report only: a created entry that no Bash call recorded"
+    if e.get("ambiguous"):
+        return ("report only: created while another credo session had a tool call open (%s), so "
+                "it may be that session's" % ", ".join(e.get("ambiguous")))
+    if not anywhere:
+        return ("report only: created by a Bash command (%s); only an explicit own-rm of the path "
+                "removes it, never the done-gate purge" % (e.get("created_by") or "created"))
+    if e.get("type") not in ("dir", "file"):
+        return "report only: a created entry that is no directory and no regular file"
+    if e.get("btime") is None:
+        if e.get("type") == "dir":
+            return ("report only: a directory on a file system without birth times (Windows drive "
+                    "through drvfs): what is inside cannot be proven as this session's; own-rm "
+                    "single downloaded files, the owner decides on the directory")
+        if not win_drive_path(p):
+            return "report only: a created file without a recorded birth time"
+    if sid is not None and not transcript_created(sid, origin):
+        return ("report only: no successful Bash call creating exactly this path in this session's "
+                "transcript")
+    return None
+
+
+def created_ancestor(p, entries):
+    """(entry, path) of the nearest alive "created" directory entry strictly above p (#252), else
+    (None, None): a path inside a directory this session created may go on its own as well."""
+    best = None
+    for q, e in entries.items():
+        if e.get("evidence") != "created" or e.get("type") != "dir" or same_path(q, p) or not is_under(p, q):
+            continue
+        if best is None or len(q) > len(best[1]):
+            best = (e, q)
+    if best is None or not entry_alive(best[1], best[0]):
+        return None, None
+    return best
+
+
+def clone_roots(entries):
+    """Paths of the alive git clones this session recorded (#252): a .git below them is the clone's."""
+    roots = []
+    for q, e in entries.items():
+        for c in e.get("clones") or ():
+            if isinstance(c, str) and is_under(c, q) and entry_alive(q, e):
+                roots.append(c)
+    return roots
+
+
+def _is_submodule(git_file):
+    """True when a .git FILE points into a superproject's .git/modules/ (a submodule checkout), not
+    into .git/worktrees/ (only the wording of the refusal depends on it)."""
+    try:
+        if os.path.islink(git_file) or not os.path.isfile(git_file):
+            return False
+        with open(git_file, encoding="utf-8", errors="replace") as fh:
+            line = fh.readline(4096).strip()
+    except OSError:
+        return False
+    return line.startswith("gitdir:") and "/modules/" in line.replace("\\", "/")
+
+
+def _git_out(repo, args, timeout):
+    """stdout of a read-only git call in repo (no optional locks: the index is not rewritten), or
+    None on an error or timeout."""
+    try:
+        out = subprocess.run(["git", "--no-optional-locks", "-C", repo] + args, capture_output=True,
+                             timeout=timeout)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return out.stdout if out.returncode == 0 else None
+
+
+def clone_local_work(repo, timeout=20):
+    """Reason when a repository inside a clone this session made holds local work (#252): changed,
+    staged or untracked (not ignored) files, or commits on a local branch that no remote has. Such
+    a clone is no longer only what the session downloaded (the owner or another agent may have
+    worked in it): a local branch, a detached HEAD, a stash or a local tag. None when it is clean; a
+    failed or slow git call refuses (unsure)."""
+    status = _git_out(repo, ["status", "--porcelain"], timeout)
+    if status is None:
+        return "%s: its git status could not be read (refused, unsure about local work)" % repo
+    if status.strip():
+        return ("%s is a clone with local changes (git status lists %d path(s)); commit, push or "
+                "discard them first" % (repo, len(status.strip().splitlines())))
+    # --all: local branches, a detached HEAD, the stash and local tags; an empty clone lists nothing
+    ahead = _git_out(repo, ["log", "--all", "--not", "--remotes", "--format=%h", "-n", "50"], timeout)
+    if ahead is None:
+        return "%s: its git log could not be read (refused, unsure about local commits)" % repo
+    if ahead.strip():
+        return ("%s is a clone with %d local commit(s) that no remote has; push them or remove the "
+                "clone yourself" % (repo, len(ahead.strip().splitlines())))
+    return None
+
+
+def created_tree_refusal(p, st, since, entries, limit_s=30.0):
+    """(reason, TreeInfo) for a directory or file of a "created" entry (#252): the whole tree (p
+    included) must be born at or after since (the recorded birth of the created path), owned by
+    this user, on one file system with no mount at or below p, hold no linked worktree, no
+    repository with linked worktrees and no .git that is not part of a git clone this session
+    recorded. Unlike inspect_tree the modification time is not checked: archives, wget and curl -R
+    keep the server's or the archive's times. Anything older (data moved in on the same file
+    system) refuses the whole tree."""
+    info = TreeInfo()
+    if since is None:
+        return "no recorded birth time of the created path", info
+    m = mount_at_or_below(p) if stat.S_ISDIR(st.st_mode) else None
+    if m:
+        return "a mount point at or below it (%s)" % m, info
+    clones = clone_roots(entries)
+    t_end = now() + limit_s
+    stack = [(p, st)]
+    while stack:
+        if now() > t_end:
+            return "tree too large to check in %.0fs (refused, nothing deleted)" % limit_s, info
+        path, pst = stack.pop()
+        info.count += 1
+        info.newest = max(info.newest, pst.st_mtime, pst.st_ctime)
+        if not (stat.S_ISDIR(pst.st_mode) or stat.S_ISREG(pst.st_mode) or stat.S_ISLNK(pst.st_mode)):
+            info.special = info.special or path
+        if not NT and pst.st_uid != os.getuid():
+            return "%s is owned by another user (uid %d)" % (path, pst.st_uid), info
+        why = foreign_inode(pst, birth_time(path), since, mtime_check=False)
+        if why:
+            return "%s: %s" % (path, why.replace("the session's entry", "the created directory")), info
+        if not stat.S_ISDIR(pst.st_mode):
+            continue
+        if pst.st_dev != st.st_dev:
+            return "%s is another file system" % path, info
+        g = os.path.join(path, ".git")
+        if os.path.lexists(g):
+            if not os.path.isdir(g) or os.path.islink(g):
+                if _is_submodule(g):
+                    return ("%s is a git submodule (a recursive clone or a clone with submodules is "
+                            "not removed as a whole; remove it yourself)" % path), info
+                return "%s is a linked git worktree (use credo-worktree-cleanup.sh, never a plain delete)" % path, info
+            wts = os.path.join(g, "worktrees")
+            if os.path.isdir(wts) and os.listdir(wts):
+                return "%s is a repository with linked worktrees" % path, info
+            if not any(is_under(path, c) for c in clones):
+                return ("%s is a repository this session did not clone (a likely result, never a "
+                        "plain delete)" % path), info
+            why = clone_local_work(path, timeout=max(1.0, min(20.0, t_end - now())))
+            if why:
+                return why, info
+        try:
+            it = list(os.scandir(path))
+        except OSError as exc:
+            return "%s cannot be read (%s)" % (path, exc.strerror or exc), info
+        for de in it:
+            try:
+                stack.append((de.path, lstat_entry(de)))
+            except OSError as exc:
+                return "%s cannot be read (%s)" % (de.path, exc.strerror or exc), info
+    return None, info
 
 
 def lookup_entry(p, st, entries):
@@ -1728,20 +1959,24 @@ def ledger_tree_refusal(p, st, entries, sid, caller="", limit_s=30.0):
     return None, idents
 
 
-def outside_refusal(p, cwd=None):
+def outside_refusal(p, cwd=None, entry=None):
     """Extra refusals for a target outside the session-bound roots and the temp roots (#248): a
     path inside a .git directory, a repository or worktree root, the caller's working directory or
-    one of its parents, and any absolute path of depth <= 3 (/a/b/c)."""
+    one of its parents, and any absolute path of depth <= 3 (/a/b/c). #252: the root of a git clone
+    this session recorded (entry: its "created" entry, a real .git dir) is no refusal, nor a single
+    downloaded file of a "created" entry on a Windows drive."""
     parts = [c for c in re.split(r"[\\/]", p) if c]
     if ".git" in parts:
         return "inside a .git directory (never deleted by the helper)"
-    top, _ = git_top(p)
-    if top and same_path(top, p):
+    created = entry is not None and entry.get("evidence") == "created"
+    top, linked = git_top(p)
+    if top and same_path(top, p) and not (created and not linked and any(
+            same_path(c, p) for c in entry.get("clones") or ())):
         return "a repository or worktree root (never deleted by the helper)"
     cwd = cwd or os.getcwd()
     if is_under(os.path.realpath(cwd), p):
         return "the working directory or one of its parents"
-    if win_drive_path(p) and not win_temp_root_of(p):
+    if win_drive_path(p) and not win_temp_root_of(p) and not (created and entry.get("type") == "file"):
         return ("on a Windows drive outside %TEMP%, C:\\Users\\Public and C:\\tmp (drvfs has no birth "
                 "time, so ownership cannot be proven there)")
     if not in_temp_root(p) and not win_temp_root_of(p) and len(parts) - (1 if NT else 0) <= 3:
@@ -1771,7 +2006,7 @@ def open_dir_nofollow(path):
     return fd
 
 
-def _rm_contents(fd, path, top_dev, since, errors, allowed=None):
+def _rm_contents(fd, path, top_dev, since, errors, allowed=None, mtime_check=True):
     """Delete everything inside the open directory fd (path is only for messages and the mount
     check). Every inode is checked again right before its removal; a foreign one stays. allowed:
     when set, only inodes whose (dev, ino) is in it go (the ledger-proven tree, #248)."""
@@ -1791,7 +2026,7 @@ def _rm_contents(fd, path, top_dev, since, errors, allowed=None):
             errors.append("%s: owned by another user (uid %d), left alone" % (cpath, st.st_uid))
             continue
         if since is not False:
-            why = foreign_inode(st, birth_time(name, dir_fd=fd), since)
+            why = foreign_inode(st, birth_time(name, dir_fd=fd), since, mtime_check)
             if why:
                 errors.append("%s: %s, left alone" % (cpath, why))
                 continue
@@ -1812,7 +2047,7 @@ def _rm_contents(fd, path, top_dev, since, errors, allowed=None):
                 if (cst.st_dev, cst.st_ino) != (st.st_dev, st.st_ino):
                     errors.append("%s: changed during the delete, left alone" % cpath)
                     continue
-                _rm_contents(cfd, cpath, top_dev, since, errors, allowed)
+                _rm_contents(cfd, cpath, top_dev, since, errors, allowed, mtime_check)
             finally:
                 os.close(cfd)
             try:
@@ -1826,13 +2061,14 @@ def _rm_contents(fd, path, top_dev, since, errors, allowed=None):
                 errors.append("%s: %s" % (cpath, exc.strerror or exc))
 
 
-def delete_path(p, st, since=False, allowed=None):
+def delete_path(p, st, since=False, allowed=None, mtime_check=True):
     """Remove p, which must still be the inode st (dev+ino) that was checked. Works on file
     descriptors opened without following symlinks, so a path component swapped for a symlink
     after the check fails instead of redirecting the delete. since: the provenance start that
     every inode is checked against again right before its removal (False = no birth check,
     for owner-approved keep entries). allowed: see _rm_contents (the top inode p itself was
-    checked by the caller). Returns error strings (empty = removed). Windows: see
+    checked by the caller). mtime_check False (#252, a Bash-created tree): the re-check skips the
+    modification-time rule, archives and downloads keep old times. Returns error strings (empty = removed). Windows: see
     delete_path_nt (handles, no reparse point is ever followed or deleted)."""
     if NT:
         return delete_path_nt(p, st, since)
@@ -1858,7 +2094,7 @@ def delete_path(p, st, since=False, allowed=None):
                 fst = os.fstat(fd)
                 if (fst.st_dev, fst.st_ino) != (st.st_dev, st.st_ino):
                     return ["%s: replaced since the check, left alone" % p]
-                _rm_contents(fd, p, st.st_dev, since, errors, allowed)
+                _rm_contents(fd, p, st.st_dev, since, errors, allowed, mtime_check)
             finally:
                 os.close(fd)
             if not errors:
@@ -2092,6 +2328,56 @@ def dir_size(path, limit_s=10.0):
         except OSError:
             continue
     return total
+
+
+LEFTOVER_HINT_MB = 500  # default of cleanup.leftover_hint_mb (#252)
+
+
+def human_size(n):
+    if n is None:
+        return "?"
+    for unit in ("B", "K", "M", "G"):
+        if n < 1024 or unit == "G":
+            return ("%d%s" % (n, unit)) if unit == "B" else ("%.1f%s" % (n, unit))
+        n /= 1024.0
+    return "?"
+
+
+def own_leftovers(sid, entries=None, budget_s=3.0):
+    """[(path, entry, size or None)] of this session's own leftovers outside the temp dirs (#252):
+    alive entries with "created" evidence (downloads, venvs, clones, extracts, mkdir) and Bash write
+    targets recorded outside the temp roots, none marked ambiguous, an entry inside another listed
+    one skipped. Sizes are measured within budget_s seconds overall (None = not measured)."""
+    entries = load_ledger(sid) if entries is None else entries
+    sroots = session_bound_roots(sid)
+    picked = []
+    for q, e in entries.items():
+        if e.get("ambiguous"):
+            continue
+        if e.get("evidence") != "created" and not (e.get("write_target") and e.get("root_kind") == "target"):
+            continue
+        if in_temp_root(q) or win_temp_root_of(q) or any(is_under(q, r) for r in sroots):
+            continue
+        if entry_alive(q, e):
+            picked.append((q, e))
+    picked.sort(key=lambda x: len(x[0]))
+    tops = []
+    for q, e in picked:
+        if not any(is_under(q, t) for t, _ in tops):
+            tops.append((q, e))
+    t_end = now() + budget_s
+    out = []
+    for q, e in tops:
+        size = None
+        if e.get("type") == "file":
+            try:
+                size = os.lstat(q).st_size
+            except OSError:
+                pass
+        elif t_end - now() > 0:
+            size = dir_size(q, t_end - now())
+        out.append((q, e, size))
+    return out
 
 
 def detach(argv, logfile=None):

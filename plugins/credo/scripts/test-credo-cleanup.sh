@@ -480,8 +480,10 @@ bash_call "f=$R/bt-var.txt; echo x > \$f"
 o="$(helper own-rm "$R/bt-var.txt")"
 contains "a target through a variable: report only" "refused $R/bt-var.txt: report only" "$o"
 bash_call "mkdir $R/bt-dir && echo x > $R/bt-dir/f"
+o="$(helper purge --dry-run)"
+contains "purge never takes a mkdir-created directory (#252)" "listed $R/bt-dir: report only: created by a Bash command (mkdir)" "$o"
 o="$(helper own-rm "$R/bt-dir")"
-contains "a directory stays report-only" "refused $R/bt-dir" "$o"
+contains "a mkdir-created directory goes by an explicit own-rm (#252)" "removed $R/bt-dir" "$o"
 # a forged write_target line still needs the Bash call in the transcript
 echo data > "$R/bt-forged.txt"
 python3 -I -c '
@@ -1014,6 +1016,487 @@ contains "live entries kept" "live-kept True" "$o"
 contains "appends during compaction are never lost" "concurrent-kept True" "$o"
 contains "the rewritten ledger holds one line per entry" "one-line-per-entry True" "$o"
 
+# --- 3g. what well-known Bash commands create, anywhere (#252) ----------------------------------
+# mkdir, git clone, curl/wget downloads, venvs, pip --target, huggingface-cli --local-dir, extracts
+# and cmake -B: the topmost path that was missing before the call is recorded ("created"); an
+# explicit own-rm removes it as a whole when nothing inside is older than its birth.
+CW="$FH/work/cw252"; D="$FH/work/d252"
+rm -f "$TMP/state/marks/dddddddd-0000-4000-8000-000000000004/"*  # the open mark the guard test above left
+mkdir -p "$CW" "$D/existing-dir" "$DRV/c/Games/fa" "$TMP/precious252"
+echo old > "$D/pre-existing.txt"; echo old2 > "$D/pre-existing2.txt"; echo keep > "$TMP/precious252/data"
+SRC="$TMP/src252"; mkdir -p "$SRC"; git init -q -b main "$SRC"; echo s > "$SRC/s.txt"
+git -C "$SRC" add s.txt; git -C "$SRC" commit -q -m s
+echo payload > "$TMP/payload.bin"; head -c 2200000 /dev/zero > "$TMP/big252.bin"
+mkdir -p "$TMP/arch/pkg"; echo a > "$TMP/arch/pkg/a.txt"; touch -d '3 days ago' "$TMP/arch/pkg/a.txt"
+tar -C "$TMP/arch" -cf "$TMP/arch.tar" pkg
+HAVE_ZIP=no; command -v zip >/dev/null 2>&1 && command -v unzip >/dev/null 2>&1 && HAVE_ZIP=yes
+[ "$HAVE_ZIP" = yes ] && (cd "$TMP/arch" && zip -q -r "$TMP/arch.zip" pkg)
+sleep 1.1
+tx_bash_cwd() { # <command> <ok|error> <cwd> : a Bash tool_use (with the line's cwd) plus its tool_result
+    TXN=$((TXN + 1))
+    python3 -c '
+import json, sys
+cmd, how, n, cwd = sys.argv[1:5]
+use = {"type": "assistant", "cwd": cwd, "message": {"content": [{"type": "tool_use", "id": "toolu_c" + n,
+       "name": "Bash", "input": {"command": cmd}}]}}
+res = {"type": "tool_result", "tool_use_id": "toolu_c" + n, "content": "ok"}
+top = {"type": "user", "cwd": cwd, "message": {"content": [res]}, "toolUseResult": {"stdout": "", "stderr": ""}}
+if how == "error":
+    res["is_error"] = True
+    top["toolUseResult"] = "Error: Exit code 1"
+print(json.dumps(use, separators=(",", ":")))
+print(json.dumps(top, separators=(",", ":")))
+' "$1" "$2" "$TXN" "$3" >> "$TX"
+}
+create_call() { # <command the hooks see> <shell action> [cwd] [ok|error|none] [agent id]
+    N=$((N + 1))
+    local cwd="${3:-$CW}" aid="" hin
+    [ -n "${5:-}" ] && aid="\"agent_id\":\"$5\","
+    hin="$(printf '{"session_id":"%s",%s"tool_name":"Bash","tool_use_id":"tu%s","cwd":"%s","tool_input":%s}' \
+        "$SA" "$aid" "$N" "$cwd" "$(cmdjson "$1")")"
+    printf '%s' "$hin" | python3 -I "$SHIM" "$OVJ" "$LEDGER" pre >/dev/null
+    sleep 0.05
+    (cd "$cwd" && bash -c "$2") >/dev/null 2>&1
+    printf '%s' "$hin" | python3 -I "$SHIM" "$OVJ" "$LEDGER" post >/dev/null
+    [ "${4:-ok}" = none ] || tx_bash_cwd "$1" "${4:-ok}" "$cwd"
+}
+real_call() { create_call "$1" "$1" "${2:-$CW}" "${3:-ok}" "${4:-}"; }
+rec_of() { grep "\"path\": \"$1\"" "$LEDGER_FILE" | head -1; }
+
+# the parser: literal paths only, the topmost dir of each form
+PT="$TMP/ct252.py"
+cat > "$PT" <<'EOF'
+import sys
+sys.path.insert(0, sys.argv[1])
+import credo_write_targets as W
+for c in sys.stdin.read().splitlines():
+    print("%s => %s" % (c, W.creation_targets(c, "/w/cw")))
+EOF
+o="$(python3 -I "$PT" "$SCRIPT_DIR" <<'EOF'
+mkdir -p /t/a/b
+mkdir -m 700 rel
+mkdir $V/x
+cd /q && mkdir rel
+mkdir ~/x
+git clone --depth 1 -b main https://h.invalid/o/r /t/dir
+git clone https://h.invalid/o/repo.git
+git clone --bare https://h.invalid/o/r
+curl -sSLo /t/m.gguf https://h.invalid/m
+curl -O https://h.invalid/p/model.bin?x=1
+curl -o - https://h.invalid/x
+wget -P /t/dl https://h.invalid/x
+python3 -m venv /t/venv
+uv venv
+pip install --target=/t/lib x
+huggingface-cli download org/m --local-dir /t/models
+tar -xzf a.tgz -C /t/x
+tar -czf /t/out.tgz -C /t dir
+unzip -q a.zip -d /t/u
+7z x a.7z -o/t/s
+cmake -S . -B /t/build
+echo mkdir /t/no
+EOF
+)"
+contains "parser: mkdir -p" "mkdir -p /t/a/b => [('/t/a/b', 'mkdir')]" "$o"
+contains "parser: relative mkdir joins the cwd" "mkdir -m 700 rel => [('/w/cw/rel', 'mkdir')]" "$o"
+contains "parser: a variable target never counts" 'mkdir $V/x => []' "$o"
+contains "parser: relative after cd never counts" "cd /q && mkdir rel => []" "$o"
+contains "parser: ~ never counts" "mkdir ~/x => []" "$o"
+contains "parser: git clone with a dir" "/t/dir', 'clone')]" "$o"
+contains "parser: git clone without a dir" "repo.git => [('/w/cw/repo', 'clone')]" "$o"
+contains "parser: git clone --bare is not taken" "--bare https://h.invalid/o/r => []" "$o"
+contains "parser: curl -o in a short cluster" "[('/t/m.gguf', 'download')]" "$o"
+contains "parser: curl -O names the file after the URL" "[('/w/cw/model.bin', 'download')]" "$o"
+contains "parser: curl -o - is stdout" "curl -o - https://h.invalid/x => []" "$o"
+contains "parser: wget -P" "[('/t/dl', 'download')]" "$o"
+contains "parser: python -m venv" "[('/t/venv', 'venv')]" "$o"
+contains "parser: uv venv defaults to .venv" "uv venv => [('/w/cw/.venv', 'venv')]" "$o"
+contains "parser: pip --target=" "[('/t/lib', 'pip')]" "$o"
+contains "parser: huggingface-cli --local-dir" "[('/t/models', 'download')]" "$o"
+contains "parser: tar -x -C" "[('/t/x', 'extract')]" "$o"
+contains "parser: tar -c -C is no creation" "dir => []" "$o"
+contains "parser: unzip -d" "[('/t/u', 'extract')]" "$o"
+contains "parser: 7z x -o" "[('/t/s', 'extract')]" "$o"
+contains "parser: cmake -B" "[('/t/build', 'build')]" "$o"
+contains "parser: echo is no creation" "echo mkdir /t/no => []" "$o"
+# a call names a complete set of targets only when every simple command in it is understood: a
+# known creating / writing form with literal targets, or a utility that creates nothing
+PK="$TMP/tk252.py"
+cat > "$PK" <<'EOF'
+import sys
+sys.path.insert(0, sys.argv[1])
+import credo_write_targets as W
+for c in sys.stdin.read().splitlines():
+    print("%s => %s" % (c, W.fully_known(c, "/w/cw")))
+EOF
+o="$(python3 -I "$PK" "$SCRIPT_DIR" <<'EOF'
+uv sync > /tmp/sync.log 2>&1
+./fetch-models.sh | tee /tmp/fetch.log
+mkdir -p /tmp/x && python download.py
+bash -c 'mkdir /data/models' > /tmp/o.log
+nohup ./dl.sh > /tmp/dl.log &
+make -C /data/x > /tmp/l
+echo $(./gen.sh) > /tmp/g
+echo hi > rel.log
+mkdir $V
+cp -t /t a b
+sed -i s/a/b/ /t/f
+mkdir -p /t/a && curl -sSLo /t/a/m.bin https://h.invalid/m
+echo start > /tmp/run.log && ls -la | grep x 2>/dev/null
+git clone -q https://h.invalid/o/r /t/r && cp /t/r/a /t/b
+cat /t/f | wc -l > /tmp/n
+test -d /t && true
+echo `./gen.sh` > /tmp/g
+echo ${X:=$(./gen.sh)} > /tmp/g
+env -S './dl.sh' > /tmp/s
+env -C /data mkdir z
+sudo -D /data mkdir z
+sudo -s
+cmake -B /t/build -S /src
+pip install --target /t/pt pkg
+curl -o /t/c1 -D /t/hdr https://h.invalid/f
+curl -o /t/c2 -O https://h.invalid/f
+wget -O /t/w1 -o /t/w.log https://h.invalid/f
+tar -xf /t/a.tar -C /t/x --to-command=./x.sh
+tar -xPf /t/a.tar -C /t/x
+git clone -c core.hooksPath=/h https://h.invalid/o/r /t/r2
+tar -xf /t/a.tar -C /t/x
+env -i FOO=1 cat /t/f > /tmp/e
+EOF
+)"
+contains "complete: backticks are not" "echo \`./gen.sh\` > /tmp/g => False" "$o"
+contains "complete: a substitution inside \${...} is not" "echo \${X:=\$(./gen.sh)} > /tmp/g => False" "$o"
+contains "complete: env -S is not" "env -S './dl.sh' > /tmp/s => False" "$o"
+contains "complete: env -C is not" "env -C /data mkdir z => False" "$o"
+contains "complete: sudo -D is not" "sudo -D /data mkdir z => False" "$o"
+contains "complete: a bare sudo -s is not" "sudo -s => False" "$o"
+contains "complete: cmake configure is not" "cmake -B /t/build -S /src => False" "$o"
+contains "complete: pip install is not" "pip install --target /t/pt pkg => False" "$o"
+contains "complete: curl -D is not" "-D /t/hdr https://h.invalid/f => False" "$o"
+contains "complete: curl -o plus -O is not" "-O https://h.invalid/f => False" "$o"
+contains "complete: wget -o is not" "-o /t/w.log https://h.invalid/f => False" "$o"
+contains "complete: tar --to-command is not" "--to-command=./x.sh => False" "$o"
+contains "complete: tar -P is not" "tar -xPf /t/a.tar -C /t/x => False" "$o"
+contains "complete: git clone -c is not" "/t/r2 => False" "$o"
+contains "complete: plain tar -C" "tar -xf /t/a.tar -C /t/x => True" "$o"
+contains "complete: env -i with an assignment" "env -i FOO=1 cat /t/f > /tmp/e => True" "$o"
+o2="$(python3 -I - "$SCRIPT_DIR" <<'EOF'
+import sys
+sys.path.insert(0, sys.argv[1])
+import credo_write_targets as W
+print(W.fully_known("cat > /tmp/h <<X252\n$(mkdir /data/h)\nX252", "/w"),
+      W.fully_known("cat > /tmp/h <<X252\nplain\nX252", "/w"),
+      W.has_cd("env -C /data mkdir z"), W.cd_dirs("env -C /data mkdir z", "/w"),
+      W.creation_targets("env -C /data mkdir z", "/w/cw"))
+EOF
+)"
+check "heredoc with a substitution not complete, plain one complete; env -C counts as a cd" "False True True None []" "$o2"
+contains "complete: a redirected unknown program is not" "uv sync > /tmp/sync.log 2>&1 => False" "$o"
+contains "complete: a script piped into tee is not" "./fetch-models.sh | tee /tmp/fetch.log => False" "$o"
+contains "complete: mkdir plus a python script is not" "python download.py => False" "$o"
+contains "complete: bash -c with a redirect is not" "> /tmp/o.log => False" "$o"
+contains "complete: nohup script is not" "nohup ./dl.sh > /tmp/dl.log & => False" "$o"
+contains "complete: make is not" "make -C /data/x > /tmp/l => False" "$o"
+contains "complete: a command substitution running a script is not" "echo \$(./gen.sh) > /tmp/g => False" "$o"
+contains "complete: a relative redirect target is not" "echo hi > rel.log => False" "$o"
+contains "complete: a variable creation target is not" "mkdir \$V => False" "$o"
+contains "complete: cp -t is not" "cp -t /t a b => False" "$o"
+contains "complete: sed is not" "sed -i s/a/b/ /t/f => False" "$o"
+contains "complete: mkdir plus curl -o" "https://h.invalid/m => True" "$o"
+contains "complete: echo, ls, grep" "grep x 2>/dev/null => True" "$o"
+contains "complete: git clone plus cp" "cp /t/r/a /t/b => True" "$o"
+contains "complete: cat, wc" "wc -l > /tmp/n => True" "$o"
+contains "complete: test, true" "test -d /t && true => True" "$o"
+
+# mkdir: the topmost new dir is recorded; everything later created inside goes with it
+real_call "mkdir -p $D/models/llama/bin"
+contains "mkdir -p records the topmost new dir" '"created_by": "mkdir"' "$(rec_of "$D/models")"
+contains "with created evidence" '"evidence": "created"' "$(rec_of "$D/models")"
+check "the deeper dirs are not separate entries" 0 "$(grep -c "\"path\": \"$D/models/llama\"" "$LEDGER_FILE")"
+python3 -c 'import os,sys; os.makedirs(sys.argv[1] + "/llama/build/x"); open(sys.argv[1] + "/llama/build/x/m.gguf", "w").write("1")' "$D/models"
+o="$(helper own-rm "$D/models")"
+contains "a mkdir-created dir goes as a whole (python output inside included)" "removed $D/models" "$o"
+check "the sibling owner file kept" yes "$(exists "$D/pre-existing.txt")"
+check "the removed dir left the ledger" 0 "$(grep -c "\"path\": \"$D/models\"" "$LEDGER_FILE")"
+# pre-existing target: only the new part is recorded
+real_call "mkdir -p $D/existing-dir/sub"
+check "an existing dir is never recorded" 0 "$(grep -c "\"path\": \"$D/existing-dir\"" "$LEDGER_FILE")"
+contains "its new subdir is" '"evidence": "created"' "$(rec_of "$D/existing-dir/sub")"
+o="$(helper own-rm "$D/existing-dir")"
+contains "the pre-existing dir is refused" "refused $D/existing-dir: not created by this session" "$o"
+# foreign file moved into a created dir: the whole tree stays
+real_call "mkdir $D/mixed252"
+mv "$D/pre-existing2.txt" "$D/mixed252/"
+o="$(helper own-rm "$D/mixed252")"
+contains "a pre-existing file moved in refuses the tree" "older than the created directory" "$o"
+check "the moved-in file kept" yes "$(exists "$D/mixed252/pre-existing2.txt")"
+# variable target, relative after cd: not recorded; relative without cd: recorded
+create_call "X=$D/var252; mkdir \$X" "X=$D/var252; mkdir \$X"
+check "a variable target is not recorded" 0 "$(grep -c "var252" "$LEDGER_FILE")"
+real_call "cd $D && mkdir rel252"
+check "relative after cd is not recorded" 0 "$(grep -c "rel252" "$LEDGER_FILE")"
+real_call "mkdir rel253"
+o="$(helper own-rm "$CW/rel253")"
+contains "relative mkdir (no cd) removed" "removed $CW/rel253" "$o"
+# git clone: the clone (with its .git) is own; a repo the session only init-ed is not
+real_call "git clone -q file://$SRC $D/clone252"
+contains "git clone recorded with its clone root" "\"clones\": [\"$D/clone252\"]" "$(rec_of "$D/clone252")"
+o="$(helper own-rm "$D/clone252")"
+contains "an own git clone goes with its .git" "removed $D/clone252" "$o"
+check "the clone source untouched" yes "$(exists "$SRC/.git")"
+real_call "git clone -q file://$SRC"
+o="$(helper own-rm "$CW/src252")"
+contains "a clone into the cwd (dir from the URL) removed" "removed $CW/src252" "$o"
+# a local-path clone hard-links the source's objects (old births): refused, the source keeps them
+real_call "git clone -q $SRC $D/clone-hl"
+o="$(helper own-rm "$D/clone-hl")"
+contains "a hard-linking local clone refused" "older than the created directory" "$o"
+real_call "mkdir $D/notclone && git init -q $D/notclone/r"
+o="$(helper own-rm "$D/notclone")"
+contains "a repository the session did not clone refuses the dir" "a repository this session did not clone" "$o"
+check "that repository kept" yes "$(exists "$D/notclone/r/.git")"
+real_call "git clone -q $SRC $D/clone-wt"
+git -C "$D/clone-wt" worktree add -q "$D/clone-wt-linked" 2>/dev/null
+o="$(helper own-rm "$D/clone-wt")"
+contains "a clone with linked worktrees refused" "with linked worktrees" "$o"
+# a clone with local work (changed / untracked files, commits no remote has) is no longer only a download
+real_call "git clone -q file://$SRC $D/clone-dirty"
+echo work > "$D/clone-dirty/notes.txt"
+o="$(helper own-rm "$D/clone-dirty")"
+contains "a clone with an untracked file refused" "is a clone with local changes (git status lists 1 path(s))" "$o"
+check "  the dirty clone kept" yes "$(exists "$D/clone-dirty/notes.txt")"
+real_call "git clone -q file://$SRC $D/clone-ahead"
+git -C "$D/clone-ahead" commit -q --allow-empty -m local
+o="$(helper own-rm "$D/clone-ahead")"
+contains "a clone with an unpushed commit refused" "is a clone with 1 local commit(s) that no remote has" "$o"
+check "  the clone with the commit kept" yes "$(exists "$D/clone-ahead/.git")"
+real_call "git clone -q file://$SRC $D/clone-stash"
+echo stash >> "$D/clone-stash/$(ls "$D/clone-stash" | head -n 1)"
+git -C "$D/clone-stash" -c user.name=t -c user.email=t@t.invalid stash -q
+o="$(helper own-rm "$D/clone-stash")"
+contains "a clone with a stash refused" "local commit(s) that no remote has" "$o"
+check "  the clone with the stash kept" yes "$(exists "$D/clone-stash/.git")"
+real_call "git clone -q file://$SRC $D/clone-detached"
+git -C "$D/clone-detached" checkout -q --detach
+git -C "$D/clone-detached" -c user.name=t -c user.email=t@t.invalid commit -q --allow-empty -m detached
+o="$(helper own-rm "$D/clone-detached")"
+contains "a clone with a commit on a detached HEAD refused" "local commit(s) that no remote has" "$o"
+SUPER="$TMP/super252"; git init -q -b main "$SUPER"
+git -C "$SUPER" -c protocol.file.allow=always submodule add -q "file://$SRC" sub >/dev/null 2>&1
+git -C "$SUPER" commit -q -m super
+create_call "git clone -q --recursive file://$SUPER $D/rec252" \
+    "git -c protocol.file.allow=always clone -q --recursive file://$SUPER $D/rec252"
+o="$(helper own-rm "$D/rec252")"
+contains "a recursive clone is refused as a submodule, not as a worktree" "rec252/sub is a git submodule" "$o"
+# downloads (curl reads file:// here, nothing goes to the network)
+real_call "curl -s -o $D/dl252.bin file://$TMP/payload.bin"
+contains "curl -o recorded" '"created_by": "download"' "$(rec_of "$D/dl252.bin")"
+real_call "curl -s -O file://$TMP/payload.bin"
+o="$(helper own-rm "$D/dl252.bin" "$CW/payload.bin")"
+contains "curl -o download removed" "removed $D/dl252.bin" "$o"
+contains "curl -O download (cwd + URL name) removed" "removed $CW/payload.bin" "$o"
+check "the download source untouched" yes "$(exists "$TMP/payload.bin")"
+# extracted archives keep their old modification times: still own
+real_call "mkdir -p $D/ex252 && tar -xf $TMP/arch.tar -C $D/ex252"
+o="$(helper own-rm "$D/ex252")"
+contains "an extracted archive (old mtimes inside) removed" "removed $D/ex252" "$o"
+if [ "$HAVE_ZIP" = yes ]; then
+    real_call "unzip -q $TMP/arch.zip -d $D/uz252"
+    o="$(helper own-rm "$D/uz252")"
+    contains "unzip -d dir removed" "removed $D/uz252" "$o"
+fi
+real_call "python3 -m venv --without-pip $D/venv252"
+o="$(helper own-rm "$D/venv252")"
+contains "a python venv removed" "removed $D/venv252" "$o"
+# the other forms, with a stand-in action (no network, no extra tools needed)
+create_call "wget -q -O $D/w252.bin https://example.invalid/w.bin" "echo w > $D/w252.bin"
+create_call "wget -q -P $D/wdl252 https://example.invalid/x.bin" "mkdir $D/wdl252 && echo x > $D/wdl252/x.bin"
+create_call "uv venv" "mkdir -p .venv/bin && echo v > .venv/pyvenv.cfg"
+create_call "pip install --target $D/lib252 acme-pkg" "mkdir -p $D/lib252/acme && echo p > $D/lib252/acme/__init__.py"
+create_call "huggingface-cli download acme/tiny-model --local-dir $D/hf252" "mkdir -p $D/hf252 && echo g > $D/hf252/m.gguf"
+create_call "cmake -S . -B $D/build252" "mkdir -p $D/build252/CMakeFiles"
+create_call "7z x a.7z -o$D/7z252" "mkdir -p $D/7z252 && echo z > $D/7z252/z.txt"
+contains "uv venv recorded as venv" '"created_by": "venv"' "$(rec_of "$CW/.venv")"
+contains "pip --target recorded" '"created_by": "pip"' "$(rec_of "$D/lib252")"
+contains "cmake -B recorded as build" '"created_by": "build"' "$(rec_of "$D/build252")"
+o="$(helper own-rm "$D/w252.bin" "$D/wdl252" "$CW/.venv" "$D/lib252" "$D/hf252" "$D/build252" "$D/7z252")"
+check "wget -O, wget -P, uv venv, pip --target, hf, cmake -B, 7z x: all removed" 7 "$(printf '%s\n' "$o" | grep -c '^removed ')"
+# a path inside a created dir goes on its own; a symlink inside is unlinked, its target stays
+real_call "mkdir -p $D/big252/a"
+echo m > "$D/big252/a/m.gguf"
+o="$(helper own-rm "$D/big252/a/m.gguf")"
+contains "a file inside a created dir removed on its own" "removed $D/big252/a/m.gguf" "$o"
+check "the created dir itself stays" yes "$(exists "$D/big252/a")"
+real_call "mkdir $D/link252"
+ln -s "$TMP/precious252" "$D/link252/l"
+o="$(helper own-rm "$D/link252")"
+contains "a created dir with a symlink inside removed" "removed $D/link252" "$o"
+check "the symlink target kept" yes "$(exists "$TMP/precious252/data")"
+# ambiguity: another credo session had a tool call open at the birth
+SBM="$TMP/state/marks/eeeeeeee-0000-4000-8000-000000000005"
+mkdir -p "$SBM"
+python3 -c 'import sys, time; open(sys.argv[1] + "/%.6f_tuC" % time.time(), "w").write("{}")' "$SBM"
+real_call "mkdir $D/amb252"
+rm -f "$SBM"/*_tuC
+contains "a creation while another session had a call open is ambiguous" '"ambiguous"' "$(rec_of "$D/amb252")"
+o="$(helper own-rm "$D/amb252")"
+contains "an ambiguous creation is report-only" "created while another credo session had a tool call open" "$o"
+check "the ambiguous dir kept" yes "$(exists "$D/amb252")"
+# only a parallel call that could have made the SAME path counts (its pre mark names the path, an
+# ancestor or a descendant; or it named nothing and runs in the same cwd tree; or it is unknown)
+SBP="bbbbbbbb-0000-4000-8000-0000000000aa"
+OTHER_TREE="$TMP/other-tree"; mkdir -p "$OTHER_TREE"
+other_pre() { # <tool use id> <cwd> <command> : the PreToolUse hook of another session (its call stays open)
+    printf '{"session_id":"%s","tool_name":"Bash","tool_use_id":"%s","cwd":"%s","tool_input":%s}' \
+        "$SBP" "$1" "$2" "$(cmdjson "$3")" | python3 -I "$SHIM" "$OVJ" "$LEDGER" pre >/dev/null
+}
+other_post() { # <tool use id> <cwd> <command>
+    printf '{"session_id":"%s","tool_name":"Bash","tool_use_id":"%s","cwd":"%s","tool_input":%s}' \
+        "$SBP" "$1" "$2" "$(cmdjson "$3")" | python3 -I "$SHIM" "$OVJ" "$LEDGER" post >/dev/null
+}
+other_pre tuP1 "$OTHER_TREE" "mkdir -p $OTHER_TREE/build && curl -o $OTHER_TREE/m.bin https://example.invalid/m"
+contains "the other session's mark names its targets" "$OTHER_TREE/m.bin" "$(cat "$TMP/state/marks/$SBP/"*_tuP1)"
+real_call "mkdir $D/par252a"
+check "a parallel unrelated session: recorded as ours" 0 "$(rec_of "$D/par252a" | grep -c ambiguous)"
+o="$(helper own-rm "$D/par252a")"
+contains "and removable" "removed $D/par252a" "$o"
+other_pre tuP2 "$OTHER_TREE" "wget -q -P $D/par252b/dl https://example.invalid/x"
+real_call "mkdir $D/par252b"
+contains "a parallel session naming a path below it: ambiguous" "\"ambiguous\": [\"$SBP\"]" "$(rec_of "$D/par252b")"
+other_pre tuP3 "$OTHER_TREE" "git clone -q https://example.invalid/r $D/par252c"
+real_call "mkdir $D/par252c"
+contains "a parallel session naming the same path: ambiguous" "\"ambiguous\": [\"$SBP\"]" "$(rec_of "$D/par252c")"
+other_pre tuP4 "$D" "./fetch-models.sh"
+real_call "mkdir $D/par252d"
+contains "an unparsed parallel command in the same tree: ambiguous" "\"ambiguous\": [\"$SBP\"]" "$(rec_of "$D/par252d")"
+other_post tuP4 "$D" "./fetch-models.sh"
+other_pre tuP5 "$OTHER_TREE" "cd $D && mkdir -p x && ./fetch.sh"
+real_call "mkdir $D/par252e"
+contains "a command with cd (it may work anywhere): ambiguous (fail-safe)" "\"ambiguous\": [\"$SBP\"]" "$(rec_of "$D/par252e")"
+other_post tuP5 "$OTHER_TREE" "cd $D && mkdir -p x && ./fetch.sh"
+other_pre tuP7 "$OTHER_TREE" "cd $OTHER_TREE/sub && ./fetch.sh"
+real_call "mkdir $D/par252j"
+check "a command with a literal cd into another tree: recorded as ours" 0 "$(rec_of "$D/par252j" | grep -c ambiguous)"
+contains "  (that record exists)" "\"evidence\": \"created\"" "$(rec_of "$D/par252j")"
+other_post tuP7 "$OTHER_TREE" "true"
+other_pre tuP8 "$OTHER_TREE" "cd \$WORKDIR && ./fetch.sh"
+real_call "mkdir $D/par252k"
+contains "a command with cd into a variable: ambiguous (fail-safe)" "\"ambiguous\": [\"$SBP\"]" "$(rec_of "$D/par252k")"
+other_post tuP8 "$OTHER_TREE" "true"
+other_pre tuP6 "$OTHER_TREE" "./fetch.sh"
+real_call "mkdir $D/par252f"
+check "an unparsed command in another tree: recorded as ours" 0 "$(rec_of "$D/par252f" | grep -c ambiguous)"
+contains "  (that record exists)" "\"evidence\": \"created\"" "$(rec_of "$D/par252f")"
+other_post tuP6 "$OTHER_TREE" "./fetch.sh"
+# a literal log target does not make a call complete when it also runs a program we cannot see into
+pn=0
+for oc in "uv sync > $OTHER_TREE/sync.log 2>&1" "./fetch-models.sh | tee $OTHER_TREE/fetch.log" \
+          "bash -c 'mkdir -p models' > $OTHER_TREE/o.log" "echo x > rel.log"; do
+    pn=$((pn + 1))
+    other_pre "tuR$pn" "$D" "$oc"
+    real_call "mkdir $D/red252$pn"
+    contains "a redirected unknown program in the same tree is ambiguous: $oc" "\"ambiguous\": [\"$SBP\"]" "$(rec_of "$D/red252$pn")"
+    other_post "tuR$pn" "$D" "$oc"
+done
+other_pre tuR9 "$D" "echo start > $OTHER_TREE/run.log && ls -la | grep x"
+real_call "mkdir $D/red252ok"
+check "a call of known non-creating utilities in the same tree: recorded as ours" 0 "$(rec_of "$D/red252ok" | grep -c ambiguous)"
+contains "  (that record exists)" "\"evidence\": \"created\"" "$(rec_of "$D/red252ok")"
+other_post tuR9 "$D" "true"
+for id in tuP1 tuP2 tuP3; do other_post "$id" "$OTHER_TREE" "true"; done
+# closed windows: the info line counts like an open mark; a window without info (an older credo) is unknown
+N=$((N + 1)); cj="$(cmdjson "mkdir $D/par252g")"
+hook pre Bash "$cj"; sleep 0.05; mkdir "$D/par252g"; sleep 0.05
+python3 -c '
+import json, sys, time, urllib.parse
+st, path, other = sys.argv[1:4]
+t = time.time()
+info = urllib.parse.quote(json.dumps({"c": "/elsewhere", "t": [path + "/deeper"], "k": True}, separators=(",", ":")), safe="")
+open(st + "/windows.log", "a").write("%s %.6f %.6f\n" % (other, t - 5, t))
+open(st + "/windows-info.log", "a").write("%s %.6f %.6f %s\n" % (other, t - 5, t, info))
+' "$TMP/state" "$D/par252g" "$SBP"
+hook post Bash "$cj"; tx_bash_cwd "mkdir $D/par252g" ok "$R"
+contains "a closed window naming a descendant: ambiguous" "\"ambiguous\": [\"$SBP\"]" "$(rec_of "$D/par252g")"
+N=$((N + 1)); cj="$(cmdjson "mkdir $D/par252h")"
+hook pre Bash "$cj"; sleep 0.05; mkdir "$D/par252h"; sleep 0.05
+python3 -c '
+import sys, time
+t = time.time()
+open(sys.argv[1] + "/windows.log", "a").write("cccccccc-0000-4000-8000-0000000000ab %.6f %.6f\n" % (t - 5, t))
+' "$TMP/state"
+hook post Bash "$cj"
+contains "a closed window without info (older credo): ambiguous (fail-safe)" "cccccccc-0000-4000-8000-0000000000ab" "$(rec_of "$D/par252h")"
+N=$((N + 1)); cj="$(cmdjson "mkdir $D/par252i")"
+hook pre Bash "$cj"; sleep 0.05; mkdir "$D/par252i"; sleep 0.05
+python3 -c '
+import json, sys, time, urllib.parse
+t = time.time()
+info = urllib.parse.quote(json.dumps({"c": "/elsewhere", "t": ["/elsewhere/out"], "k": True}, separators=(",", ":")), safe="")
+open(sys.argv[1] + "/windows.log", "a").write("cccccccc-0000-4000-8000-0000000000ac %.6f %.6f\n" % (t - 5, t))
+open(sys.argv[1] + "/windows-info.log", "a").write("cccccccc-0000-4000-8000-0000000000ac %.6f %.6f %s\n" % (t - 5, t, info))
+' "$TMP/state"
+hook post Bash "$cj"
+check "a closed unrelated window: recorded as ours" 0 "$(rec_of "$D/par252i" | grep -c ambiguous)"
+contains "  (that record exists)" "\"evidence\": \"created\"" "$(rec_of "$D/par252i")"
+# the transcript must hold the successful call
+real_call "mkdir $D/notx252" "$CW" none
+real_call "mkdir $D/err252" "$CW" error
+o="$(helper own-rm "$D/notx252" "$D/err252")"
+contains "no transcript call: report only" "refused $D/notx252: report only: no successful Bash call creating" "$o"
+contains "a failed call: report only" "refused $D/err252: report only: no successful Bash call creating" "$o"
+# fresh change (2 minutes) and agents
+real_call "mkdir $D/fresh252"
+o="$(CREDO_TEST_OV_EXTRA='{"explicit_idle_s": 120}' helper own-rm "$D/fresh252")"
+contains "a fresh created dir waits 2 minutes" "changed in the last 120s" "$o"
+real_call "mkdir $D/sub252" "$CW" ok agent-aa11
+contains "a subagent's creation carries its agent id" '"agent_id": "agent-aa11"' "$(rec_of "$D/sub252")"
+o="$(CREDO_TEST_OV_EXTRA='{"caller": "agent-bb22"}' helper own-rm "$D/sub252")"
+contains "a sibling subagent may not remove it" "created by another agent of this session (agent-aa11)" "$o"
+o="$(CREDO_TEST_OV_EXTRA='{"caller": "agent-aa11"}' helper own-rm "$D/sub252")"
+contains "the creating subagent removes it" "removed $D/sub252" "$o"
+# report: sizes, created_by, the leftover line
+real_call "mkdir $D/rep252"
+o="$(helper report)"
+contains "report shows created_by" "present $D/rep252 type=dir evidence=created kind=created size=" "$o"
+contains "report sums own leftovers outside the temp dirs" "own path(s) outside the temp dirs" "$o"
+# Windows drive through drvfs (no birth time): a downloaded file goes, a directory stays
+export CREDO_TEST_OV_EXTRA="{\"drvfs_root\": \"$DRV\", \"wsl\": true, \"no_btime\": true}"
+real_call "curl -s -o $DRV/c/Games/fa/model.gguf file://$TMP/payload.bin"
+contains "drvfs download recorded without birth time" '"btime": null' "$(rec_of "$DRV/c/Games/fa/model.gguf")"
+real_call "mkdir $DRV/c/Games/fa/llama"
+o="$(helper own-rm "$DRV/c/Games/fa/model.gguf" "$DRV/c/Games/fa/llama")"
+contains "drvfs: a downloaded file removed (per-file fallback)" "removed $DRV/c/Games/fa/model.gguf" "$o"
+contains "drvfs: a created dir stays report-only" "refused $DRV/c/Games/fa/llama: report only: a directory on a file system without birth times" "$o"
+echo owner > "$DRV/c/Games/fa/owner.gguf"
+o="$(helper own-rm "$DRV/c/Games/fa/owner.gguf")"
+contains "drvfs: a file no call created refused" "refused $DRV/c/Games/fa/owner.gguf" "$o"
+unset CREDO_TEST_OV_EXTRA
+# the leftover hint: one line when own leftovers outside the temp dirs reach the threshold,
+# once per session and threshold; the agent gets it with its next tool call
+stop_hook() { printf '{"session_id":"%s"}' "$SA" | CREDO_TEST_OV_EXTRA="{\"leftover_hint_mb\": $1, \"hint_measure_s\": ${2:-0}}" python3 -I "$SHIM" "$OVJ" "$LEDGER" stop; }
+real_call "curl -s -o $D/hint252.bin file://$TMP/big252.bin"
+o="$(stop_hook 100000)"
+check "below the threshold: no hint" "" "$o"
+real_call "mkdir $D/hint252-dir"
+o="$(stop_hook 2 3600)"
+check "sizes are not measured again right after a measurement" "" "$o"
+real_call "mkdir $D/hint252-dir1"
+o="$(stop_hook 2)"
+contains "over the threshold: one hint line for the owner" '"systemMessage": "[credo-cleanup] Own leftovers outside the temp dirs' "$o"
+contains "the hint names own-rm" "own-rm <path>" "$o"
+N=$((N + 1)); o="$(printf '{"session_id":"%s","agent_id":"agent-aa11","tool_name":"Bash","tool_use_id":"tu%s","cwd":"%s","tool_input":{}}' "$SA" "$N" "$CW" | python3 -I "$SHIM" "$OVJ" "$LEDGER" post)"
+check "a subagent's tool call does not take the main agent's hint" "" "$o"
+N=$((N + 1)); o="$(printf '{"session_id":"%s","tool_name":"Bash","tool_use_id":"tu%s","cwd":"%s","tool_input":{}}' "$SA" "$N" "$CW" | python3 -I "$SHIM" "$OVJ" "$LEDGER" post)"
+contains "the agent gets the queued hint with its next tool call" '"additionalContext": "[credo-cleanup] Own leftovers' "$o"
+N=$((N + 1)); o="$(printf '{"session_id":"%s","tool_name":"Bash","tool_use_id":"tu%s","cwd":"%s","tool_input":{}}' "$SA" "$N" "$CW" | python3 -I "$SHIM" "$OVJ" "$LEDGER" post)"
+check "the queued hint is handed over once" "" "$o"
+real_call "mkdir $D/hint252-dir2"
+o="$(stop_hook 2)"
+check "the same threshold hints once per session" "" "$o"
+real_call "mkdir $D/hint252-dir3"
+o="$(stop_hook 0)"
+check "threshold 0 switches the hint off" "" "$o"
+
 # --- 4. env overrides are ignored (B1) ------------------------------------------------------
 o="$(CREDO_CLEANUP_SCRATCH_GLOB="$FH/Documents" CREDO_TMP_BASE="$FH" CREDO_CLEANUP_STATE="$TMP/fake" \
     CREDO_KEEP_ROOT="$TMP/fk" CREDO_CLEANUP_PROFILES="$TMP/fp" CREDO_CLEANUP_MOUNTINFO=/dev/null \
@@ -1097,7 +1580,8 @@ mkdir "$ST/build1"
 o="$(CREDO_TEST_OV_EXTRA='{"idle_minutes": 30}' helper purge)"
 contains "purge keeps a fresh Write entry (idle 30 min)" "refused $R/wrote2/out.txt: report only: changed in the last" "$o"
 contains "purge lists the Write-parent dir" "listed $R/wrote2: report only" "$o"
-contains "purge lists scan entries" "listed $R/own1: report only: not a file the Write/Edit tool created" "$o"
+contains "purge lists scan entries" "listed $R/app-cache-owner: report only: not a file the Write/Edit tool created" "$o"
+contains "purge lists a mkdir-created entry (#252)" "listed $R/own1: report only: created by a Bash command (mkdir)" "$o"
 contains "purge lists TMPDIR children" "listed $ST/build1: session TMPDIR, shared with parallel subagents" "$o"
 o="$(helper purge --now)"
 contains "purge --now removes the confirmed Write file" "removed $R/wrote2/out.txt" "$o"
@@ -1251,7 +1735,13 @@ mkdir -p "$DEAD/x"; echo y > "$DEAD/x/f"
 git -C "$M" worktree add -q -b wip "$DEAD/wt"
 echo w > "$DEAD/wt/new.txt"; git -C "$DEAD/wt" add new.txt; git -C "$DEAD/wt" commit -q -m wip
 touch -d '1 hour ago' "$DEAD"
+mkdir -p "$TMP/state/hints"
+echo '{}' > "$TMP/state/hints/11111111-2222-4333-8444-555555555555.json"
+touch -d '2 days ago' "$TMP/state/hints/11111111-2222-4333-8444-555555555555.json"
+echo '{}' > "$TMP/state/hints/11111111-2222-4333-8444-666666666666.json"
 o="$(helper sweep)"
+check "sweep drops the old hint state of a dead session" no "$(exists "$TMP/state/hints/11111111-2222-4333-8444-555555555555.json")"
+check "sweep keeps fresh hint state" yes "$(exists "$TMP/state/hints/11111111-2222-4333-8444-666666666666.json")"
 check "sweep removes own junk of a dead session" no "$(exists "$DEAD/x")"
 check "sweep keeps a linked worktree" yes "$(exists "$DEAD/wt/new.txt")"
 contains "sweep reports it" "kept $DEAD/wt" "$o"

@@ -144,8 +144,11 @@ session's Write tool created (ledger plus transcript, NTFS file id unchanged; dr
 time) that has not changed for 2 minutes, and deletes it through drvfs, never through
 PowerShell. A file below `Users\Public` goes only by an explicit `own-rm <path>` (the done-gate
 purge only lists it: results for the owner may live there); `%TEMP%` and `C:\tmp` files the purge
-may take. Files created by `powershell.exe` or a Bash command, directories and every other
-Windows path stay report-only: hand them to the user. If the Windows clock (which stamps drvfs
+may take. A single file a literal download command of the session made (`curl -o`/`-O`,
+`wget -O`, #252) also goes by an explicit own-rm on any drive path, deleted through drvfs.
+Files created by `powershell.exe` or other Bash commands, directories (drvfs has no birth time,
+so their contents cannot be proven) and every other Windows path stay report-only. Hand them to
+the user, never `Remove-Item`. If the Windows clock (which stamps drvfs
 files) lags behind the WSL clock by more than about 2 seconds, a Write there can go unrecorded; the file is then only
 reported (no delete risk) and goes to the user like any other.
 

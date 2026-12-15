@@ -383,6 +383,11 @@
           },
           {
             "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/credo-py.sh\" \"${CLAUDE_PLUGIN_ROOT}/scripts/credo-ledger.py\" stop",
+            "timeout": 10
+          },
+          {
+            "type": "command",
             "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/credo-code-reconcile.sh\" stop",
             "timeout": 5
           }

@@ -22,8 +22,13 @@ main agent removes its own and its subagents' entries, a subagent only entries w
 the caller comes from a one-time ticket the PreToolUse(Bash) hook writes from Claude Code's agent_id
 (no ticket = unknown caller = no ledger entry). A literal mv / git mv of the session moves the entry
 at once; another same-file-system move is found by its identity until the boyscout prunes the old
-path; a cross-file-system move is not own any more. What python or shell code created outside the
-temp roots is not in the ledger and stays for the owner. The done-gate purge still only takes
+path; a cross-file-system move is not own any more. What a well-known creating command of a Bash
+call made (#252: mkdir, git clone, curl/wget downloads, venvs, pip --target, extracts, cmake -B) is
+own as a whole: own-rm removes it, or a path inside it, when nothing inside is older than its
+recorded birth, belongs to another user, is a mount, or is a repository the session did not clone
+(modification times are not compared there); on a Windows drive only a single downloaded file. What
+other python or shell code created outside the temp roots is not in the ledger and stays for the
+owner. report shows sizes and a leftovers line. The done-gate purge still only takes
 temp-root files. Removed entries leave the ledger (rewritten under its lock); a boyscout pass drops
 entries whose path is gone or holds another inode for a day.
 
@@ -132,6 +137,7 @@ class Target:
         self.info = info or L.TreeInfo()
         self.moved_from = None  # the recorded path of an entry found by its identity (#248)
         self.allowed = None  # (dev, ino) set of a ledger-proven target (#248): delete re-check, ledger drop
+        self.mtime_check = True  # False for a Bash-created tree (#252): archives and downloads keep old mtimes
 
 
 BUILD_DIR_NAMES = {"node_modules", "dist", "build", "out", "coverage", ".next", ".nuxt", ".turbo",
@@ -267,17 +273,23 @@ def check_target(raw, sid, entries, cfg, keep_items, caller=""):
     session_bound = ok and entry is None
     if not ok:
         wt_ok, wt_since, wt_why = own_worktree_output(p, st, entries, caller)
-        if not wt_ok:
-            t.reason = wt_why or why
-            return t
-        since = wt_since
+        if wt_ok:
+            since = wt_since
+        else:
+            # #252: a path inside a directory a Bash command of this session created goes on its own too
+            anc, anc_path = L.created_ancestor(p, entries)
+            if anc is None or anc.get("btime") is None or \
+                    L.not_deletable_entry(anc_path, anc, sid, anywhere=True):
+                t.reason = wt_why or why
+                return t
+            entry, since = anc, anc.get("btime")
     elif entry is not None and entry.get("evidence") == "window" and entry.get("ambiguous"):
         t.reason = "report only: born while other sessions ran tool calls"
         return t
     if not session_bound:
         # #248: own material may lie anywhere, but never a repository root, inside .git, the
         # working directory or its parents, or a top-level path
-        reason = L.outside_refusal(p)
+        reason = L.outside_refusal(p, entry=entry)
         if reason:
             t.reason = reason
             return t
@@ -296,13 +308,26 @@ def check_target(raw, sid, entries, cfg, keep_items, caller=""):
         moved["path"] = p
         entries[p] = moved
         entry = moved
-    if since is None and entry is not None and L.win_temp_root_of(p) and stat.S_ISREG(st.st_mode) \
-            and entry.get("btime") is None and L.birth_time(p) is None:
-        # a Write-created file in a Windows temp dir (#208): drvfs has no birth time; the identity
-        # is the NTFS file id (dev+ino, sequence number included) recorded right after the Write
+    created = entry is not None and entry.get("evidence") == "created"
+    if since is None and entry is not None and (L.win_temp_root_of(p) or (created and L.win_drive_path(p))) \
+            and stat.S_ISREG(st.st_mode) and entry.get("btime") is None and L.birth_time(p) is None:
+        # a Write-created file in a Windows temp dir (#208), or a downloaded file on a Windows
+        # drive (#252): drvfs has no birth time; the identity is the NTFS file id (dev+ino,
+        # sequence number included) recorded right after the call
         t.since = False
         t.info.count, t.info.newest = 1, max(st.st_mtime, st.st_ctime)
         if L.git_tracked(p):
+            t.reason = "tracked by git (use git rm, not the cleanup helper)"
+        return t
+    if created:
+        # #252: a path a Bash command of this session created (or one inside it) goes as a whole
+        # when nothing in it is older than the created path's birth, nothing belongs to another
+        # user, no mount and no repository it did not clone lies inside
+        t.since, t.mtime_check = since, False
+        reason, t.info = L.created_tree_refusal(p, st, since, entries)
+        if reason:
+            t.reason = reason
+        elif L.git_tracked(p):
             t.reason = "tracked by git (use git rm, not the cleanup helper)"
         return t
     t.since = since
@@ -375,7 +400,7 @@ def own_rm(paths, dry=False, quiet_refusals=False, idle_s=EXPLICIT_IDLE_S, calle
         if dry:
             out("would-remove %s" % p)
             continue
-        errs = L.delete_path(p, t.st, t.since, t.allowed)
+        errs = L.delete_path(p, t.st, t.since, t.allowed, t.mtime_check)
         if errs:
             failed.append(p)
             L.log("failed %s (session %s): %s" % (p, sid or "-", "; ".join(errs[:5])))
@@ -437,7 +462,7 @@ def keep(args):
         except OSError as exc:
             out("failed %s: %s" % (p, exc))
             return
-        errs = L.delete_path(p, st, t.since)
+        errs = L.delete_path(p, st, t.since, mtime_check=t.mtime_check)
         if errs:
             out("copied %s -> %s, source not removed: %s" % (p, dest, "; ".join(errs[:3])))
     nst = os.lstat(dest_dir)
@@ -470,6 +495,7 @@ def report(args):
     sids = [session_id()] if not args.all else [os.path.basename(f)[:-6] for f in
                                                 glob.glob(os.path.join(L.state_dir(), "ledger", "*.jsonl"))]
     rows = []
+    t_end = time.time() + float(L.ov("report_budget_s", 20.0))  # #252: sizes within an overall budget
     for sid in sids:
         if not sid:
             continue
@@ -477,22 +503,41 @@ def report(args):
             status = entry_status(p, e)
             if status == "gone":
                 continue
+            size = None
+            if status == "present" and e.get("type") == "file":
+                try:
+                    size = os.lstat(p).st_size
+                except OSError:
+                    pass
+            elif status == "present" and e.get("type") == "dir" and time.time() < t_end:
+                size = L.dir_size(p, max(0.1, t_end - time.time()))
             rows.append({"session": sid, "path": p, "status": status, "type": e.get("type"),
                          "evidence": e.get("evidence"), "kind": e.get("root_kind"),
-                         "ambiguous": e.get("ambiguous") or [], "agent_id": e.get("agent_id")})
-    stmp = L.session_tmp(session_id()) if session_id() else None
+                         "ambiguous": e.get("ambiguous") or [], "agent_id": e.get("agent_id"),
+                         "created_by": e.get("created_by"), "size": size})
+    sid = session_id()
+    stmp = L.session_tmp(sid) if sid else None
     kept = load_keep()
+    left = L.own_leftovers(sid, budget_s=max(0.0, t_end - time.time())) if sid and not args.all else []
+    left_total = sum(s for _, _, s in left if s)
     if args.json:
-        out(json.dumps({"entries": rows, "session_tmp": stmp, "kept": kept}))
+        out(json.dumps({"entries": rows, "session_tmp": stmp, "kept": kept,
+                        "leftovers": [{"path": q, "size": s} for q, _, s in left],
+                        "leftovers_size": left_total}))
         return
     if stmp:
         out("session_tmp %s" % stmp)
     for r in rows:
         extra = " ambiguous=%s" % ",".join(r["ambiguous"]) if r["ambiguous"] else ""
-        out("%s %s type=%s evidence=%s kind=%s%s%s" % (r["status"], r["path"], r["type"], r["evidence"], r["kind"],
-                                                    extra, " session=" + r["session"] if args.all else ""))
+        extra += " created_by=%s" % r["created_by"] if r["created_by"] else ""
+        out("%s %s type=%s evidence=%s kind=%s size=%s%s%s" % (
+            r["status"], r["path"], r["type"], r["evidence"], r["kind"], L.human_size(r["size"]), extra,
+            " session=" + r["session"] if args.all else ""))
     for k in kept:
         out("kept %s item=%s reason=%s" % (k.get("path"), k.get("item"), k.get("reason")))
+    if left:
+        out("leftovers %d own path(s) outside the temp dirs, %s: own-rm what is surely no longer needed "
+            "(no open item, no deliverable)" % (len(left), L.human_size(left_total)))
 
 
 def idle_seconds():
@@ -672,6 +717,16 @@ def sweep(args):
         except OSError:
             pass
     for f in glob.glob(os.path.join(L.state_dir(), "jobs", "*.json")):
+        try:
+            if now - os.lstat(f).st_mtime > DAY:
+                os.unlink(f)
+        except OSError:
+            pass
+    # leftover-hint state of sessions that no longer run (#252)
+    for f in glob.glob(os.path.join(L.state_dir(), "hints", "*")):
+        name = os.path.basename(f)
+        if name.rsplit(".", 1)[0] in live:
+            continue
         try:
             if now - os.lstat(f).st_mtime > DAY:
                 os.unlink(f)
