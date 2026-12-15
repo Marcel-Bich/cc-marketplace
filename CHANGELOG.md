@@ -2,37 +2,47 @@ Consolidated changelog of all plugins in this marketplace. Newest first. Months 
 
 # 2026-12
 
-## dogma
-
-### v1
-
-#### v1.50
-
-##### v1.50.2
-
-###### Changed
-
-- When the delete setting (`§0lgy`) asks for or denies a plain `rm`, `unlink` or `rmdir`, the message
-  names credo's cleanup helper (`credo-cleanup.py own-rm <literal path>`, with its resolved path) as
-  the way to delete the session's own material that is surely no longer needed; without credo the
-  message is unchanged. The helper itself stays no delete finding, also for targets in another
-  repository and after a `cd` there (#248).
-
-##### v1.50.1
-
-###### Fixed
-
-- The session-folder exemption for redirect truncations also knows the current Claude Code
-  scratchpad layout `/tmp/claude-<uid>/s/<id>/scratchpad` (`<id>` = first 8 bytes of
-  sha256 of the lowercased session id, big-endian, modulo 10^12, zero-padded to 12 digits, the
-  same derivation as credo). Before, a `>` into the session's own scratchpad in that layout fell
-  back to the delete setting (a false ask, a deny in an autonomous run). The older layout
-  `/tmp/claude-<uid>/<project>/<session_id>/scratchpad` keeps working; another session's pad or a
-  symlinked one still keeps the normal rules (#249).
-
 ## credo
 
 ### v0
+
+#### v0.100
+
+##### v0.100.0
+
+###### Added
+
+- The remote bridge lets a sender retract its own message by `message_id` (#250). Chats use
+  the new MCP tool `retract`, sessions `credo-remote-bridge.py post --retract <msg id>`. Only
+  the sender may retract it (the chat, also through its linked identity on the other
+  connector, or the same session); anyone else and any unknown id get the same refusal, so
+  nothing tells whether the id exists.
+- A message not delivered yet is dropped ("retracted before delivery"). For a message
+  already delivered the recipient gets a notice that it was retracted and may already have
+  been acted on (a session an injected bridge notice, a chat a `retracted` item on its next
+  `wait_replies`, routed like the message, never stamped, no wake, no receipt), and the
+  sender gets "retracted after delivery (<time>)". Nothing already done is ever claimed
+  undone.
+- `send_message(..., supersedes=<id>)` and `post --supersede <id> <text>` send a new message
+  that replaces an older one; the old one is retracted pointing at the new id.
+- Retractions cross the pc/mailbox federation both ways (`retract` / `retract_result`,
+  capability `retract`). A retraction that arrives first leaves a tombstone bound to the
+  sender, and an older bridge on the other side gets an honest `not_supported` instead.
+
+###### Fixed
+
+- session-move cleanup-script no longer refuses a session resumed in the target because the
+  peer bridge mirrored its pid file into the source (or a profile whose sessions/ links to
+  it). A live holder counts as resumed in the target when its process environment names the
+  target (when readable), every native pid file lies in the target, every bridge mirror names
+  the target as origin, and the target transcript was written since the copy; a session
+  really live in the source still refuses
+- session-move counts a sessions/ dir reached through a symlink once
+- session-move cleanup-script skips a manifest item gone from both profiles with a report
+  line instead of refusing the whole cleanup
+- session-move plan skips Claude Code's shared failed-telemetry queue files
+  (telemetry/1p_failed_events.<id>.<other>.json) with a report line instead of refusing the
+  session; they are never copied or cleaned up
 
 #### v0.99
 
@@ -613,6 +623,34 @@ Consolidated changelog of all plugins in this marketplace. Newest first. Months 
   auto-unblock applies
 - A blocker in `parked/*` now counts as not heading toward done: the SessionStart nudge
   lists the items moved into parked and the ones still waiting there
+
+## dogma
+
+### v1
+
+#### v1.50
+
+##### v1.50.2
+
+###### Changed
+
+- When the delete setting (`§0lgy`) asks for or denies a plain `rm`, `unlink` or `rmdir`, the message
+  names credo's cleanup helper (`credo-cleanup.py own-rm <literal path>`, with its resolved path) as
+  the way to delete the session's own material that is surely no longer needed; without credo the
+  message is unchanged. The helper itself stays no delete finding, also for targets in another
+  repository and after a `cd` there (#248).
+
+##### v1.50.1
+
+###### Fixed
+
+- The session-folder exemption for redirect truncations also knows the current Claude Code
+  scratchpad layout `/tmp/claude-<uid>/s/<id>/scratchpad` (`<id>` = first 8 bytes of
+  sha256 of the lowercased session id, big-endian, modulo 10^12, zero-padded to 12 digits, the
+  same derivation as credo). Before, a `>` into the session's own scratchpad in that layout fell
+  back to the delete setting (a false ask, a deny in an autonomous run). The older layout
+  `/tmp/claude-<uid>/<project>/<session_id>/scratchpad` keeps working; another session's pad or a
+  symlinked one still keeps the normal rules (#249).
 
 # 2026-11
 
