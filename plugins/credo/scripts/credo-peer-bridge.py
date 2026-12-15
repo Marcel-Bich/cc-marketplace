@@ -65,7 +65,9 @@ def make_alive():
         except ProcessLookupError:
             return False
         except PermissionError:
-            return True
+            return False                    # another user's process (pid reused): as kill -0
+        except (OverflowError, ValueError):
+            return False                    # larger than any pid: never alive
         except OSError:
             return None
         return True

@@ -171,6 +171,22 @@ chmod 700 "$HOME_DIR/.claude-a-locked/sessions"
 ok "unreadable sibling: exit 0" "$rc"
 [ -e "$CS/$AFTER_PID.json" ]; ok "unreadable sibling: later sibling is still mirrored" "$?"
 
+# --- a file name with a pid larger than any C long never aborts the scan
+printf '{"pid": 1}' > "$HOME_DIR/.claude-other/sessions/09999999999.json"
+: > "$CS/.credo-bridge.1.tmp.99999999999999999999"
+sleep 600 & BIG_PID=$!; PIDS="$PIDS $BIG_PID"
+mkdesc "$HOME_DIR/.claude-other/sessions/$BIG_PID.json" "$BIG_PID"
+run_bridge; rc=$?
+ok "oversized pid name: exit 0" "$rc"
+[ -e "$CS/$BIG_PID.json" ]; ok "oversized pid name: later live peer is still mirrored" "$?"
+[ -e "$CS/.credo-bridge.1.tmp.99999999999999999999" ]; ok "oversized pid name: its temp file counts as dead" "$(( $? == 0 ))"
+# a pid owned by another user (pid 1, a reused pid) counts as dead, like kill -0
+if [ "$(id -u)" != "0" ]; then
+    printf '{"pid": 1}' > "$HOME_DIR/.claude-other/sessions/1.json"
+    run_bridge
+    [ -e "$CS/1.json" ]; ok "another user's pid is not mirrored" "$(( $? == 0 ))"
+fi
+
 # --- budget: fail-open, the next run finishes the work
 sleep 600 & LATE_PID=$!; PIDS="$PIDS $LATE_PID"
 mkdesc "$HOME_DIR/.claude-other/sessions/$LATE_PID.json" "$LATE_PID"
