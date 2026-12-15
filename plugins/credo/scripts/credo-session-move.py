@@ -48,7 +48,7 @@ Subcommands (every one re-plans from scratch, nothing is cached between calls)
           diverged after the resume is fine), that no live holder exists in any profile
           other than the target (liveness that cannot be determined refuses), and that
           every path is inside the source profile and names THIS session's id.
-          Deciding factor for a live holder (holder_in_target): it counts as the
+          Deciding factor for a live holder (holder_in_target). It counts as the
           session resumed in the TARGET only when its process environment, when
           readable, names the target as CLAUDE_CONFIG_DIR, every native pid file lies
           in a sessions/ dir the target sees, every credo-peer-bridge mirror pid file
@@ -156,7 +156,7 @@ SCAN_DEPTH = 4
 PRUNE_TOP = {"projects", "plugins", "sessions", "backups", "cache", "paste-cache",
              "shell-snapshots", "statsig", "ide"}
 # Top-level dirs whose files may name several sessions and are not needed for a resume
-# (Claude Code's failed-telemetry queue telemetry/1p_failed_events.<sid>.<other>.json): such a
+# (Claude Code's failed-telemetry queue telemetry/1p_failed_events.<sid>.<other>.json). Such a
 # file is SKIPPED (reported, never copied, never cleaned up) instead of refusing the session.
 SKIP_SHARED_TOP = {"telemetry"}
 MANIFEST_REL = os.path.join("credo", "session-move")
@@ -603,21 +603,27 @@ def holder_in_target(h, target):
         CLAUDE_CONFIG_DIR;
       - every native (non-mirror) pid file lies in a sessions/ dir the target sees;
       - every credo-peer-bridge mirror names the target as its origin
-        (credoPeerBridgeFrom; a mirror without a usable origin counts as native where it
-        lies), so mirrors in other profiles never make it "live outside the target";
+        (credoPeerBridgeFrom, or a profile whose sessions/ resolves to the target's; a
+        mirror without a usable origin counts as native where it lies), so mirrors in
+        other profiles never make it "live outside the target";
       - positive proof: the environment names the target, or a native pid file lies in a
         sessions/ dir that ONLY the target sees (a sessions/ dir shared with another
         profile through a symlink proves nothing on its own).
     The transcript part of the decision (target transcript written since the copy, source
     unchanged since the verify) is checked by cmd_cleanup / make_cleanup."""
     t = os.path.realpath(target)
+    t_sess = os.path.realpath(os.path.join(t, "sessions"))
     env = h.get("env_profile")
     if env is not None and env != t:
         return False, "the process runs with CLAUDE_CONFIG_DIR %s" % env
     proof = env == t
     for r in h.get("pid_files", []):
         if r["mirror"] and r["mirror_from"] is not None:
-            if r["mirror_from"] != t:
+            # the bridge names the profile it read the descriptor through; a profile whose
+            # sessions/ is a symlink to the target's counts as the target (mirrors never
+            # prove anything, the native pid file and the environment still decide)
+            if r["mirror_from"] != t and \
+                    os.path.realpath(os.path.join(r["mirror_from"], "sessions")) != t_sess:
                 return False, "bridge mirror %s names the origin %s" % (r["path"], r["mirror_from"])
             continue
         if t not in r["profiles"]:
@@ -1437,7 +1443,7 @@ def make_cleanup(source, target, plan):
             problems.append("manifest of %s was made for other profiles" % s["id"])
             continue
         # A manifest item gone from BOTH profiles (e.g. a per-session registry file pruned by
-        # its own cleanup in source and target) has nothing left to remove: skipped and
+        # its own cleanup in source and target) has nothing left to remove. It is skipped and
         # reported, it no longer refuses the cleanup. Gone on one side only keeps the
         # existing rules (gone from the source refuses, a missing target keeps the source).
         gone = [r for r in man["items"] if not os.path.lexists(os.path.join(source, r))
@@ -1695,7 +1701,7 @@ def cmd_cleanup(args):
             problems.append("%s is the current session" % s["id"])
         if s.get("liveness_error"):
             problems.append(s["liveness_error"])
-        # A live holder may only be the session resumed in the target: holder_in_target()
+        # A live holder may only be the session resumed in the target, decided by holder_in_target()
         # (target pid file / environment, mirrors pointing back to the target) plus the
         # target transcript written since the copy. The source being unchanged since the
         # verify (no growing source transcript) is enforced by make_cleanup.

@@ -72,7 +72,7 @@ subcommand re-plans from scratch; nothing is cached between calls.
      user why. A leftover `.part` is removed by the user, never by the agent or helper
    - `SKIPPED` - Claude Code's shared failed-telemetry queue files
      (`telemetry/1p_failed_events.<id>.<other>.json`, naming several sessions, not needed
-     for a resume): reported, never copied, never in the cleanup, no refusal
+     for a resume). Reported, never copied, never in the cleanup, no refusal
    - `REVIEW` - names with only the short id (e.g. `jobs/<short>`): not copied, user checks
    - `LIVE` / `REFUSED` lines and warnings (e.g. transcript written seconds ago, or a custom
      title / slug with control characters: text output shows those escaped as `\xNN`, so a
@@ -99,13 +99,15 @@ subcommand re-plans from scratch; nothing is cached between calls.
    `python3 <helper> cleanup-script --source S --target T SESSION... --user-confirmed`
    Pass `--user-confirmed` only with that answer. It refuses when the session is live in any
    profile other than the target (or liveness cannot be determined). A live holder counts as
-   the session resumed in the target only when all of these hold: its process environment
+   the session resumed in the target only when all of these hold. Its process environment
    (when readable) names the target as `CLAUDE_CONFIG_DIR`; every native pid file lies in a
    `sessions/` dir the target sees; every peer-bridge mirror (`credoPeerBridge`) names the
-   target as its origin (`credoPeerBridgeFrom`), so a mirror in the source no longer makes it
+   target (or a profile whose `sessions/` resolves to the target's) as its origin
+   (`credoPeerBridgeFrom`), so a mirror in the source no longer makes it
    "live outside the target"; there is positive proof (that environment, or a pid file in a
    `sessions/` dir only the target sees); and the target transcript differs from the copy in
-   the manifest (the resumed session wrote it - else: send one prompt there and retry). The
+   the manifest (the resumed session wrote it; if not, the user sends one prompt there and
+   the agent retries). The
    source transcript must be unchanged since the verify (rule below). It also refuses when no
    green verify manifest exists, when a manifest item is not part of this session's fresh
    plan (a target that diverged after the resume is fine; an item gone from BOTH profiles is

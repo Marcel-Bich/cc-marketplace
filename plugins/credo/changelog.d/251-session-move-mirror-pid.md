@@ -6,7 +6,7 @@ bump: patch
 
 - session-move cleanup-script no longer refuses a session resumed in the target because the
   peer bridge mirrored its pid file into the source (or a profile whose sessions/ links to
-  it): a live holder counts as resumed in the target when its process environment names the
+  it). A live holder counts as resumed in the target when its process environment names the
   target (when readable), every native pid file lies in the target, every bridge mirror names
   the target as origin, and the target transcript was written since the copy; a session
   really live in the source still refuses

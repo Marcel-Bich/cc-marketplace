@@ -1022,6 +1022,12 @@ cp -p "$TMP/mm-src.jsonl" "$MM_S"
 mirror_pid "$SRC_M" "$SPID" "$TMP/mini-mirror/.claude-third"
 run cleanup-script --source "$SRC_M" --target "$DST_M" "$S1" --user-confirmed
 ok "mirror: a mirror naming another origin profile -> refused (got $RC: $OUT)" "$([ "$RC" = 1 ] && has "$OUT" "live outside the target" && echo 0 || echo 1)"
+# the bridge read the descriptor through a profile whose sessions/ links to the target's
+mkdir -p "$TMP/mini-mirror/.claude-y"
+ln -s "$DST_M/sessions" "$TMP/mini-mirror/.claude-y/sessions"
+mirror_pid "$SRC_M" "$SPID" "$TMP/mini-mirror/.claude-y"
+run cleanup-script --source "$SRC_M" --target "$DST_M" "$S1" --user-confirmed
+ok "mirror: origin profile whose sessions/ links to the target's -> generated (got $RC: $OUT)" "$([ "$RC" = 0 ] && echo 0 || echo 1)"
 mirror_pid "$SRC_M" "$SPID" "$DST_M"
 # a native (non-mirror) pid file in the source next to the target one -> refused
 native_pid "$SRC_M" "$SPID"
