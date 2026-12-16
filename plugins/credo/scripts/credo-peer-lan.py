@@ -61,6 +61,13 @@ Unpaired peers (old relays, the Codex peer) keep
 working token-only; a new id at a paired slot is refused and recorded as a pending
 repair until `pair-reset` accepts it.
 
+Offline outbox (see credo_peer_outbox.py): `send --to <session name>` queues a message for
+a peer session that is not reachable now; the relay sends it over the link once a linked
+relay announces a live session with that name (a deliver with queued_id / queued_at; the
+receiver adds credo-queued-id to the opening tag), and marks it delivered only on the
+receiver's answer that the id showed up in the target session's transcript (outbox_ack
+"delivered"). Never expires; cancel with `outbox cancel`.
+
 SAFETY
   - The injected envelope NEVER carries a from-mode attribute. Omitting it is the
     whole point: the receiving session applies its OWN built-in consent gate instead
@@ -132,6 +139,7 @@ import credo_detach as detach
 import credo_linger as linger
 import credo_lock
 import credo_platform
+import credo_peer_outbox as outbox
 import credo_profiles as profiles
 import credo_session_name as session_name
 from credo_session_name import sid_short
@@ -361,6 +369,16 @@ def pidfile_path():
     """State file recording the running daemon's pid+version+port, next to the config.
     A new session's `ensure` reads it to decide whether to leave, replace, or start."""
     return os.path.join(os.path.dirname(config_path()), "peer-lan.pid")
+
+
+def outbox_path():
+    """The offline outbox of this machine's relay (sender side), next to the config."""
+    return os.path.join(os.path.dirname(config_path()), outbox.OUTBOX_FILE)
+
+
+def seen_path():
+    """The queued-message ids injected here (receiver side), next to the config."""
+    return os.path.join(os.path.dirname(config_path()), outbox.SEEN_FILE)
 
 
 def load_config(path=None):
@@ -3738,27 +3756,37 @@ def deliver_local(sess_dirs, session_id, from_name, body, reply, trust_for=None,
     no marker), so a grant is only ever checked against the target's own profile.
     Logs the chosen descriptor. Returns the socket used, or None when nothing was
     delivered. note: see build_envelope."""
+    return deliver_local_ex(sess_dirs, session_id, from_name, body, reply, trust_for, note)[0]
+
+
+def deliver_local_ex(sess_dirs, session_id, from_name, body, reply, trust_for=None, note=None,
+                     queued_id=None):
+    """deliver_local with the outcome: (socket, why). why is "" when delivered, else
+    "absent" (no live descriptor), "failed" (every inject failed before any byte was
+    sent: nothing reached the session) or "maybe" (an inject failed after sending: the
+    frame may have reached the inbox). queued_id: see build_envelope."""
     cands, stale = resolve_sockets_all(sess_dirs, session_id)
     if not cands:
         log("deliver: no live local session %r (%d stale descriptor(s) ignored), dropped"
             % (session_id, stale))
-        return None
+        return None, "absent"
     for sock, pid, sess_dir in cands:
         trust = trust_for(os.path.dirname(sess_dir)) if trust_for is not None else None
         try:
-            inject(sock, from_name, body, reply, trust, note, target=session_id)
+            inject(sock, from_name, body, reply, trust, note, target=session_id,
+                   queued_id=queued_id)
         except InjectMaybeSent as exc:
             log("deliver: inject into %s (pid %s) failed after sending, not retried "
                 "(could deliver twice): %s" % (sock, pid, exc))
-            return None
+            return None, "maybe"
         except Exception as exc:
             log("deliver: inject into %s (pid %s) failed: %s" % (sock, pid, exc))
             continue
         log("deliver: chose descriptor pid %s socket %s for %s (%d live, %d stale%s)"
             % (pid, sock, session_id, len(cands), stale, ", trusted peer" if trust else ""))
-        return sock
+        return sock, ""
     log("deliver: every live descriptor of %r failed, dropped" % session_id)
-    return None
+    return None, "failed"
 
 
 def strip_uds(addr):
@@ -3837,14 +3865,17 @@ CAPTION_NOTE_ATTR = "from-caption-note"
 CAPTION_NOTE_DUP = "not-unique"
 
 
-def build_envelope(body, from_name, reply, trust=None, note=None, target=None, now=None):
+def build_envelope(body, from_name, reply, trust=None, note=None, target=None, now=None,
+                   queued_id=None):
     """from_name is display text (credo_session_name.clean: letters, digits, space
     . _ -, at most FROM_NAME_MAX; a session caption has at most 20). trust: (key,
     peer_id, caption) from _trust_for for a verified trusted paired sender; only then
     (and only with the receiving session's id as target) are from-caption and the
     credo-trust attributes added, the MAC bound to target and the time now (default:
     the current time; see the trusted peers section). note: CAPTION_NOTE_DUP adds the from-caption-note attribute (trust
-    suspended, caption not unique)."""
+    suspended, caption not unique). queued_id: the id of a message from a sender's offline
+    outbox (32 hex digits); it goes into the opening tag as credo-queued-id, where the
+    receiving relay later finds it in the session's transcript (the delivery receipt)."""
     if not isinstance(body, str):
         raise ValueError("body must be text")
     if body_has_envelope_delim(body):
@@ -3858,6 +3889,8 @@ def build_envelope(body, from_name, reply, trust=None, note=None, target=None, n
         attrs.append('from-name="%s"' % safe)
     if note == CAPTION_NOTE_DUP:
         attrs.append('%s="%s"' % (CAPTION_NOTE_ATTR, CAPTION_NOTE_DUP))
+    if isinstance(queued_id, str) and outbox.ID_RE.fullmatch(queued_id):
+        attrs.append('%s="%s"' % (outbox.MARKER_ATTR, queued_id))
     inner = FRAMING_LINE + "\n" + body
     if trust and len(trust) == 3 and session_name.is_caption(trust[2]) \
             and isinstance(target, str) and target:
@@ -3871,13 +3904,14 @@ def build_envelope(body, from_name, reply, trust=None, note=None, target=None, n
     return head + "\n" + inner + "\n</cross-session-message>"
 
 
-def inject(target_socket, from_name, body, reply, trust=None, note=None, target=None):
+def inject(target_socket, from_name, body, reply, trust=None, note=None, target=None,
+           queued_id=None):
     """Write one cross-session-message frame into a local inbox unix socket.
     reply is a 'uds:<path>' address or None. No from-mode is ever set. trust / note /
     target: see build_envelope (trust None for every sender that is not a trusted
     paired peer; target is the receiving session's id)."""
     reply = safe_reply(reply)
-    envelope = build_envelope(body, from_name, reply, trust, note, target)
+    envelope = build_envelope(body, from_name, reply, trust, note, target, queued_id=queued_id)
     frame = {
         "type": "user",
         "message": {"content": envelope},
@@ -4708,6 +4742,19 @@ class Daemon(object):
         # sessions, refreshed by every roster tick; a relayed deliver takes its
         # from_name from here so the deliver path never waits on tmux / kitty
         self.display_names = {}
+        # offline outbox (see credo_peer_outbox): the sender side and the receiver's
+        # ids, next to the machine config; numbers overridable in the config
+        self.outbox = outbox.OutboxStore(outbox_path(), log)
+        self.seen = outbox.SeenStore(seen_path(), log)
+        self.outbox_caps = (int(cfg.get("outbox_max_per_target", outbox.DEFAULT_MAX_PER_TARGET)),
+                            int(cfg.get("outbox_max_total", outbox.DEFAULT_MAX_TOTAL)))
+        self.outbox_ack_timeout = float(cfg.get("outbox_ack_timeout", outbox.DEFAULT_ACK_TIMEOUT))
+        self.outbox_retry = float(cfg.get("outbox_retry", outbox.DEFAULT_RETRY))
+        self.outbox_resend = float(cfg.get("outbox_resend", outbox.DEFAULT_RESEND))
+        self.peer_features = {}   # peer addr "host:port" -> features of its last roster
+        self.outbox_warned = set()   # outbox log tags, logged once each
+        self.outbox_lock = threading.Lock()   # one outbox pass at a time
+        self.seen_lock = threading.Lock()     # receiver: one queued-id decision at a time
 
     # -- lifecycle ----------------------------------------------------------
     def _ensure_sock_dir(self):
@@ -5201,6 +5248,8 @@ class Daemon(object):
             self._on_roster(payload, src_ip, chan)
         elif kind == "deliver":
             self._on_deliver(payload, src_ip, chan)
+        elif kind == "outbox_ack":
+            self._on_outbox_ack(payload, chan)
         elif kind in ("ping", "link"):
             # keepalive / a repeated hello. A ping may carry "bye": the peer's reason
             # for closing this link next (daemon shutdown, link replaced), so the
@@ -6269,6 +6318,9 @@ class Daemon(object):
 
     # -- deliver (inject into a real local session) -------------------------
     def _on_deliver(self, payload, src_ip="", chan=None):
+        if "queued_id" in payload:
+            self._on_queued_deliver(payload, src_ip, chan)
+            return
         target = payload.get("target_sessionId")
         body = payload.get("body", "")
         if not isinstance(body, str) or body_has_envelope_delim(body):
@@ -6331,10 +6383,313 @@ class Daemon(object):
             return None
         return hit[1]
 
+    # -- offline outbox: sender side (see credo_peer_outbox) -----------------
+    def _outbox_targets(self, entry):
+        """Live mirrors whose announced session name is entry["to"] (and whose machine is
+        entry["machine"] when given): [(peer addr, sessionId, machine)]."""
+        key = outbox.name_key(entry["to"])
+        mach = outbox.name_key(entry.get("machine") or "")
+        out = []
+        with self.lock:
+            for (addr, sid), rec in self.remotes.items():
+                if outbox.name_key(rec.get("sess_name")) != key:
+                    continue
+                if mach and outbox.name_key(rec.get("machine")) != mach:
+                    continue
+                out.append((addr, sid, rec.get("machine") or ""))
+        return out
+
+    def outbox_tick(self, now=None):
+        """One outbox pass (roster loop): queued messages whose target is live on a
+        linked relay go out, sent ones awaiting their receipt are sent again every
+        outbox_resend seconds, in-flight ones without any answer are queued again.
+        Nothing expires. Cheap when there is no outbox file."""
+        if not os.path.exists(self.outbox.path):
+            return 0
+        if not self.outbox_lock.acquire(False):
+            return 0
+        try:
+            return self._outbox_pass(time.time() if now is None else now)
+        finally:
+            self.outbox_lock.release()
+
+    def _outbox_pass(self, now):
+        plan = []
+
+        def note(e, why):
+            if e.get("why") != why:
+                e["why"] = why
+                return True
+            return False
+
+        def change(data):
+            dirty = outbox.OutboxStore.prune_history(data, now)
+            for e in data["entries"]:
+                st = e["state"]
+                if st == "inflight" and now - (e.get("sent_at") or 0) > self.outbox_ack_timeout:
+                    e["state"], e["next_try"], st = "queued", now, "queued"
+                    note(e, "no answer from the receiving relay; sending again")
+                    dirty = True
+                if st == "sent":
+                    if now - (e.get("acked_at") or e.get("sent_at") or 0) < self.outbox_resend:
+                        continue
+                elif st != "queued" or (e.get("next_try") or 0) > now:
+                    continue
+                hits = self._outbox_targets(e)
+                if not hits:
+                    dirty |= note(e, ("sent, awaiting the receipt; the session is not live on a "
+                                      "linked relay right now") if st == "sent" else
+                                  "waiting: no live session named %r on a linked relay" % e["to"])
+                    continue
+                if len(set(sid for _a, sid, _m in hits)) > 1:
+                    dirty |= note(e, "waiting: %d live sessions are named %r (queue it again with "
+                                     "--machine)" % (len(hits), e["to"]))
+                    continue
+                addr, sid, mach = hits[0]
+                if outbox.FEATURE not in self.peer_features.get(addr, ()):
+                    dirty |= note(e, "waiting: the relay of %s does not support queued delivery "
+                                     "yet (update credo there)" % (mach or addr))
+                    continue
+                if st == "queued":
+                    e["state"] = "inflight"
+                    note(e, "handed to the link, waiting for the receiving relay")
+                e["attempts"] = (e.get("attempts") or 0) + 1
+                e["sent_at"] = e["acked_at"] = now
+                e["sent_addr"], e["sent_sid"], e["sent_machine"] = addr, sid, mach
+                dirty = True
+                plan.append((dict(e), addr, sid))
+            return None, dirty
+        self.outbox.change(change)
+        for e, addr, sid in plan:
+            self._outbox_send(e, addr, sid, now)
+        return len(plan)
+
+    def _outbox_sender(self, e):
+        """(sessionId, display name) of the sending session now: its queued id while it
+        is live here, else a live local session with the same name (it restarted with a
+        new id), else the queued values."""
+        sid, name = e.get("from_sid") or "", e.get("from_name") or ""
+        names = self.display_names or {}
+        if sid in names:
+            return sid, names[sid]
+        for other, nm in names.items():
+            if name and outbox.name_key(nm) == outbox.name_key(name):
+                return other, nm
+        return sid, name
+
+    def _outbox_send(self, e, addr, sid, now):
+        host, port = split_host_port(addr, self.listen_port)
+        from_sid, from_name = self._outbox_sender(e)
+        payload = {
+            "kind": "deliver",
+            "target_sessionId": sid,
+            "from_sessionId": from_sid,
+            "from_name": session_name.clean(from_name, session_name.NAME_MAX),
+            "body": e["body"],
+            "queued_id": e["id"],
+            "queued_at": int(e["queued_at"]),
+        }
+        try:
+            # only over the link: its answer (outbox_ack) comes back the same way
+            self.send_frame(host, port, payload, allow_raw=False)
+            log("outbox: sent %s to %r (session %s via %s, attempt %d)"
+                % (e["id"][:8], e["to"], sid, addr, e.get("attempts") or 1))
+        except Exception as exc:
+            err = str(exc)
+            log("outbox: send of %s to %s failed: %s" % (e["id"][:8], addr, err))
+
+            def change(data):
+                for x in data["entries"]:
+                    if x["id"] == e["id"] and x["state"] == "inflight":
+                        x["state"], x["next_try"] = "queued", now + self.outbox_retry
+                        x["why"] = "send failed (%s); retrying" % err
+                        return None, True
+                return None, False
+            self.outbox.change(change)
+
+    def _on_outbox_ack(self, payload, chan):
+        """The receiving relay's answer to a queued deliver, accepted only over the link
+        to the address the message went to. delivered = the session took it into its
+        context (receipt); pending = injected, no receipt yet; absent / failed /
+        refused = not in the session, queued again."""
+        if chan is None:
+            return
+        qid, st = payload.get("id"), payload.get("status")
+        if not (isinstance(qid, str) and outbox.ID_RE.fullmatch(qid)) or st not in outbox.ACK_STATUSES:
+            return
+        addr = "%s:%d" % chan.addr
+        rt = payload.get("receipt_at")
+        now = time.time()
+        rt = min(float(rt), now) if isinstance(rt, (int, float)) and not isinstance(rt, bool) else now
+        why_map = {
+            "absent": "the session is not live on the receiving machine right now; queued again",
+            "failed": "the receiving relay could not inject it; queued again",
+            "refused": "refused by the receiving relay (invalid message); queued again",
+        }
+
+        def change(data):
+            for e in data["entries"]:
+                if e["id"] != qid:
+                    continue
+                if e.get("sent_addr") != addr or e["state"] == "delivered":
+                    return None, False
+                if st == "delivered":
+                    late = e["state"] == "cancelled"
+                    e["state"], e["done_at"], e["receipt_at"] = "delivered", now, rt
+                    e["why"] = "receipt: the session took it into its context%s" % (
+                        " (although it was cancelled after sending)" if late else "")
+                    e["notice_pending"] = True
+                    return dict(e), True
+                if e["state"] == "cancelled":
+                    return None, False
+                if st == "pending":
+                    e["state"], e["acked_at"] = "sent", now
+                    e["why"] = ("sent, awaiting the receipt (the session has not taken it into "
+                                "its context yet)")
+                    return None, True
+                e["state"] = "queued"
+                e["next_try"] = now + (self.outbox_resend if st == "refused" else self.outbox_retry)
+                e["why"] = why_map[st]
+                return None, True
+            return None, False
+        done = self.outbox.change(change)
+        if done:
+            log("outbox: %s to %r delivered (receipt)" % (qid[:8], done["to"]))
+            self._outbox_flag(done.get("from_cfg"))
+
+    @staticmethod
+    def _outbox_flag(cfg_dir):
+        """Touch the notice flag of the sender's profile (the prompt hook's cheap test)."""
+        if not isinstance(cfg_dir, str) or not os.path.isabs(cfg_dir) or not os.path.isdir(cfg_dir):
+            return
+        try:
+            d = os.path.join(cfg_dir, "credo")
+            os.makedirs(d, exist_ok=True)
+            fd = os.open(os.path.join(d, outbox.NOTICE_FLAG),
+                         os.O_WRONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+            os.close(fd)
+        except OSError as exc:
+            log("outbox: notice flag in %s not written: %s" % (cfg_dir, exc))
+
+    # -- offline outbox: receiver side ----------------------------------------
+    def _queued_ack(self, chan, qid, status, rt=None):
+        p = {"kind": "outbox_ack", "id": qid, "status": status}
+        if rt:
+            p["receipt_at"] = int(rt)
+        try:
+            chan.send_payload(self.token, p)
+        except Exception as exc:
+            log("outbox: answer %s for %s not sent: %s" % (status, qid[:8], exc))
+
+    def _on_queued_deliver(self, payload, src_ip="", chan=None):
+        """A message from a sender's offline outbox. At most once per id into a live
+        session: a resend of an id that is already in a live session (or was received)
+        is answered again, never injected again; it is injected again only when the
+        session it went into is gone without having received it. The receipt is the id
+        in the session's own transcript (see credo_peer_outbox.scan_transcript). Same
+        envelope, labels and consent gate as a live message, never a trust marker."""
+        qid = payload.get("queued_id")
+        if not (isinstance(qid, str) and outbox.ID_RE.fullmatch(qid)):
+            return
+        if chan is None:
+            if warn_once(self.outbox_warned, ("fresh", src_ip)):
+                log("outbox: queued deliver from %s over a fresh connection ignored (it needs "
+                    "the link for its answer)" % (src_ip or "?"))
+            return
+        target, body = payload.get("target_sessionId"), payload.get("body")
+        qat = payload.get("queued_at")
+        if (not isinstance(body, str) or not body or body_has_envelope_delim(body)
+                or len(body) > outbox.BODY_MAX or not isinstance(target, str) or not target
+                or not isinstance(qat, (int, float)) or isinstance(qat, bool)):
+            self._queued_ack(chan, qid, "refused")
+            return
+        addr = "%s:%d" % chan.addr
+        dirs = profile_sessions_dirs()
+        with self.seen_lock:
+            rec = self.seen.get(qid)
+            if rec and rec["state"] == "received":
+                self._queued_ack(chan, qid, "delivered", rec.get("rt"))
+                return
+            if rec:
+                if resolve_sockets_all(dirs, rec.get("sid") or "")[0]:
+                    if self._receipt_check(qid, rec):
+                        self._queued_ack(chan, qid, "delivered", rec.get("rt"))
+                    else:
+                        self._queued_ack(chan, qid, "pending")
+                    return
+                log("outbox: %s went into session %s, which ended without receiving it; "
+                    "injecting it again" % (qid[:8], rec.get("sid")))
+                self.seen.drop(qid)
+            cands, _ = resolve_sockets_all(dirs, target)
+            if not cands:
+                self._queued_ack(chan, qid, "absent")
+                return
+            cfg_dir = os.path.dirname(cands[0][2])
+            tpath = outbox.find_transcript(cfg_dir, target)
+            try:
+                offset = os.path.getsize(tpath) if tpath else 0
+            except OSError:
+                offset = 0
+            # recorded BEFORE the inject: a crash in between never injects it twice
+            self.seen.put(qid, {"state": "injected", "t": time.time(), "sid": target,
+                                "cfg": cfg_dir, "path": tpath, "offset": offset, "from": addr})
+            reply = self._reply_addr_for(payload.get("from_sessionId"), chan)
+            from_name = session_name.clean(payload.get("from_name", ""), session_name.NAME_MAX)
+            text = body.rstrip("\n") + "\n\n" + outbox.queued_note(qat)
+            sock, why = deliver_local_ex(dirs, target, from_name, text, reply, queued_id=qid)
+            if sock or why == "maybe":
+                log("outbox: %s injected into %s, awaiting its receipt" % (qid[:8], target))
+                self._queued_ack(chan, qid, "pending")
+            else:
+                self.seen.drop(qid)
+                self._queued_ack(chan, qid, "absent" if why == "absent" else "failed")
+
+    def _receipt_check(self, qid, rec):
+        """True when the injected id is in its session's transcript as context the
+        session got; the record becomes received. Updates the scan offset. Caller holds
+        seen_lock."""
+        path = rec.get("path") or outbox.find_transcript(rec.get("cfg"), rec.get("sid"))
+        if not path:
+            return False
+        offset = (rec.get("offset") or 0) if path == rec.get("path") else 0
+        got, new_off = outbox.scan_transcript(path, int(offset), qid)
+        if got:
+            rec.update(state="received", rt=time.time(), path=path, offset=new_off)
+            self.seen.put(qid, rec)
+            log("outbox: receipt for %s: session %s took it into its context"
+                % (qid[:8], rec.get("sid")))
+            return True
+        if new_off != offset or path != rec.get("path"):
+            rec.update(path=path, offset=new_off)
+            self.seen.put(qid, rec)
+        return False
+
+    def receipt_tick(self):
+        """Look for the receipts of injected queued messages and push each one to the
+        sending relay over its link (a resend from the sender gets it again otherwise)."""
+        if not os.path.exists(self.seen.path):
+            return 0
+        n = 0
+        with self.seen_lock:
+            ids = self.seen.read()["ids"]
+            for qid, rec in ids.items():
+                if rec["state"] != "injected" or not self._receipt_check(qid, rec):
+                    continue
+                n += 1
+                ch = self._get_channel(rec.get("from") or "")
+                if ch is not None:
+                    self._queued_ack(ch, qid, "delivered", rec.get("rt"))
+        return n
+
     # -- roster -------------------------------------------------------------
     def _roster_loop(self):
         while not self.stop.wait(self.roster_interval):
             self.roster_tick()
+            try:
+                self.outbox_tick()
+                self.receipt_tick()
+            except Exception as exc:   # the outbox never takes the roster loop down
+                log("outbox pass failed: %s" % exc)
 
     def _roster_sessions(self, pub_meta=False, pub_project=False):
         """The roster entries of the local sessions of every profile; each entry names
@@ -6439,6 +6794,9 @@ class Daemon(object):
             # forward replies to - address-based routing, no name contract.
             "listen_port": self.listen_port,
             "sessions": sessions,
+            # what this relay understands beyond the base protocol (old relays send
+            # nothing): queued delivers with receipts (offline outbox)
+            "features": [outbox.FEATURE],
         }
         # advertise our own reachable address so the receiver forwards to the
         # CONFIGURED peer matching it, never to the raw inbound source IP (which
@@ -6554,6 +6912,10 @@ class Daemon(object):
                            peer_addr[0]))
                 return
             self.machine_seen[addr_key] = now
+            feats = payload.get("features")
+            self.peer_features[addr_key] = frozenset(
+                f for f in (feats if isinstance(feats, list) else [])[:16]
+                if isinstance(f, str) and len(f) <= 32)
             # per-(address, machine) last roster, bounded: stale entries go first,
             # then the oldest one
             if (addr_key, machine) not in self.machine_last and len(self.machine_last) >= WARN_TAGS_MAX:
@@ -6674,6 +7036,9 @@ class Daemon(object):
                     # the link this mirror was last announced over (None: fresh
                     # connections); only that link may carry a rename at once
                     self.remotes[key]["chan"] = chan.cid if chan is not None else None
+                    # the announced session name, for `send --to <name>` (offline outbox)
+                    self.remotes[key]["sess_name"] = session_name.clean(
+                        s.get("name"), session_name.NAME_MAX) or sid_short(sid)
 
     # -- holder / descriptor lifecycle (must hold self.lock) ----------------
     def _template_descriptor_locked(self):
@@ -8558,6 +8923,158 @@ def run_profiles(args):
     return 0
 
 
+# ---------------------------------------------------------------------------
+# offline outbox CLI (send / outbox); the relay delivers, see Daemon.outbox_tick
+# ---------------------------------------------------------------------------
+def _own_descriptor(sid):
+    """The live descriptor of session sid in this process's profile, or None."""
+    if not sid:
+        return None
+    for d in read_local_sessions(sessions_dir(), need_socket=False):
+        if d.get("sessionId") == sid:
+            return d
+    return None
+
+
+def _outbox_err(text):
+    print("error: %s" % text, file=sys.stderr)
+    return 1
+
+
+def run_send(args):
+    to = session_name.clean(args.to, session_name.NAME_MAX)
+    if not to:
+        return _outbox_err("--to needs a session name (letters, digits, space . _ -)")
+    machine = (args.machine or "").strip()
+    text = " ".join(args.text)
+    if text == "-":
+        text = sys.stdin.read()
+    text = text.strip("\n")
+    if not text.strip():
+        return _outbox_err("empty message")
+    if len(text) > outbox.BODY_MAX:
+        return _outbox_err("message too long (%d characters, at most %d)" % (len(text), outbox.BODY_MAX))
+    if body_has_envelope_delim(text):
+        return _outbox_err("the message contains a cross-session-message tag; relays refuse that")
+    cfg = load_config()
+    if cfg is None:
+        return _outbox_err("no LAN relay is configured on this machine (see /credo:peer-lan)")
+    sid = current_session_id()
+    if not sid:
+        return _outbox_err("run this from a Claude Code session (CLAUDE_CODE_SESSION_ID is not set); "
+                           "the sender must be a session so replies and notices find it")
+    desc = _own_descriptor(sid)
+    from_name = session_name.claude_name(desc) if desc else sid_short(sid)
+    entry = {
+        "id": outbox.new_id(), "state": "queued", "to": to, "machine": machine or None,
+        "body": text, "queued_at": time.time(), "next_try": 0, "attempts": 0,
+        "from_sid": sid, "from_name": from_name, "from_cfg": own_profile_dir(),
+        "why": "queued, the relay sends it once a session named %r is live on a linked relay" % to,
+    }
+    entry = dict((k, v) for k, v in entry.items() if v is not None)
+    store = outbox.OutboxStore(outbox_path(), log)
+    try:
+        store.add(entry,
+                  int(cfg.get("outbox_max_per_target", outbox.DEFAULT_MAX_PER_TARGET)),
+                  int(cfg.get("outbox_max_total", outbox.DEFAULT_MAX_TOTAL)))
+    except (outbox.OutboxFull, outbox.OutboxError) as exc:
+        return _outbox_err(str(exc))
+    print("queued %s for %r%s: the LAN relay delivers it once a session with that name is live "
+          "on a linked relay, and lists it as delivered only after that session got it into its "
+          "context (receipt). It never expires. Status: credo-peer-lan.py outbox; cancel: "
+          "credo-peer-lan.py outbox cancel %s"
+          % (entry["id"][:8], to, (" on %s" % machine) if machine else "", entry["id"][:8]))
+    rec = read_pidfile()
+    if not rec or not daemon_is_alive(rec.get("pid"), rec.get("pstart")):
+        print("note: the LAN relay is not running right now; it sends the message once it runs "
+              "again (it starts with the next Claude Code session)")
+    return 0
+
+
+def _outbox_state_label(e):
+    st = e["state"]
+    if st == "queued":
+        return "queued"
+    if st == "inflight":
+        return "sending"
+    if st == "sent":
+        return "sent, awaiting receipt"
+    if st == "delivered":
+        return "delivered (receipt at %s)" % outbox.local_time_text(e.get("receipt_at") or e.get("done_at"))
+    return "cancelled"
+
+
+def _outbox_notices(sid):
+    """Notice lines for the delivered messages of session sid (or of an earlier session
+    with the same name, it restarted), each shown once; clears the profile flag when no
+    notice of this profile is left."""
+    desc = _own_descriptor(sid)
+    my_name = outbox.name_key(session_name.claude_name(desc)) if desc else ""
+    own = own_profile_dir()
+    now = time.time()
+
+    def change(data):
+        lines, left = [], False
+        for e in data["entries"]:
+            if not e.get("notice_pending"):
+                continue
+            mine = e.get("from_sid") == sid or (my_name and outbox.name_key(e.get("from_name")) == my_name
+                                                and e.get("from_cfg") == own)
+            if mine:
+                lines.append(outbox.notice_text(e, now))
+                e["notice_pending"] = False
+            elif e.get("from_cfg") == own:
+                left = True
+        return (lines, left), bool(lines)
+    store = outbox.OutboxStore(outbox_path(), log)
+    lines, left = store.change(change)
+    if not left:
+        try:
+            os.unlink(os.path.join(own, "credo", outbox.NOTICE_FLAG))
+        except OSError:
+            pass
+    return lines
+
+
+def run_outbox(args):
+    store = outbox.OutboxStore(outbox_path(), log)
+    if args.action == "cancel":
+        try:
+            gone = store.cancel(sel=args.id, to=args.to) if (args.id or args.to) else None
+        except outbox.OutboxError as exc:
+            return _outbox_err(str(exc))
+        if gone is None:
+            return _outbox_err("give a message id or --to <name>")
+        for e in gone:
+            print("cancelled %s to %r%s" % (e["id"][:8], e["to"],
+                                            "" if e["why"] == "cancelled by the sender"
+                                            else " (%s)" % e["why"]))
+        return 0
+    if args.action == "notices":
+        for line in _outbox_notices(args.session or current_session_id()):
+            print(line)
+        return 0
+    entries = store.read()["entries"]
+    if not args.all:
+        entries = [e for e in entries if e["state"] in outbox.OPEN_STATES or e.get("notice_pending")]
+    if args.json:
+        print(json.dumps(entries, indent=1))
+        return 0
+    if not entries:
+        print("outbox empty%s" % ("" if args.all else " (no open messages; --all lists finished ones)"))
+        return 0
+    now = time.time()
+    for e in sorted(entries, key=lambda x: x["queued_at"]):
+        print("%s  %-24s to %r%s, queued %s ago by %s, %d attempt(s)" % (
+            e["id"][:8], _outbox_state_label(e), e["to"],
+            (" on %s" % e["machine"]) if e.get("machine") else "",
+            outbox.age_text(now - e["queued_at"]), e.get("from_name") or "?",
+            e.get("attempts") or 0))
+        if e.get("why"):
+            print("          %s" % e["why"])
+    return 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="credo LAN peer relay")
     sub = parser.add_subparsers(dest="cmd")
@@ -8761,6 +9278,28 @@ def main(argv=None):
                             choices=("list", "set", "add", "all"))
     p_profiles.add_argument("names", nargs="*", help="profile dir names, e.g. .claude-work")
     p_profiles.set_defaults(func=run_profiles)
+
+    p_send = sub.add_parser(
+        "send",
+        help="leave a message for a peer session on another machine in the offline outbox; "
+        "the relay delivers it once that session is live on a linked relay (never expires)",
+    )
+    p_send.add_argument("--to", required=True, help="the target session's name (as in ListAgents)")
+    p_send.add_argument("--machine", help="only a session on this machine (when the name is not unique)")
+    p_send.add_argument("text", nargs="+", help='the message ("-" reads it from stdin)')
+    p_send.set_defaults(func=run_send)
+
+    p_outbox = sub.add_parser(
+        "outbox",
+        help="the offline outbox: list (default), cancel ID|--to NAME, notices (hook)",
+    )
+    p_outbox.add_argument("action", nargs="?", default="list", choices=("list", "cancel", "notices"))
+    p_outbox.add_argument("id", nargs="?", help="message id (6+ hex digits) for cancel")
+    p_outbox.add_argument("--to", help="cancel every open message for this session name")
+    p_outbox.add_argument("--all", action="store_true", help="also list finished messages")
+    p_outbox.add_argument("--json", action="store_true", help="list as JSON")
+    p_outbox.add_argument("--session", help="notices: the session id (default: this session)")
+    p_outbox.set_defaults(func=run_outbox)
 
     p_linger = sub.add_parser(
         "linger",
