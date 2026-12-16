@@ -396,6 +396,59 @@ function Invoke-RelayRoster($R, $Link, $P) {
     }
 }
 
+function Get-RelayCaptionKey($Obj) {
+    # comparison key of the user-set name of a session descriptor (case-insensitive),
+    # '' when the name is not user-set (credo_session_name claude_caption + caption_key)
+    if ((Get-CredoProp $Obj 'nameSource') -ne 'user') { return '' }
+    return (ConvertTo-RelayCleanName ([string](Get-CredoProp $Obj 'name')) 20).ToLowerInvariant()
+}
+
+function Find-RelaySuccessorSession([string]$SessDir, [string]$SessionId) {
+    # the sessionId of the newer instance of a session that has restarted, else $null
+    # (credo-peer-lan.py successor_session). Used when SessionId has no live descriptor:
+    # its dead descriptor still names the user-set name; exactly one LIVE real session
+    # of this profile with the same name (case-insensitive) that started no earlier is
+    # its successor. No user-set name, no dead descriptor, no successor or 2+
+    # candidates: $null (never a guess).
+    $old = @()
+    foreach ($o in (Get-CredoSessionRecords $SessDir)) { if ([string](Get-CredoProp $o 'sessionId') -ceq $SessionId) { $old += ,$o } }
+    if ($old.Count -eq 0) { return $null }
+    $key = ''
+    foreach ($o in $old) { $key = Get-RelayCaptionKey $o; if ($key) { break } }
+    if (-not $key) { return $null }
+    $since = 0
+    foreach ($o in $old) { $t = Get-CredoStartTime $o; if ($t -gt $since) { $since = $t } }
+    $hits = @{}
+    foreach ($d in (Get-CredoSessions $SessDir)) {
+        $sid = [string](Get-CredoProp $d 'sessionId')
+        if (-not $sid -or $sid -ceq $SessionId) { continue }
+        if ((Get-RelayCaptionKey $d) -cne $key) { continue }
+        $t = Get-CredoStartTime $d
+        if ($t -and $since -and $t -lt $since) { continue }
+        $hits[$sid] = $true
+    }
+    if ($hits.Count -eq 1) { return @($hits.Keys)[0] }
+    return $null
+}
+
+function Find-RelayDeliverTarget([string]$SessDir, [string]$SessionId) {
+    # the live descriptor a deliver for SessionId goes to, else $null. A session that
+    # restarted under the same user-set name is followed to its newest instance
+    # (Find-RelaySuccessorSession), so a peer always reaches the newest instance of a
+    # session name, also over a mirror row of the old one that has not been pruned yet
+    # (credo-peer-lan.py deliver_local_ex with follow).
+    $dest = $null
+    foreach ($o in (Get-CredoSessions $SessDir)) { if ([string](Get-CredoProp $o 'sessionId') -eq $SessionId) { $dest = $o } }
+    if ($null -ne $dest) { return $dest }
+    $new = Find-RelaySuccessorSession $SessDir $SessionId
+    if (-not $new) { return $null }
+    foreach ($o in (Get-CredoSessions $SessDir)) { if ([string](Get-CredoProp $o 'sessionId') -ceq $new) { $dest = $o } }
+    if ($null -ne $dest) {
+        Write-RelayLog ('deliver: session ' + $SessionId + ' has no live instance; it restarted as ' + $new + ', delivering to the newest instance')
+    }
+    return $dest
+}
+
 function Invoke-RelayDeliver($R, $Link, $P) {
     $target = [string](Get-CredoProp $P 'target_sessionId')
     $body = Get-CredoProp $P 'body'
@@ -403,9 +456,9 @@ function Invoke-RelayDeliver($R, $Link, $P) {
         Write-RelayLog ('deliver from ' + $Link.Key + ' rejected: body contains an envelope delimiter or is not text')
         return
     }
-    $dest = $null
-    foreach ($o in (Get-CredoSessions $R.Hub.SessDir)) { if ([string](Get-CredoProp $o 'sessionId') -eq $target) { $dest = $o } }
+    $dest = Find-RelayDeliverTarget $R.Hub.SessDir $target
     if ($null -eq $dest) { Write-RelayLog ('deliver: no live local session ' + $target + ', dropped'); return }
+    $target = [string](Get-CredoProp $dest 'sessionId')
     $reply = $null
     $from = [string](Get-CredoProp $P 'from_sessionId')
     $rm = $R.Hub.Mirrors[$Link.Key + '|' + $from]

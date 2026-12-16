@@ -897,6 +897,52 @@ Check 'helper identity: process owner SID' ((Get-ElevSendProcessOwnerSid $PID) -
 Check 'helper log dir: a user folder is not admin-owned' (-not (Test-ElevSendAdminOwnedDir $PSScriptRoot))
 Check 'helper log dir: the system folder is' (Test-ElevSendAdminOwnedDir ([Environment]::SystemDirectory))
 Check 'helper install dir never comes from the environment' ($script:ElevInstallDir -eq (Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'credo'))
+# deliver to an ended instance follows its successor (#273, parity with #268): holder
+# processes stand in for live sessions; a descriptor whose procStart does not match its
+# live pid counts as ended
+$rd = Join-Path $PSScriptRoot ('succ-' + $PID)
+[void](New-Item -ItemType Directory -Path $rd)
+$oldStateDir = $env:CREDO_WIN_STATE_DIR
+$env:CREDO_WIN_STATE_DIR = $rd
+$hs = @(Start-CredoHolder; Start-CredoHolder; Start-CredoHolder)
+Start-Sleep -Milliseconds 200
+$hft = @($hs | ForEach-Object { Get-CredoProcessFt $_.Id })
+function Write-SuccDesc([int]$I, [string]$Sid, [string]$Name, [string]$Src, [long]$Started, [bool]$Live, [string]$Extra = '') {
+    $pipe = '\\\\.\\pipe\\LOCAL\\cc-msg-' + ('{0:x2}' -f $I) * 16
+    $ps = if ($Live) { $hft[$I] } else { '1' }
+    [IO.File]::WriteAllText((Join-Path $rd ('{0}.json' -f $hs[$I].Id)), ('{"pid":' + $hs[$I].Id + ',"sessionId":"' + $Sid + '","procStart":"' + $ps +
+        '","messagingSocketPath":"' + $pipe + '","name":"' + $Name + '","nameSource":"' + $Src + '","startedAt":' + $Started + $Extra + '}'))
+}
+function Clear-SuccDesc { foreach ($f in [IO.Directory]::GetFiles($rd, '*.json')) { [IO.File]::Delete($f) } }
+Write-SuccDesc 0 'old-1' 'Bugs' 'user' 100 $false
+Write-SuccDesc 1 'new-1' 'bugs' 'user' 200 $true
+Check 'redirect: the one newer live instance of the same user-set name is the successor' ((Find-RelaySuccessorSession $rd 'old-1') -ceq 'new-1')
+$dt = Find-RelayDeliverTarget $rd 'old-1'
+Check 'redirect: a deliver to the ended instance goes to its successor' ($null -ne $dt -and [string]$dt.sessionId -ceq 'new-1')
+$lg = Join-Path $rd 'peer-lan-win.log'
+Check 'redirect: logged' ((Test-Path -LiteralPath $lg) -and ([IO.File]::ReadAllText($lg) -match 'session old-1 has no live instance; it restarted as new-1'))
+Check 'redirect: a live target is used as it is' ([string](Find-RelayDeliverTarget $rd 'new-1').sessionId -ceq 'new-1')
+Check 'redirect: an unknown session has no successor' ($null -eq (Find-RelaySuccessorSession $rd 'gone-9') -and $null -eq (Find-RelayDeliverTarget $rd 'gone-9'))
+Write-SuccDesc 2 'new-2' 'BUGS' 'user' 300 $true
+Check 'redirect: two candidates -> no successor, dropped' ($null -eq (Find-RelaySuccessorSession $rd 'old-1') -and $null -eq (Find-RelayDeliverTarget $rd 'old-1'))
+Write-SuccDesc 2 'new-2' 'bugs' 'user' 300 $true ',"credoPeerLan":true'
+Check 'redirect: a credo mirror is never a candidate' ((Find-RelaySuccessorSession $rd 'old-1') -ceq 'new-1')
+Write-SuccDesc 2 'new-2' 'bugs' 'user' 300 $false
+Check 'redirect: an ended instance is never a candidate' ((Find-RelaySuccessorSession $rd 'old-1') -ceq 'new-1')
+Clear-SuccDesc
+Write-SuccDesc 0 'old-1' 'Bugs' 'user' 100 $false
+Write-SuccDesc 1 'new-1' 'other' 'user' 200 $true
+Check 'redirect: no instance of the same name -> dropped' ($null -eq (Find-RelayDeliverTarget $rd 'old-1'))
+Write-SuccDesc 1 'new-1' 'bugs' 'user' 50 $true
+Check 'redirect: an instance started earlier is no successor' ($null -eq (Find-RelaySuccessorSession $rd 'old-1'))
+Write-SuccDesc 0 'old-1' 'Bugs' 'credo' 100 $false
+Write-SuccDesc 1 'new-1' 'Bugs' 'credo' 200 $true
+Check 'redirect: no user-set name -> no successor' ($null -eq (Find-RelaySuccessorSession $rd 'old-1'))
+Clear-SuccDesc
+if (Test-Path -LiteralPath $lg) { [IO.File]::Delete($lg) }
+[IO.Directory]::Delete($rd)
+$env:CREDO_WIN_STATE_DIR = $oldStateDir
+for ($i = 0; $i -lt 3; $i++) { [void](Stop-CredoHolder $hs[$i].Id $hft[$i]) }
 Check 'relay: private allow entries' ((Test-RelayPrivateIp '192.168.1.42') -and -not (Test-RelayPrivateIp '8.8.8.8') -and (Test-RelayAllowed '192.168.1.42' @('192.168.1.0/24')) -and -not (Test-RelayAllowed '192.168.2.1' @('192.168.1.0/24')))
 PS1
     PIPE_T='\\.\pipe\LOCAL\cc-msg-ABABABABABABABABABABABABABABABAB'
