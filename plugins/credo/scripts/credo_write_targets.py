@@ -575,7 +575,9 @@ def cwd_plan(cmds, cwd):
     before them, as long as every separator so far is &&, ; or a newline. From the first other
     form on (||, a pipe, &, a compound word like if / { / !, a non-literal cd, pushd / popd, a cd
     behind a wrapper) no later command gets one; a cd inside $(...) or a subshell leaves none at
-    all. Commands inside $(...) and subshells never get one when the command changes its dir."""
+    all. A cd reached through && (`test -d x && cd x`) may have been skipped, so no command after
+    a later ; or newline gets one. Commands inside $(...) and subshells never get one when the
+    command changes its dir."""
     base = cwd if isinstance(cwd, str) and os.path.isabs(cwd) else None
     moves = [_moves_dir(c.words) for c in cmds]
     if not any(moves):
@@ -583,18 +585,20 @@ def cwd_plan(cmds, cwd):
     none = (None, False)
     if any(m and getattr(c, "level", 1) != 0 for c, m in zip(cmds, moves)):
         return [none] * len(cmds)
-    out, here, after = [], base, False
+    out, here, after, cond = [], base, False, False
     for c, m in zip(cmds, moves):
         if getattr(c, "level", 1) != 0:
             out.append(none)
             continue
-        if here is not None and (getattr(c, "sep", "|") not in CHAIN_SEPS
-                                 or (c.words and c.words[0] in COMPOUND_WORDS)):
+        sep = getattr(c, "sep", "|")
+        if here is not None and (sep not in CHAIN_SEPS or (c.words and c.words[0] in COMPOUND_WORDS)
+                                 or (cond and sep in (";", "\n"))):
             here = None
         if m and here is not None:
             # a plain cd creates nothing itself; env -C / sudo -D / pushd / popd run elsewhere
             out.append(none)
             here, after = _cd_step(c.words, here), True
+            cond = cond or sep == "&&"
             continue
         out.append((here, after) if here is not None else none)
     return out

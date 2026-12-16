@@ -155,8 +155,9 @@ this), and the helper deletes only in these places:
   `huggingface-cli download --local-dir`, `tar -x -C`, `unzip -d`, `7z x -o` and `cmake -B`. The
   path is a literal word of the command (absolute, or relative to the call's cwd, moved by each
   literal `cd <dir>` before it in a plain top-level `&&` / `;` / newline chain (#267); a variable
-  cd, `cd -`, `pushd`/`popd`, a cd in a subshell, brace group, `if` or `$(...)`, or a `||`, pipe
-  or `&` before the command leave relative words unrecorded; never through a variable, glob or
+  cd, `cd -`, `pushd`/`popd`, a cd in a subshell, brace group, `if` or `$(...)`, a cd reached
+  through `&&` (for commands after a later `;`), or a `||`, pipe or `&` before the command leave
+  relative words unrecorded; never through a variable, glob or
   `~`), the pre hook saw it missing, it was born during the call as a
   dir or regular file of this user while no other credo session had a tool call open that could
   have made the same path (it named that path, an ancestor or a descendant; or it ran anything

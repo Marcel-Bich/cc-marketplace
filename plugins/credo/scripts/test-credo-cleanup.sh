@@ -1240,7 +1240,7 @@ o="$(helper own-rm "$CW/rel253")"
 contains "relative mkdir (no cd) removed" "removed $CW/rel253" "$o"
 # #267: relative creation targets follow literal cd steps of a plain top-level &&/;/newline chain
 o="$(python3 -I "$PT" "$SCRIPT_DIR" <<'EOF'
-cd /q && mkdir -p .pr-review/1313 && echo x
+cd /q && mkdir -p .pr-review/42 && echo x
 cd /q && cd sub && mkdir x267
 cd /q; mkdir semi267
 mkdir pre267 && cd /q && mkdir post267
@@ -1260,9 +1260,11 @@ cd && mkdir bare267
 cd -P /q && mkdir phys267
 X=1 cd /q && mkdir assign267
 cd /q && mkdir ../up267
+test -d /q && cd /q; mkdir cond267
+cd /q && cd sub; mkdir cond268
 EOF
 )"
-contains "cd chain: relative nested path joins the cd dir" "=> [('/q/.pr-review/1313', 'mkdir')]" "$o"
+contains "cd chain: relative nested path joins the cd dir" "=> [('/q/.pr-review/42', 'mkdir')]" "$o"
 contains "cd chain: cd then a relative cd" "cd /q && cd sub && mkdir x267 => [('/q/sub/x267', 'mkdir')]" "$o"
 contains "cd chain: ; counts as a chain step" "cd /q; mkdir semi267 => [('/q/semi267', 'mkdir')]" "$o"
 contains "cd chain: before and after the cd" "=> [('/q/post267', 'mkdir'), ('/w/cw/pre267', 'mkdir')]" "$o"
@@ -1270,7 +1272,8 @@ contains "cd chain: a || after the mkdir does not matter" "cd /q && mkdir x267 |
 for c in 'cd $D && mkdir var267' 'cd /q || mkdir or267' '(cd /q && mkdir sub267)' '{ cd /q; } && mkdir brace267' \
     'if cd /q; then mkdir if267; fi' 'echo $(cd /q) && mkdir subst267' 'cd /q && echo $(mkdir inner267)' \
     'cd - && mkdir dash267' 'pushd /q && mkdir push267' 'cd /q | cat; mkdir pipe267' 'cd ~/q && mkdir tilde267' \
-    'cd && mkdir bare267' 'cd -P /q && mkdir phys267' 'X=1 cd /q && mkdir assign267' 'cd /q && mkdir ../up267'; do
+    'cd && mkdir bare267' 'cd -P /q && mkdir phys267' 'X=1 cd /q && mkdir assign267' 'cd /q && mkdir ../up267' \
+    'test -d /q && cd /q; mkdir cond267' 'cd /q && cd sub; mkdir cond268'; do
     contains "cd chain: not followed: $c" "$c => []" "$o"
 done
 o="$(python3 -I - "$SCRIPT_DIR" <<'EOF'
@@ -1283,9 +1286,9 @@ EOF
 check "cd chain: a relative mv follows the cd, a variable cd does not" "[(['/q/a.txt'], '/q/b.txt', None)] []" "$o"
 # the peer case: cd <repo> && mkdir -p <relative> && a relative write; content moved out later
 mkdir -p "$D/sub267"
-real_call "cd $D && mkdir -p .pr-review/1313 && echo diff > .pr-review/1313/diff.txt"
+real_call "cd $D && mkdir -p .pr-review/42 && echo diff > .pr-review/42/diff.txt"
 contains "mkdir after a literal cd is recorded (#267)" '"created_by": "mkdir"' "$(rec_of "$D/.pr-review")"
-mv "$D/.pr-review/1313/diff.txt" "$D/kept267.txt"
+mv "$D/.pr-review/42/diff.txt" "$D/kept267.txt"
 o="$(helper own-rm "$D/.pr-review")"
 contains "the emptied dir goes by own-rm without asking" "removed $D/.pr-review" "$o"
 check "the moved-out content kept" yes "$(exists "$D/kept267.txt")"
