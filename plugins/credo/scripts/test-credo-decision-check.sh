@@ -181,6 +181,7 @@ cat > "$CD/process/requirements/2026-03-12.md" <<'EOF'
 > also Q5 b
 > Q26 1. go, 2. no / Q27 a go
 > Q28 ???
+> Q33/Q34 a, Q35,Q36 b
 > run it under /tmp/x/t145 on its own socket
 
 ## 09:10 - free-form
@@ -188,7 +189,7 @@ Owner: "the V8 engine stays, T5 model too"
 Owner: "Q19 drop the banner"
 EOF
 run check --since 2026-03-12 --no-locate
-has "check #279: only real answers counted" "8 answered code(s) checked (since 2026-03-12), 1 ok, 7 gap(s)" "$OUT"
+has "check #279: only real answers counted" "12 answered code(s) checked (since 2026-03-12), 1 ok, 11 gap(s)" "$OUT"
 hasnt "check #279: 'Q4 2026' is no answered code" "gap Q4 [" "$OUT"
 hasnt "check #279: 'V8 engine' is no answered code" "gap V8 [" "$OUT"
 hasnt "check #279: 'deploy in Q1' is no answered code" "gap Q1 [" "$OUT"
@@ -202,6 +203,8 @@ has "check #279: numbered option" "gap Q26 [class -]" "$OUT"
 has "check #279: answer after a slash" "gap Q27 [class -]" "$OUT"
 has "check #279: question marks as the answer" "gap Q28 [class -]" "$OUT"
 hasnt "check #279: registry code mid-line counts and is ok" "gap Q5" "$OUT"
+has "check #279 audit: code right after another code and a slash" "gap Q34 [class -]" "$OUT"
+has "check #279 audit: code right after another code and a comma" "gap Q36 [class -]" "$OUT"
 
 # usage errors
 run check --bogus
@@ -358,6 +361,14 @@ for i in $(seq 1 30); do printf '%s\t%s\t%s\t%s\n' "${TODAY}T09:00" "s" "Q$((100
 run prune-answers --max-lines 10
 check "prune: --max-lines caps the file" "10" "$(wc -l < "$CD/code-answers" | tr -d ' ')"
 check "prune: the cap drops the oldest lines" "Q130" "$(tail -n 1 "$CD/code-answers" | cut -f3)"
+run prune-answers --max-lines 0
+check "prune: --max-lines 0 is a usage error" "2" "$RC"
+check "prune: --max-lines 0 leaves the file alone" "10" "$(wc -l < "$CD/code-answers" | tr -d ' ')"
+# a line the hook is still writing (no newline yet) is carried over unchanged
+printf '%s\t%s\t%s\t%s' "${TODAY}T09:30" "s" "Q140" "Q140 a" >> "$CD/code-answers"
+run prune-answers --max-lines 5
+check "prune: a partial last line is carried over" "Q140 a" "$(tail -c 6 "$CD/code-answers")"
+check "prune: the cap counts complete lines only" "6" "$(grep -c '' "$CD/code-answers")"
 # the hook prunes once the file grows past its byte limit
 printf '%s\t%s\t%s\t%s\n' "2026-01-01T10:00" "s" "Q30" "Q30 a" "2026-01-02T10:00" "s" "Q30" "Q30 b" > "$CD/code-answers"
 jq -nc --arg c "$PROJ" '{session_id:"s",prompt:"Q5 a",cwd:$c}' | CREDO_DECISION_ANSWERS_MAX_BYTES=10 "$HOOK" >/dev/null 2>&1

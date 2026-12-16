@@ -34,8 +34,9 @@ A code in those owner words counts only as a real code, the evidence rule of the
 (credo-decision-hint.sh): it is in the code registry, or it has the shape of an answer - at the
 start of the quoted line followed by the end, a colon or similar, or a word that does not
 start with a digit ("Q16 a", "Q17: keep it", "Q19 drop the banner", "Q26 1. go"); at the start
-of a later clause (after , ; . ! ? / |) followed by the end, a colon or similar, a numbered
-option, or an option or short answer word of at most 4 letters ("..., q18 ja", "/ Q27 a go").
+of a later clause (after , ; . ! ? / | plus whitespace, or right after another code as in
+"Q4/Q5 a") followed by the end, a colon or similar, a numbered option, or an option or short
+answer word of at most 4 letters ("..., q18 ja", "/ Q27 a go").
 Prose like "Q4 2026", "the V8 engine", "deploy in Q1", "..., T5 model" or "Q4.md" is no
 answered code. Lower-case codes count only in the answer shape.
 
@@ -108,7 +109,10 @@ ANSWER_TAIL_RE = re.compile(_TAIL_COMMON + r"|\s+[^\d\s]")
 CLAUSE_TAIL_RE = re.compile(_TAIL_COMMON + r"|\s+[^\W\d_]{1,4}(?![^\W\d_])")
 # What may stand before a code at the start of a quoted line or clause.
 ANSWER_LEAD = " \t>*-\"'(" + LQUOTE_DE + LQUOTE
-ITEM_REF_RE =re.compile(r"(?<![A-Za-z0-9&])#(\d{1,6})(?![0-9])")
+# A code (or a run of codes) that ends the text before a separator ("Q4" in "Q4/Q5 a",
+# "Q3/Q4" in "Q3/Q4/Q5 a"); a path part like "/tmp/q4" is none.
+PREV_CODE_RE = re.compile(r"(?:^|[\s,;(>*\"'])(?:[TQVtqv]\d{1,12}[,;/|])*[TQVtqv]\d{1,12}$")
+ITEM_REF_RE = re.compile(r"(?<![A-Za-z0-9&])#(\d{1,6})(?![0-9])")
 QUOTED_RE = re.compile('"([^"]+)"|' + LQUOTE_DE + "([^" + LQUOTE + RQUOTE + "]+)[" + LQUOTE + RQUOTE + "]")
 TARGET_RE = re.compile(
     r"^[\s>*-]*\**target\**:?\**\s*(?:item\s*#?(\d{1,6})|(#\d{1,6}|rule|new-item|none))\b", re.I)
@@ -228,9 +232,11 @@ def is_answer(span, m):
     """True when the code match m stands in the shape of an answer (see the module doc)."""
     lead = span[:m.start()].rstrip(ANSWER_LEAD)
     gap = span[len(lead):m.start()]
-    if lead and (lead[-1] not in ",;.!?/|" or not any(c.isspace() for c in gap)):
+    if lead and (lead[-1] not in ",;.!?/|" or not (
+            any(c.isspace() for c in gap) or PREV_CODE_RE.search(lead[:-1]))):
         # a clause start needs a separator and whitespace before the code ("a, Q5", "/ Q5"),
-        # so paths and file names ("/tmp/t145", "x.q5") stay prose
+        # or a separator right after another code ("Q4/Q5 a", "Q4,Q5 a"), so paths and file
+        # names ("/tmp/t145", "x.q5") stay prose
         return False
     return bool((CLAUSE_TAIL_RE if lead else ANSWER_TAIL_RE).match(span, m.end()))
 
@@ -322,7 +328,14 @@ def parse_answers_file(credo):
 def prune_answers(credo, max_lines=MAX_ANSWER_LINES):
     """Bound <credo>/code-answers (see the module doc). Returns (lines before, lines after)."""
     path = os.path.join(credo, "code-answers")
-    lines = read_lines(path)
+    try:
+        with open(path, "rb") as fh:
+            data = fh.read()
+    except OSError:
+        return 0, 0
+    # Only complete lines: a line the hook is still writing stays in the carried-over tail.
+    read_size = data.rfind(b"\n") + 1
+    lines = data[:read_size].decode("utf-8", "replace").splitlines()
     if not lines:
         return 0, 0
     since = (_dt.date.today() - _dt.timedelta(days=WINDOW_DAYS)).isoformat()
@@ -338,13 +351,18 @@ def prune_answers(credo, max_lines=MAX_ANSWER_LINES):
             newest_old[code] = idx
     keep = [line for idx, (day, code, line) in enumerate(rows)
             if day >= since or newest_old.get(code) == idx]
-    keep = keep[-max_lines:] if max_lines > 0 else []
+    keep = keep[-max_lines:]
     if keep == lines:
         return len(lines), len(keep)
     tmp = "%s.tmp.%d" % (path, os.getpid())
     try:
         with open(tmp, "w", encoding="utf-8") as fh:
             fh.write("".join(line + "\n" for line in keep))
+            # Lines a parallel prompt hook appended since the read are carried over, so a
+            # fresh answer is never lost (the hook appends without a lock).
+            with open(path, "rb") as src:
+                src.seek(read_size)
+                fh.write(src.read().decode("utf-8", "replace"))
         os.replace(tmp, path)
     except OSError:
         try:
@@ -651,8 +669,8 @@ def parse_args(argv):
             die("--item must be an item number")
         opts["item"] = opts["item"].lstrip("0") or "0"
     if opts["max_lines"] is not None:
-        if not re.fullmatch(r"\d{1,7}", opts["max_lines"]):
-            die("--max-lines must be a number")
+        if not re.fullmatch(r"0*[1-9]\d{0,6}", opts["max_lines"]):
+            die("--max-lines must be a number of at least 1")
         opts["max_lines"] = int(opts["max_lines"])
     if opts["since"] is not None and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", opts["since"]):
         die("--since must be YYYY-MM-DD")
