@@ -546,7 +546,7 @@ extern_setup:
     worktree_cleanup: x
   # RULES.md parts (credo-extern.sh rules-pack); the workflow part is added from the
   # workflow answer
-  rules_pack: [local-dev, clean-output, precedence, items-draft]
+  rules_pack: [local-dev, items-draft]
   # the local-dev guard (deny remote writes of items without a GO-LIVE History line)
   local_dev_guard: true
 
