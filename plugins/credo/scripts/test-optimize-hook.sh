@@ -64,6 +64,16 @@ printf 'autonomous\n' > "$CREDO_SESSION_MODES_DIR/$SID"
 check "autonomous -> no opt-in question" "" "$(hook SessionStart startup)"
 rm -f "$CREDO_SESSION_MODES_DIR/$SID"
 
+# opt-in later: the question offers it, and it comes back after the idle threshold
+contains "opt-in question offers later" "optin later" "$(hook SessionStart startup)"
+"$STATE" optin later >/dev/null
+check "later -> no question right away" "" "$(hook SessionStart startup)"
+check "later, 6 days -> still silent" "" "$(CREDO_OPTIMIZE_NOW=$((NOW + 6 * 86400)) hook SessionStart startup)"
+contains "later, 7 days -> question again" "Optimisation audit wanted" "$(CREDO_OPTIMIZE_NOW=$((NOW + 7 * 86400)) hook SessionStart startup)"
+check "later due, resume -> no question" "" "$(CREDO_OPTIMIZE_NOW=$((NOW + 7 * 86400)) hook SessionStart resume)"
+check "later -> no welcome-back offer either" "" "$(age_all_old; CREDO_OPTIMIZE_NOW=$((NOW + 1)) hook SessionStart startup)"
+check "later -> nothing pending" "" "$("$STATE" get-pending)"
+
 # opt-in no: never offered automatically
 "$STATE" optin no >/dev/null
 age_all_old

@@ -221,6 +221,12 @@ reset_hint
 "$OSTATE" optin no >/dev/null
 contains "optimize opt-in answered no -> todo hint" "CLAUDE_CODE_ENABLE_TODO_TOOLS" "$(hook startup)"
 reset_hint
+"$OSTATE" optin later >/dev/null
+contains "optimize opt-in later, not due -> todo hint" "CLAUDE_CODE_ENABLE_TODO_TOOLS" "$(hook startup)"
+reset_hint
+"$OSTATE" optin later >/dev/null
+check "optimize opt-in later, due -> todo hint silent" "" "$(CREDO_OPTIMIZE_NOW=$(( $(date +%s) + 8 * 86400 )) hook startup)"
+reset_hint
 "$OSTATE" optin yes >/dev/null
 "$OSTATE" pending >/dev/null
 check "optimize offer pending -> todo hint silent" "" "$(hook startup)"

@@ -172,13 +172,14 @@ If yes, invoke the credo `rules` skill (Skill tool) to write the rule verbatim i
 
 ## Step 2c: Optimisation audit (optional, opt-in)
 
-Only in a git repo. Check whether the per-repo answer is already recorded:
+Only in a git repo. Check whether the per-repo question is due:
 
 ```bash
-"${CLAUDE_PLUGIN_ROOT}/scripts/credo-optimize-state.sh" optin
+"${CLAUDE_PLUGIN_ROOT}/scripts/credo-optimize-state.sh" optin-due
 ```
 
-If it prints `yes` or `no`, skip this step. If it prints nothing, ask with AskUserQuestion
+Exit 1 (answered `yes` or `no`, or `later` only recently) -> skip this step. Exit 0 (never
+answered, or `later` at least `optimize.idle_days` days ago) -> ask with AskUserQuestion
 (nothing is scanned before the answer):
 
 ```
@@ -188,11 +189,12 @@ is offered to you as Implement / Later / Never.
 
 - Yes - run it after this setup; later it is offered again only when you return after a
   longer break (default 7 days idle, config optimize.idle_days)
+- Later - not now; asked again on a fresh start after the same number of days
 - No - never offered automatically; /credo:optimize stays available any time
 ```
 
-Record the answer with `"${CLAUDE_PLUGIN_ROOT}/scripts/credo-optimize-state.sh" optin yes`
-or `... optin no`. On Yes, run `/credo:optimize` once the remaining setup steps are done
+Record the answer with `"${CLAUDE_PLUGIN_ROOT}/scripts/credo-optimize-state.sh" optin yes`,
+`... optin later` or `... optin no`. On Yes, run `/credo:optimize` once the remaining setup steps are done
 (before "Setup Complete").
 
 ## Step 2d: Model Preset (Recommended)
@@ -1222,8 +1224,8 @@ Connect a cloud agent (e.g. ChatGPT) to your Claude Code sessions?
 ## Setup Complete
 
 Before the message below: if Step 2c was skipped because `project.state` was `ready` and
-the optimisation-audit answer is still open (`credo-optimize-state.sh optin` prints
-nothing, in a git repo), ask Step 2c now. If the user said Yes in Step 2c, run
+the optimisation-audit question is due (`credo-optimize-state.sh optin-due` exits 0, in
+a git repo), ask Step 2c now. If the user said Yes in Step 2c, run
 `/credo:optimize` now. Likewise, if Step 2e was skipped because `project.state` was `ready`
 and `credo-config.sh source release.auto` does not print `project:`, ask Step 2e now (not in
 autonomous setup). Likewise, if Step 10 was skipped because `project.state` was
