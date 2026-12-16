@@ -452,6 +452,11 @@ def scan_transcript(path, offset, qid, max_bytes=SCAN_MAX):
         return False, offset
     end = chunk.rfind(b"\n")
     if end < 0:
+        # a full read without any line end is one record larger than max_bytes (a big
+        # tool result or image); a receipt line is far smaller, so step over it instead
+        # of waiting on it forever (the rest of that line fails to parse and is skipped)
+        if len(chunk) >= max_bytes:
+            return False, offset + len(chunk)
         return False, offset
     needle = qid.encode("ascii")
     for line in chunk[:end + 1].splitlines():

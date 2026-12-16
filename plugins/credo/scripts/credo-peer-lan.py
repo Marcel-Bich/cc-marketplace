@@ -6611,11 +6611,14 @@ class Daemon(object):
                 self._queued_ack(chan, qid, "delivered", rec.get("rt"))
                 return
             if rec:
+                # the transcript first, live or not: a session that took the message in
+                # and ended before the next receipt pass must not get a second copy
+                # (nor a new session of that name)
+                if self._receipt_check(qid, rec):
+                    self._queued_ack(chan, qid, "delivered", rec.get("rt"))
+                    return
                 if resolve_sockets_all(dirs, rec.get("sid") or "")[0]:
-                    if self._receipt_check(qid, rec):
-                        self._queued_ack(chan, qid, "delivered", rec.get("rt"))
-                    else:
-                        self._queued_ack(chan, qid, "pending")
+                    self._queued_ack(chan, qid, "pending")
                     return
                 log("outbox: %s went into session %s, which ended without receiving it; "
                     "injecting it again" % (qid[:8], rec.get("sid")))

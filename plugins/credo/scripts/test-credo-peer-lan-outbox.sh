@@ -225,6 +225,17 @@ half = os.path.join(d, "half.jsonl")
 with open(half, "w") as fh:
     fh.write(json.dumps(cases["user_str"]))
 out["half_line"] = ob.scan_transcript(half, 0, q)[0]
+# one record larger than a scan window is stepped over, the receipt after it still counts
+big = os.path.join(d, "big.jsonl")
+with open(big, "w") as fh:
+    fh.write(json.dumps({"type": "user", "message": {"content": "x" * 5000}}) + "\n")
+    fh.write(json.dumps(cases["user_str"]) + "\n")
+off, got = 0, False
+for _ in range(10):
+    got, off = ob.scan_transcript(big, off, q, max_bytes=1024)
+    if got:
+        break
+out["big_line"] = got
 print(json.dumps(out, sort_keys=True))
 PYEOF
 mkdir -p "$TMP/rc"
@@ -239,6 +250,7 @@ check "R6 the session's own output is NOT a receipt" "False" "$(rget assistant)"
 check "R7 the id in the body (not the opening tag) is NOT a receipt" "False" "$(rget body_only)"
 check "R8 lines before the scan offset do not count" "False" "$(rget after_offset)"
 check "R9 a half-written last line waits" "False" "$(rget half_line)"
+check "R10 a record larger than the scan window does not block the receipt" "True" "$(rget big_line)"
 
 # =========================================================================
 # E: end to end over two relays on loopback
@@ -402,6 +414,25 @@ for _ in $(seq 1 60); do grep -q "third note" "$TMP/B/inbox2.log" && break; slee
 check "E28 the restarted session (new id, same name) gets it again" "1" "$(count_in "third note" "$TMP/B/inbox2.log")"
 check "E29 still awaiting its receipt" "sent" "$(state_of "$ID3")"
 check "E30 the first queued message is still delivered, nothing expired" "delivered" "$(state_of "$ID1")"
+
+# E31: the session takes it in and ends while the receiving relay is down; a new session of
+# that name must not get a second copy (the transcript of the ended session is the receipt)
+stop_pid "$DB"
+line3="$(grep "third note" "$TMP/B/inbox2.log" | tail -n1)"
+content3="$("$PY" -c 'import json,sys;print(json.loads(sys.argv[1])["message"]["content"])' "$line3" 2>/dev/null)"
+"$PY" -c 'import json,sys;print(json.dumps({"type":"user","message":{"role":"user","content":"Another Claude session sent a message:\n"+sys.argv[1]}}))' "$content3" >> "$TMP/B/cfg/projects/-tmp/sid-bob-2.jsonl"
+kill "$SLEEP_B2" 2>/dev/null; wait "$SLEEP_B2" 2>/dev/null
+rm -f "$TMP/B/cfg/sessions/$SLEEP_B2.json"
+sleep 600 & SLEEP_B3=$!; PIDS="$PIDS $SLEEP_B3"
+INBOX_B3="$TMP/B/inbox3.sock"
+: > "$TMP/B/inbox3.log"
+"$PY" "$TMP/inbox.py" "$INBOX_B3" "$TMP/B/inbox3.log" & PIDS="$PIDS $!"
+write_descriptor "$TMP/B/cfg/sessions/$SLEEP_B3.json" "$SLEEP_B3" "sid-bob-3" "$INBOX_B3" "bob-task"
+start_b
+wait_state "$ID3" delivered 15
+check "E31 a receipt in the ended session's transcript makes it delivered" "delivered" "$(state_of "$ID3")"
+sleep 2
+check "E32 the new session of that name never gets a second copy" "0" "$(count_in "third note" "$TMP/B/inbox3.log")"
 
 stop_pid "$DA"
 stop_pid "$DB"
