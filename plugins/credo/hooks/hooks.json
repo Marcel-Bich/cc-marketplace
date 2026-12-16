@@ -283,6 +283,11 @@
             "type": "command",
             "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/credo-code-reconcile.sh\" prompt",
             "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/credo-decision-hint.sh\"",
+            "timeout": 5
           }
         ]
       }

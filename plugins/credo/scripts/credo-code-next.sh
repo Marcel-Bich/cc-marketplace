@@ -65,8 +65,34 @@
 #                                    old and the new counter, then the codes above old
 # Without a code heading in the text it prints nothing and touches nothing.
 #
+# Code registry (item #278): a draw can record where the decision of its codes belongs (the
+# target class) and the question text, so a later check resolves "Q148 a" without the chat
+# transcript:
+#   credo-code-next.sh Q --item 12 --text "Which retry limit: a) 3, b) 5?"
+#   credo-code-next.sh Q --target rule --text "Always run the linter before a commit?"
+# appends one line per drawn code to <target>/code-registry (local, never versioned; the
+# target is the counter's directory: .credo/, the repo's git common dir or the profile):
+#   <code><TAB><class><TAB><YYYY-MM-DD><TAB><session id or -><TAB><text>
+# The class says where the readable decision must land (credo-decision-check.py checks it):
+#   <item id>  (--item ID)          in that item (DoD line or History)
+#   rule       (--target rule)      a lasting rule: in the rules file (.credo/RULES.md)
+#   new-item   (--target new-item)  the answer creates work: a new item first (register the
+#                                   code with --item <new id> once it exists)
+#   none       (--target none)      nothing to build (info, test result, ack): only the
+#                                   readable requirements-log entry (question text + answer)
+#   -                               no class yet
+# "register <code>" records a code that was already drawn (or sets its class later, for
+# example when it is answered); the newest non-empty field of a code wins. The text is one
+# line (tabs and line breaks become spaces), at most 500 characters. --item takes the item
+# number with or without "#".
+#
 # Usage:
-#   credo-code-next.sh T|Q|V [count]      issue count numbers of that type (1-1000, default 1)
+#   credo-code-next.sh T|Q|V [count] [--item ID | --target CLASS] [--text TEXT]
+#                                         issue count numbers of that type (1-1000, default 1)
+#   credo-code-next.sh register X<n> [--item ID | --target CLASS] [--text TEXT]
+#                                         record class and text for an already issued code
+#   credo-code-next.sh target             print the resolved counter directory (it holds
+#                                         code-counters and code-registry)
 #   credo-code-next.sh reconcile < text   raise the counters to the codes in a reply text
 #   credo-code-next.sh carry              raise the target's counters to this conversation's
 #                                         codes ("target" and "carried" lines as in
@@ -82,13 +108,62 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$SCRIPT_DIR/credo-counter-lib.sh"
 
 TYPE="${1:-}"
-COUNT="${2:-1}"
+COUNT="1"
 MODE="next"
+REG_ITEM=""
+REG_TARGET=""
+REG_TEXT=""
+REG_CODE=""
+HAVE_REG=""
 
 usage_error() {
     echo "credo-code-next: $1" >&2
-    echo "usage: credo-code-next.sh T|Q|V [count] | reconcile < text | carry" >&2
+    echo "usage: credo-code-next.sh T|Q|V [count] [--item ID | --target rule|new-item|none] [--text TEXT] | register X<n> [same options] | reconcile < text | carry | target" >&2
     exit 2
+}
+
+# Options of a draw and of register: --item ID, --target CLASS, --text TEXT, plus one
+# positional argument (the count of a draw, the code of register).
+parse_reg_args() { # args after the mode
+    local pos_seen=""
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --item)
+                [ "$#" -ge 2 ] || usage_error "--item needs an item number"
+                REG_ITEM="${2#\#}"
+                [[ "$REG_ITEM" =~ ^[0-9]{1,6}$ ]] || usage_error "--item must be an item number (got '$2')"
+                REG_ITEM="$((10#$REG_ITEM))"
+                HAVE_REG=1
+                shift 2
+                ;;
+            --target)
+                [ "$#" -ge 2 ] || usage_error "--target needs a class (rule, new-item, none)"
+                case "$2" in
+                    rule|new-item|none) REG_TARGET="$2" ;;
+                    item) usage_error "--target item: give the item with --item ID" ;;
+                    *) usage_error "--target must be rule, new-item or none (got '$2'); an item goes with --item ID" ;;
+                esac
+                HAVE_REG=1
+                shift 2
+                ;;
+            --text)
+                [ "$#" -ge 2 ] || usage_error "--text needs a text"
+                REG_TEXT="$2"
+                HAVE_REG=1
+                shift 2
+                ;;
+            -*) usage_error "unknown option '$1'" ;;
+            *)
+                [ -z "$pos_seen" ] || usage_error "unexpected argument '$1'"
+                pos_seen=1
+                if [ "$MODE" = "register" ]; then REG_CODE="$1"; else COUNT="$1"; fi
+                shift
+                ;;
+        esac
+    done
+    if [ -n "$REG_ITEM" ] && [ -n "$REG_TARGET" ]; then
+        usage_error "--item and --target exclude each other (one class per code)"
+    fi
 }
 
 DOT=$'\xc2\xb7' # U+00B7 middle dot of the block-format heading "### <emoji> Q12 <dot> topic"
@@ -99,7 +174,21 @@ heading_re() { # allowed type letters, e.g. Q or TQV
 }
 
 case "$TYPE" in
-    T|Q|V) ;;
+    T|Q|V)
+        shift
+        parse_reg_args "$@"
+        ;;
+    register)
+        MODE="register"
+        shift
+        parse_reg_args "$@"
+        [[ "$REG_CODE" =~ ^[TQV][0-9]{1,12}$ ]] || usage_error "register needs a code like Q12 (got '$REG_CODE')"
+        [ -n "$HAVE_REG" ] || usage_error "register needs --item, --target and/or --text"
+        ;;
+    target)
+        MODE="target"
+        [ "$#" -le 1 ] || usage_error "target takes no further argument"
+        ;;
     reconcile)
         MODE="reconcile"
         [ "$#" -le 1 ] || usage_error "reconcile takes no further argument (the text comes on stdin)"
@@ -212,8 +301,26 @@ fi
 
 COUNTER_FILE="$TARGET_DIR/code-counters"
 LOCK_FILE="$TARGET_DIR/code-counters.lock"
+REGISTRY_FILE="$TARGET_DIR/code-registry"
 [ "$REPO_COUNTER" = "$COUNTER_FILE" ] && REPO_COUNTER=""
+if [ "$MODE" = "target" ]; then
+    printf '%s\n' "$TARGET_DIR"
+    exit 0
+fi
 mkdir -p "$TARGET_DIR"
+
+# One registry line per code (item #278); call it with the counter lock held.
+registry_append() { # code...
+    local text item day sid code
+    text="${REG_TEXT//[$'\t\r\n']/ }"
+    text="${text:0:500}"
+    item="${REG_ITEM:-${REG_TARGET:--}}"
+    day="$(date +%Y-%m-%d)"
+    sid="${SESSION_ID:--}"
+    for code in "$@"; do
+        printf '%s\t%s\t%s\t%s\t%s\n' "$code" "$item" "$day" "$sid" "$text" >> "$REGISTRY_FILE" || return 1
+    done
+}
 
 stored_counter() { value_in "$COUNTER_FILE" "$1"; }
 
@@ -264,6 +371,14 @@ floor_of() {
 
 # --- atomic issuance under flock ---------------------------------------------
 credo_counter_lock "$LOCK_FILE"
+
+if [ "$MODE" = "register" ]; then
+    rc=0
+    registry_append "$REG_CODE" || rc=1
+    credo_counter_unlock
+    [ "$rc" -eq 0 ] || echo "credo-code-next: could not write the code registry $REGISTRY_FILE" >&2
+    exit "$rc"
+fi
 
 declare -A COUNTER=()
 for t in T Q V; do
@@ -348,6 +463,12 @@ fi
 
 COUNTER[$TYPE]=$((base + COUNT))
 printf 'T %s\nQ %s\nV %s\n' "${COUNTER[T]}" "${COUNTER[Q]}" "${COUNTER[V]}" | credo_counter_write "$COUNTER_FILE"
+if [ -n "$HAVE_REG" ]; then
+    # Best effort: the numbers are drawn either way; a failed registry write only warns.
+    codes=()
+    for ((i = 1; i <= COUNT; i++)); do codes+=("$TYPE$((base + i))"); done
+    registry_append "${codes[@]}" || echo "credo-code-next: could not write the code registry $REGISTRY_FILE" >&2
+fi
 
 credo_counter_unlock
 ledger_raise "$TYPE" "$((base + COUNT))"

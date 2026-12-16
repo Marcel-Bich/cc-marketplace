@@ -1,0 +1,256 @@
+#!/bin/bash
+# Tests for credo-decision-check.py (answered codes must stand readable in their target,
+# transcript hits for the gaps) and for the UserPromptSubmit hook credo-decision-hint.sh
+# (item #278). Builds a throwaway credo project, profile and transcript dir in a temp dir
+# (removed on exit); nothing touches a real project, profile or transcript.
+# Usage: bash test-credo-decision-check.sh
+
+set -uo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SUT="$SCRIPT_DIR/credo-decision-check.py"
+CODE_NEXT="$SCRIPT_DIR/credo-code-next.sh"
+HOOK="$SCRIPT_DIR/../hooks/credo-decision-hint.sh"
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/credo-decision-test.XXXXXX")"
+cleanup() {
+    case "$TMP" in
+        "${TMPDIR:-/tmp}"/credo-decision-test.??????) rm -rf -- "$TMP" ;;
+        *) echo "refusing to remove unexpected temp root: '$TMP'" >&2 ;;
+    esac
+}
+trap cleanup EXIT
+
+command -v python3 >/dev/null 2>&1 || { echo "SKIP: python3 missing"; exit 0; }
+command -v jq >/dev/null 2>&1 || { echo "SKIP: jq missing"; exit 0; }
+
+QMARK=$'\xe2\x9d\x93'
+DOT=$'\xc2\xb7'
+
+PASS=0
+FAIL=0
+check() { # name expected actual
+    if [ "$2" = "$3" ]; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); printf 'FAIL %s\n  expected: %s\n  actual:   %s\n' "$1" "$2" "$3"; fi
+}
+has() { # name needle haystack
+    case "$3" in *"$2"*) PASS=$((PASS + 1)) ;; *) FAIL=$((FAIL + 1)); printf 'FAIL %s\n  missing: %s\n  in:      %s\n' "$1" "$2" "$3" ;; esac
+}
+hasnt() { # name needle haystack
+    case "$3" in *"$2"*) FAIL=$((FAIL + 1)); printf 'FAIL %s\n  unexpected: %s\n  in:         %s\n' "$1" "$2" "$3" ;; *) PASS=$((PASS + 1)) ;; esac
+}
+
+unset CREDO_DIR CREDO_PROJECT CREDO_SESSION_ID CREDO_SESSION_PROJECTS_DIR CREDO_PROJECTS_DIR
+unset CLAUDE_CODE_SESSION_ID CLAUDE_PLUGIN_ROOT CREDO_CODE_SESSIONS_DIR
+export HOME="$TMP/home"
+export CLAUDE_CONFIG_DIR="$HOME/.claude"
+mkdir -p "$CLAUDE_CONFIG_DIR"
+
+PROJ="$TMP/acme-app"
+CD="$PROJ/.credo"
+mkdir -p "$CD/process/requirements" "$CD/items/1_todo/2_go" "$CD/items/2_done"
+export CREDO_DIR="$CD"
+
+# --- fixture: items, rules, registry, requirements log -------------------------------------
+printf '%s\n' '# 12 retry' '## History' \
+    '- Decision Q5 (owner, chat): which retry limit, a) 3 or b) 5 - owner chose a, three retries' \
+    > "$CD/items/1_todo/2_go/12-retry-limit.md"
+printf '%s\n' '# 13 banner' '## History' '- V3 ok' > "$CD/items/2_done/13-banner.md"
+printf '%s\n' '# rules' '- Q8: always run the linter before every commit (owner decision, chat)' > "$CD/RULES.md"
+
+"$CODE_NEXT" register Q5 --item 12 --text "Which retry limit: a) 3, b) 5?" 2>/dev/null
+"$CODE_NEXT" register V3 --item 13 2>/dev/null
+"$CODE_NEXT" register Q8 --target rule 2>/dev/null
+"$CODE_NEXT" register Q9 --target none 2>/dev/null
+"$CODE_NEXT" register Q10 --target new-item 2>/dev/null
+"$CODE_NEXT" register Q11 --text "Which retry policy for uploads?" 2>/dev/null
+"$CODE_NEXT" register Q12 --target none 2>/dev/null
+
+cat > "$CD/process/requirements/2026-03-10.md" <<EOF
+## 10:00 - retry limit
+
+### User (verbatim)
+> Q5 a
+
+### Question answered
+Q5 (item #12): Which retry limit: a) 3, b) 5?
+
+## 10:05 - banner veto
+Owner (verbatim): "V3: keep it"
+
+## 10:10 - lint rule
+Owner: "Q8 yes, always"
+
+## 10:15 - info only
+
+### User (verbatim)
+> Q9 ok
+
+### Question answered
+Q9: Should the status report also list the skipped tests?
+
+## 10:20 - new work
+Owner: "Q10 go"
+
+## 10:25 - unclassified
+Owner: "Q11 a"
+
+## 10:30 - none without question
+Owner: "Q12 fine"
+
+## 10:35 - class from the log
+Target: none
+
+### User (verbatim)
+> Q14 b
+
+### Question answered
+Q14: Which colour for the status badge, a) grey or b) blue?
+
+## 10:40 - only a mention by the agent, not owner words
+The agent asked Q15 about the cache size.
+EOF
+
+run() { # args... -> OUT, RC
+    OUT="$(cd "$PROJ" && python3 "$SUT" "$@" 2>/dev/null)"
+    RC=$?
+}
+
+# --- 1. check: classes and readable targets -------------------------------------------------
+run check --all --no-locate
+check "check: gaps -> exit 1" "1" "$RC"
+has "check: summary counts" "8 answered code(s) checked (all), 4 ok, 4 gap(s)" "$OUT"
+has "check: cryptic item line is a gap" "gap V3 [class 13]" "$OUT"
+has "check: cryptic names the item" "only cryptic (code without readable text) in item #13" "$OUT"
+has "check: new-item without an item is a gap" "gap Q10 [class new-item]" "$OUT"
+has "check: no class is a gap" "gap Q11 [class -]" "$OUT"
+has "check: no class names the register command" "register Q11 --item <id> | --target rule|new-item|none" "$OUT"
+has "check: no class shows the registry question" "registry question: \"Which retry policy for uploads?\"" "$OUT"
+has "check: none needs the question text in the log" "gap Q12 [class none]" "$OUT"
+hasnt "check: readable item line is ok" "gap Q5" "$OUT"
+hasnt "check: readable rules line is ok" "gap Q8" "$OUT"
+hasnt "check: none with question zone is ok" "gap Q9" "$OUT"
+hasnt "check: Target: line in the log sets the class" "gap Q14" "$OUT"
+hasnt "check: agent prose is no owner answer" "Q15" "$OUT"
+has "check: log entry without question text is a note" "note V3: requirements log 2026-03-10.md:10" "$OUT"
+hasnt "check: --no-locate lists no hits" "locate " "$OUT"
+
+run check --no-locate
+has "check: default window skips old answers" "0 answered code(s) checked (since" "$OUT"
+check "check: nothing in the window -> exit 0" "0" "$RC"
+run check --since 2026-03-11 --no-locate
+check "check: --since after the log -> exit 0" "0" "$RC"
+
+run check --item 12 --no-locate
+check "check --item 12: only its codes, all readable -> exit 0" "0" "$RC"
+has "check --item 12: one code" "1 answered code(s) checked (item #12), 1 ok, 0 gap(s)" "$OUT"
+run check --item '#13' --no-locate
+check "check --item 13: cryptic -> exit 1" "1" "$RC"
+has "check --item 13: names V3" "gap V3" "$OUT"
+
+# the readable line fixes the gap; the item-filtered gate turns green
+printf '%s\n' '- V3 (veto on the banner text): owner kept the long banner text, no shortening' >> "$CD/items/2_done/13-banner.md"
+run check --item 13 --no-locate
+check "check --item 13: readable now -> exit 0" "0" "$RC"
+
+run check --all --no-locate --strict
+has "check --strict: notes count as gaps" "gap(s), " "$OUT"
+check "check --strict: exit 1" "1" "$RC"
+
+# an answer seen by the hook (code-answers) counts too
+printf '%s\t%s\t%s\t%s\n' "2026-03-10T11:00" "sid-x" "Q20" "Q20 b please" > "$CD/code-answers"
+run check --all --no-locate
+has "check: hook answers are checked" "gap Q20 [class -]" "$OUT"
+
+# usage errors
+run check --bogus
+check "usage: unknown argument -> exit 2" "2" "$RC"
+run check --item abc
+check "usage: bad item -> exit 2" "2" "$RC"
+run locate
+check "usage: locate without code -> exit 2" "2" "$RC"
+run frobnicate
+check "usage: unknown command -> exit 2" "2" "$RC"
+
+# no credo dir at all: nothing to check
+OUT="$(python3 "$SUT" check --credo-dir "$TMP/nonexistent" 2>&1)"
+check "check: missing credo dir -> exit 0" "0" "$?"
+
+# --- 2. locate: transcript hits ------------------------------------------------------------
+SLUG="$(printf '%s' "$PROJ" | sed 's/[^A-Za-z0-9]/-/g')"
+TDIR="$CLAUDE_CONFIG_DIR/projects/$SLUG"
+ODIR="$CLAUDE_CONFIG_DIR/projects/-other-project"
+mkdir -p "$TDIR" "$ODIR"
+LONG="$(printf 'filler %.0s' $(seq 1 200))"
+{
+    jq -nc --arg t "### $QMARK Q11 $DOT Retry policy"$'\n'"Which retry policy for uploads? a) 3 b) 5" \
+        '{type:"assistant",timestamp:"2026-03-10T10:00:00Z",message:{content:[{type:"text",text:$t}]}}'
+    jq -nc '{type:"user",timestamp:"2026-03-10T10:01:00Z",message:{content:"Q11 a"}}'
+    jq -nc '{type:"user",timestamp:"2026-03-10T10:02:00Z",message:{content:"<task-notification> subagent done, Q11 noted"}}'
+    jq -nc --arg t "Working on it."$'\n\n'"**$QMARK: Q11**" \
+        '{type:"assistant",timestamp:"2026-03-10T10:03:00Z",message:{content:[{type:"text",text:$t}]}}'
+    jq -nc '{type:"user",timestamp:"2026-03-10T10:04:00Z",message:{content:"Q11 b after all, token=abc123supersecret"}}'
+    jq -nc --arg t "Item #12 needs the retry decision. $LONG" \
+        '{type:"assistant",timestamp:"2026-03-10T10:05:00Z",message:{content:[{type:"text",text:$t}]}}'
+    jq -nc '{type:"user",timestamp:"2026-03-10T10:06:00Z",message:{content:[{type:"tool_result",content:"User has answered your questions: Q11 = b"}]}}'
+    jq -nc '{type:"assistant",timestamp:"2026-03-10T10:07:00Z",message:{content:[{type:"text",text:"Reminder: which retry policy for uploads should we use?"}]}}'
+    echo 'not json at all Q11'
+} > "$TDIR/s1.jsonl"
+jq -nc '{type:"user",timestamp:"2026-03-10T09:00:00Z",message:{content:"Q11 from another project"}}' > "$ODIR/s9.jsonl"
+
+run locate --code Q11 --item 12
+check "locate: hits -> exit 0" "0" "$RC"
+has "locate: summary" "locate Q11: 7 hit(s) for Q11, #12, question text in 1 transcript(s)" "$OUT"
+has "locate: question heading by the assistant, with line number" "hit 2026-03-10 10:00:00 assistant $TDIR/s1.jsonl:1 [code]" "$OUT"
+has "locate: owner answer" "hit 2026-03-10 10:01:00 owner $TDIR/s1.jsonl:2 [code] Q11 a" "$OUT"
+has "locate: a task notification is no owner text" "10:02:00 tool $TDIR/s1.jsonl:3" "$OUT"
+hasnt "locate: an open-codes footer is no hit" ":4 [code]" "$OUT"
+has "locate: secrets are redacted" "token=[redacted]" "$OUT"
+hasnt "locate: the secret value never shows" "abc123supersecret" "$OUT"
+has "locate: item hits" "assistant $TDIR/s1.jsonl:6 [item] Item #12" "$OUT"
+has "locate: an Ask answer" "ask-answer $TDIR/s1.jsonl:7 [code]" "$OUT"
+has "locate: question text hits (registry text, case-insensitive)" "s1.jsonl:8 [question]" "$OUT"
+hasnt "locate: other projects are not searched" "another project" "$OUT"
+LONGEST="$(printf '%s\n' "$OUT" | grep '^hit' | sed 's/.*\] //' | awk '{ if (length($0) > m) m = length($0) } END { print m }')"
+check "locate: snippets are capped at 240 characters" "yes" "$([ "$LONGEST" -le 240 ] && echo yes || echo no)"
+FIRST="$(printf '%s\n' "$OUT" | grep '^hit' | head -n 1 | cut -d' ' -f2-3)"
+check "locate: sorted by time" "2026-03-10 10:00:00" "$FIRST"
+
+run locate --code Q999
+check "locate: no hit -> exit 1" "1" "$RC"
+
+# the gate lists the hits of every gap and hands them on
+run check --all
+has "check: hits listed for a gap" "locate Q11:" "$OUT"
+has "check: hand-off line for the subagent" "next: hand these hits to a subagent" "$OUT"
+
+# --- 3. the UserPromptSubmit hook ---------------------------------------------------------
+hook() { # prompt [session] -> stdout of the hook
+    jq -nc --arg p "$1" --arg s "${2:-sid-h}" --arg c "$PROJ" '{session_id:$s,prompt:$p,cwd:$c}' \
+        | "$HOOK" 2>/dev/null
+}
+rm -f "$CD/code-answers"
+OUT="$(hook $'Q5 a\nV3: keep it\nQ11 b and Q12 too')"
+CTX="$(printf '%s' "$OUT" | jq -r '.hookSpecificOutput.additionalContext' 2>/dev/null)"
+has "hook: event name" '"hookEventName":"UserPromptSubmit"' "$OUT"
+has "hook: names the item and the question" "Q5 (item #12: \"Which retry limit: a) 3, b) 5?\")" "$CTX"
+has "hook: class none" "Q12 (class none: requirements log only)" "$CTX"
+has "hook: no class" "Q11 (no class yet: \"Which retry policy for uploads?\")" "$CTX"
+has "hook: asks to set the class of unclassed codes" "Set the target of Q11 first" "$CTX"
+has "hook: before acting or forwarding" "Before you act on it or forward it to a running subagent" "$CTX"
+has "hook: locate command" "locate --code <code>" "$CTX"
+check "hook: records every answered code" "Q5 V3 Q11 Q12" "$(cut -f3 "$CD/code-answers" | tr '\n' ' ' | sed 's/ $//')"
+check "hook: records the session" "sid-h" "$(cut -f2 "$CD/code-answers" | sort -u)"
+
+check "hook: lower case at line start counts" "Q7" "$(hook 'q7 ja' | jq -r '.hookSpecificOutput.additionalContext' | grep -oE 'answers Q7' | sed 's/answers //')"
+check "hook: no code -> no output" "" "$(hook 'please run the tests')"
+check "hook: a test result alone is no decision" "" "$(hook 'T3 vf')"
+check "hook: lower case inside a sentence is no code" "" "$(hook 'use api v2 there')"
+check "hook: task notification skipped" "" "$(hook '<task-notification> Q5 a')"
+check "hook: peer message skipped" "" "$(hook '<cross-session-message from="x">Q5 a</cross-session-message>')"
+check "hook: slash command skipped" "" "$(hook '/credo:items Q5')"
+check "hook: switched off" "" "$(jq -nc '{session_id:"s",prompt:"Q5 a"}' | CREDO_DECISION_HINT=false "$HOOK" 2>/dev/null)"
+check "hook: broken input fails open" "0:" "$(printf 'not json Q5' | "$HOOK" >"$TMP/h.out" 2>&1; echo "$?:$(cat "$TMP/h.out")")"
+check "hook: empty input fails open" "0:" "$(printf '' | "$HOOK" >"$TMP/h.out" 2>&1; echo "$?:$(cat "$TMP/h.out")")"
+check "hook: broken code-next still reminds" "yes" "$(jq -nc --arg c "$PROJ" '{session_id:"s",prompt:"Q5 a",cwd:$c}' | CREDO_CODE_NEXT=/nonexistent "$HOOK" 2>/dev/null | grep -q 'answers Q5 (no class yet)' && echo yes || echo no)"
+
+echo "test-credo-decision-check: $PASS passed, $FAIL failed"
+[ "$FAIL" -eq 0 ]

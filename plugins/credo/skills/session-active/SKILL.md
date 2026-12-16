@@ -170,7 +170,7 @@ visible `### ❓ Q<n> · <topic>` heading (and the same `❓ Q<n> ·` prefix ins
 question), plus the open-codes footer at the end of the reply. Each question, test and veto
 is its own block: `---` before and between blocks, the block starts with its heading, its
 context stays inside the block, and the recommendation stands on its own labelled line.
-The full convention lives in the credo `verify` skill ("Typed codes: tests, questions, vetos").
+The full convention lives in the credo `verify` skill ("Typed codes: tests, questions, vetos"). Every owner answer to a code is written readable into its target (item, rules file or log) before you act on it (credo `items`, "Decisions land readable in their target").
 
 Within a single Ask round, asking several questions at once (the Ask tool's
 multiple-question form) is allowed and encouraged - it lets the user settle several open

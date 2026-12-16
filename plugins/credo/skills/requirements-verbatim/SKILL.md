@@ -85,9 +85,26 @@ Append one block per requirement:
 
 Source: <how it arrived, e.g. chat message / approval of proposal X / GO on item #124>
 
+### Question answered   <!-- required when the user answers a code (Q148, V2, ...) -->
+Q148 (item #12): <the question and option text the user answered, as shown to them>
+Target: item #12   <!-- or: rule | new-item | none -->
+
 ### Assistant (proposal / finding)   <!-- optional, omit if nothing to add -->
 <your interpretation, proposal, or open question - clearly yours, never verbatim>
 ```
+
+**Answered codes carry their question.** "Q148 a" is unreadable later on its own. When the
+user's words answer a code, the entry also gets the `### Question answered` zone: one line per
+code with the question and option text the user answered (copied from your own question, not
+verbatim user text, so it stays outside the `User (verbatim)` zone), and a `Target:` line with
+the code's target class (`item #<id>`, `rule`, `new-item` or `none`; credo `items`, "Decisions
+land readable in their target"). The same holds for a proposal or read-back the user accepted:
+quote what was accepted. `scripts/credo-decision-check.py` reads this zone and the `Target:`
+line; a code of class `none` needs nothing else than this readable entry.
+
+**The log is not the target.** Logging a decision never replaces writing it readable into its
+target (the item, the rules file) BEFORE anyone acts on it, also for a late decision to a
+running subagent (item first, then a message pointing to the item line).
 
 If you must correct or supersede an earlier entry, append a new block and name the
 earlier one by its date and context phrase. Never rewrite the old block.

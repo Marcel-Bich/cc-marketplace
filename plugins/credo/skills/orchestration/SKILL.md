@@ -518,6 +518,18 @@ pointer, and pointers are lossy.
   named file - trace it to where the rule is actually defined.
 - The paired audit check (completeness against the whole item, and rule-text correctness
   against the source) catches such misses downstream; see the `audit` skill.
+- **Late decisions: item first, then the subagent.** A decision that arrives while a
+  subagent already builds (an owner answer, an accepted proposal, your own decision) is first
+  written readable into the item (credo `items`, "Decisions land readable in their target":
+  question/option text + answer + source), and only then forwarded: the message names the
+  item and the new line ("re-read #12, History 'Decision Q148 ...'") and does not carry the
+  decision alone. A decision that lives only in a message is lost to the audit and to every
+  later reader.
+- **Decision gaps go to a subagent with the hit list.** When `credo-decision-check.py`
+  reports a gap, the delegating agent hands its hit lines (transcript file, line, time, role,
+  snippet) to a subagent that reads only the context around those hits and writes each
+  decision readable into its target. The brief names the codes, their target class and the
+  target file; the subagent reports the lines it wrote.
 
 This is the build-time, subagent-side duty. It is distinct from the main agent reading the
 whole item before it asserts a status or moves it (see "Monitoring without context
@@ -659,8 +671,10 @@ Proven pattern for a subagent that hits a question it cannot answer:
    Otherwise from the user, from the verbatim requirements log, or, when the user is away, from a
    documented default (escalated questions are parked, never defaulted - credo
    `session-autonomous`).
-3. The main agent passes the answer back to the SAME subagent via SendMessage to its
-   agentId.
+3. The main agent first writes the answer readable into its target (credo `items`,
+   "Decisions land readable in their target": question/option text + answer + source in the
+   item's DoD or History), then passes it back to the SAME subagent via SendMessage to its
+   agentId, pointing to that item line.
 4. The subagent resumes with its FULL prior context intact - no throwaway, no rebuild.
 
 Use this instead of killing and re-spawning a subagent when a mid-task decision is
