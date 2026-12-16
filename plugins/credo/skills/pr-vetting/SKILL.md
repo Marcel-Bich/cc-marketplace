@@ -19,7 +19,9 @@ external or unknown contributors.
   the project, and whether the contributor is credible.
 
 Not for: quick line-by-line code review of your own working diff (use `/code-review` or
-`/review`). This skill is heavier and orchestration-based.
+`/review`). This skill is heavier and orchestration-based. For an opinionated review of the
+PR's content (core principles, real bugs, real risks) use `pr-review` (`/credo:pr-review`),
+which offers this vetting as its first step.
 
 ## Core principles
 
@@ -95,16 +97,34 @@ Also read the `authorAssociation` from Step 0 (`FIRST_TIME_CONTRIBUTOR` / `NONE`
 If contributor status genuinely cannot be determined, default to treating them as external
 (maximal depth) - safer.
 
-### Step 1 - Set up a locally excluded working directory
+### Step 1 - Resolve the output location and set up the working directory
 
-Create a local-only directory for the investigation notes and ensure it is git-ignored so the
-analysis never gets committed:
+pr-vetting works standalone and as the optional first step of `pr-review`. Resolve where its
+files go, in this order:
 
-- Suggested path: `.pr-review/` (or `.pr/`). Include the PR number if reviewing several.
-- Add the directory to `.git/info/exclude` (the local git exclude), NOT `.gitignore`, and verify
-  with `git check-ignore <dir>/x.md`.
+- **(a) Passed in by a caller.** When the arguments carry an output location or extra context
+  (as `pr-review` passes them: the resolved output location, the applicable project rules such
+  as report sections and clean-draft rules, and the review focus), honour them: write there,
+  apply those rules, and weigh the dimensions by the focus.
+- **(b) Standalone: an existing pr-review structure.** Without a passed location, look for a
+  pr-review structure, recognized by a pr-review output rule of the project (its rules, or the
+  setup-for-extern config once it exists) OR by existing pr-review output (folders containing
+  `review-*` files). If found, check whether to use the same path; when in doubt, ask the
+  owner. If that location needs an item id, apply the item-id logic of the `pr-review` skill
+  (no matching item: create one, slug from the PR number such as `pr-<n>-review`; a matching
+  item: ask the owner whether this run belongs to it).
+- **(c) Default.** Only when no such structure exists: a local-only `.pr-review/` (or
+  `.pr/`); include the PR number if reviewing several.
+
+The working directory stays git-ignored so the analysis never gets committed:
+
+- Add a new directory to `.git/info/exclude` (the local git exclude), NOT `.gitignore`, and
+  verify with `git check-ignore <dir>/x.md`. A location from a project rule is already set up
+  by that rule; verify it the same way.
 - These notes are throwaway analysis, not project artifacts, so they belong in the local
   `.git/info/exclude` rather than the versioned `.gitignore`.
+- pr-vetting keeps its own file names (`00-FINAL-REPORT.md`, `01-...`); `pr-review` prefixes its
+  files with `review-`, so both can share one folder.
 
 ### Step 2 - Launch parallel dimension subagents
 
@@ -239,6 +259,13 @@ otherwise lay these out as options:
 
 The security/technical risk of an *external* PR is often "low for the merge itself" (pure text)
 yet still a poor fit - separate technical safety from endorsement/curation cost in the report.
+
+## NITs
+
+- **(d)** NITs (from the vetting and from its audits) are logged only in the resolved output
+  folder (its raw-notes part where a layout has one), never in a collection item. This deviates
+  from the credo item default on purpose: such NITs are almost never acted on and only add
+  noise. Pass this exception into the brief of every audit subagent you start.
 
 ## Guardrails (always)
 

@@ -50,6 +50,9 @@ commands:
   optimize:
     description: Run the optimisation audit for this repo (opt-in, read-only scan, findings offered one by one)
     source: commands/optimize.md
+  pr-review:
+    description: Opinionated review of a pull request (core principles, real bugs, real risks; no nitpicking)
+    source: commands/pr-review.md
   disable:
     description: Switch the credo items workflow off for this directory and this session (silence onboarding and the workflow text here; model presets and shorthands stay on, reversible)
     source: commands/disable.md
