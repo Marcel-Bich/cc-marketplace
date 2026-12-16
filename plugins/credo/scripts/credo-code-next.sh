@@ -173,7 +173,18 @@ set -e
 REQ_DIR=""
 HANDOFF_DIR=""
 REPO_COUNTER=""
-if [ "$RESOLVE_RC" -eq 0 ] && [ -n "$RESOLVED" ]; then
+# A usable repo counter dir in git common dir $1 (created if missing); fails on a
+# read-only git dir, so the caller falls back instead of failing the draw.
+repo_counter_dir() {
+    mkdir -p -- "$1/credo" 2>/dev/null && [ -w "$1/credo" ]
+}
+if [ "$RESOLVE_RC" -eq 0 ] && [ -n "$RESOLVED" ] && [ -z "${CREDO_DIR:-}" ] && [ ! -d "$RESOLVED" ] \
+    && gcd="$(git_common_dir "$(dirname -- "$RESOLVED")")" && repo_counter_dir "$gcd"; then
+    # A session pin on a git repo without .credo/: the repo's own counter (step 4), so the
+    # pin never creates an untracked .credo/ in that repo's working tree.
+    TARGET_DIR="$gcd/credo"
+    echo "credo-code-next: pinned git repo without .credo/, using the repo counter in $TARGET_DIR" >&2
+elif [ "$RESOLVE_RC" -eq 0 ] && [ -n "$RESOLVED" ]; then
     TARGET_DIR="$RESOLVED"
     REQ_DIR="$TARGET_DIR/process/requirements"
     HANDOFF_DIR="$TARGET_DIR/process/handoffs"
@@ -185,13 +196,14 @@ elif [ "$RESOLVE_RC" -eq 4 ]; then
     # Exit 4 without CREDO_DIR and pin: the cwd is a hub or has no .credo/. A git repo
     # whose top level has no .credo/ is no hub (a hub carries hub: true in .credo/config).
     top="$(git rev-parse --show-toplevel 2>/dev/null)" || top=""
-    if [ -n "$top" ] && [ ! -d "$top/.credo" ] && gcd="$(git_common_dir "$top")"; then
+    if [ -n "$top" ] && [ ! -d "$top/.credo" ] && gcd="$(git_common_dir "$top")" \
+        && repo_counter_dir "$gcd"; then
         TARGET_DIR="$gcd/credo"
         echo "credo-code-next: git repo without .credo/, using the repo counter in $TARGET_DIR" >&2
     else
         PROFILE_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
         TARGET_DIR="${PROFILE_DIR%/}/credo"
-        echo "credo-code-next: no project target (hub or no git repo), using the profile counter in $TARGET_DIR" >&2
+        echo "credo-code-next: no project target (hub, no git repo or read-only git dir), using the profile counter in $TARGET_DIR" >&2
     fi
 else
     echo "credo-code-next: could not resolve a target .credo directory" >&2

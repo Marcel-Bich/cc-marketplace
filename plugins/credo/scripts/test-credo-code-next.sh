@@ -419,6 +419,28 @@ if command -v git >/dev/null 2>&1; then
     (CLAUDE_CONFIG_DIR="$PROF" "$SCRIPT_DIR/../hooks/session-project-set.sh" "$TGT4" sid-fresh > "$TMP/c5.out" 2>&1)
     check "carry: a session without codes creates no .credo in the pinned repo" "no" "$([ -e "$TGT4/.credo" ] && echo yes || echo no)"
     has "carry: the pin itself still works" "credo project pinned" "$(cat "$TMP/c5.out")"
+
+    # a pin on a git repo without .credo/ carries into the repo's git-dir counter instead
+    # of creating an untracked .credo/ in its working tree
+    TGT5="$TMP/pin-plain-repo"
+    mkdir -p "$TGT5"
+    git -C "$TGT5" init -q
+    PIN5="$(cd "$HUBDIR" && CLAUDE_CONFIG_DIR="$PROF" "$SCRIPT_DIR/../hooks/session-project-set.sh" "$TGT5" sid-carry 2>&1)"
+    has "carry: a pin on a plain repo reports the carry" "carried Q 0 72" "$PIN5"
+    check "carry: a pin on a plain repo creates no .credo, worktree stays clean" "no:" "$([ -e "$TGT5/.credo" ] && echo yes || echo no):$(git -C "$TGT5" status --porcelain)"
+    check "carry: a pin on a plain repo fills its git-dir counter" "$(printf 'T 4\nQ 72\nV 0')" "$(cat "$TGT5/.git/credo/code-counters" 2>/dev/null)"
+
+    # a read-only git dir falls back to the profile counter instead of failing the draw
+    if [ "$(id -u)" != "0" ]; then
+        RO="$TMP/ro-repo"
+        mkdir -p "$RO"
+        git -C "$RO" init -q
+        chmod a-w "$RO/.git"
+        (cd "$RO" && CLAUDE_CONFIG_DIR="$PROF" "$SUT" V > "$TMP/ro.out" 2> "$TMP/ro.err"; echo "rc=$?" >> "$TMP/ro.out")
+        chmod u+w "$RO/.git"
+        check "read-only git dir: the draw still succeeds (V1)" "$(printf '1\nrc=0')" "$(cat "$TMP/ro.out")"
+        has "read-only git dir: falls back to the profile counter" "profile counter" "$(cat "$TMP/ro.err")"
+    fi
     unset CREDO_CODE_SESSIONS_DIR GIT_CONFIG_NOSYSTEM GIT_CONFIG_GLOBAL
 else
     echo "SKIP section 11: git not available"
