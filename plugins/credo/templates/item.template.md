@@ -33,11 +33,12 @@ Optional: touches: [paths or globs]  files the item will likely edit (parallel p
 Blocker relations are structured (not free-form) and REQUIRED only while the item sits in
 1_todo/3_blocked:  blocked_by: [ids] on the blocked item, blocks: [ids] on the blocker.
 They are a dependency graph, not a second status source. Omit them outside 3_blocked.
-Keep the section headings; fill them in as the item progresses.
+Keep the mandatory section headings; fill them in as the item progresses.
 History is MANDATORY: every move appends a line  -> <target> <date> (<reason>) .
 Optional sections (Abstract, Current state, Risks and trade-offs) are added, filled and
   updated only by the MAIN agent, where they make sense for this item. Subagents never add them on
-  their own; at most they report a strong need. Delete an optional section you do not use.
+  their own; at most they report a strong need. Delete an optional section you do not use; a
+  subagent that creates an item from this template deletes all three.
 -->
 
 ## Abstract
@@ -63,7 +64,7 @@ measurement), a few lines. Never binding; the Success Criteria are the only targ
 "Manual steps after deploy" (e.g. "set xyz to true by hand"). The audit checks that every
 listed manual step is documented (README, CHANGELOG, release note or done report). -->
 
-- Manual steps after deploy: none
+- Manual steps after deploy: <list each step, or none>
 
 ## Success Criteria (= DoD)
 
