@@ -31,8 +31,14 @@ The brief check:
 - on a match prints a warning (additionalContext + systemMessage) naming the rule and the
   fix. It never denies. A guard deny keeps its decision; the warning is appended.
 
+The item check (#269): a build/review/hard spawn (same role rule) in a repo with a credo
+item store (.credo/items/ in the main checkout or a cwd ancestor) whose description and prompt
+name no item - no `#<id>` reference (a role tag's attempt does not count) and no
+`.credo/items/` path - gets a warning: build work starts from an item. Explore spawns stay
+free. It never denies either.
+
 Everything fails open: a brief-check error leaves the guard output untouched, a guard load
-error leaves the brief check alone. Kill switch for the brief check only:
+error leaves the brief check alone. Kill switch for the brief and item checks only:
 CREDO_BRIEF_CHECK=0 (CREDO_AGENT_SPAWN_CHECK=0 in the wrapper switches off both).
 """
 import contextlib
@@ -75,6 +81,9 @@ TEST_HEAD_TEXT = re.compile(r"^###\s+test\s+commands\s*(?:\(§[0-9a-z]{4}\)\s*)?
 STAGE_RE = re.compile(r"^-\s*([A-Za-z]+)\s*(?:\[[^\]]*\])?\s*:\s*(.*)$")
 FULL_RULE_RE = re.compile(r"full\s+(?:test\s+)?(?:check|suite)|all\s+tests", re.I)
 MAX_READ = 256 * 1024
+# an item reference: "#42" (not "review#3" or "&#42") or an item file path
+ITEM_REF_RE = re.compile(r"(?<![\w#&])#\d{1,6}(?!\w)|\.credo/items/")
+ANY_TAG_RE = re.compile(r"\[credo-role:[^\]]*\]", re.I)
 
 
 def load_guard():
@@ -291,6 +300,33 @@ def brief_warning(data, guard):
                "; .credo/RULES.md: \"%s\"" % rule_line if rule_line else "", fast))
 
 
+def has_item_store(cwd):
+    return any(os.path.isdir(os.path.join(r, ".credo", "items")) for r in repo_roots(cwd))
+
+
+def item_warning(data, guard):
+    """#269: a build/review/hard brief in a credo repo that names no item."""
+    if data.get("tool_name") not in ("Agent", "Task"):
+        return ""
+    ti = data.get("tool_input") or {}
+    if not isinstance(ti, dict):
+        return ""
+    roles = [r for r in spawn_roles(guard, str(ti.get("subagent_type") or ""), ti)
+             if r in CHECK_ROLES]
+    if not roles:
+        return ""
+    text = ANY_TAG_RE.sub(" ", "%s\n%s" % (ti.get("description") or "", ti.get("prompt") or ""))
+    if ITEM_REF_RE.search(text) or not has_item_store(str(data.get("cwd") or "")):
+        return ""
+    return ("[credo-item] warning: this %s brief names no credo item (no #<id> reference and no "
+            ".credo/items/ path). Rule (credo items + orchestration): build, review and hard work "
+            "starts from an item in 1_todo/2_go/ (or a clarify item in 1_clarify/ for sandbox "
+            "work), so the requirement, the DoD and the audit gate travel with it. Fix: create the "
+            "item first (credo-id-next.sh, items skill) and name it as #<id> in the brief; explore "
+            "and research spawns stay free (tag them [credo-role: explore#1] or use a read-only "
+            "type). Warning only; the spawn proceeds." % "/".join(roles))
+
+
 def merge(guard_out, warning):
     """The guard's JSON with the warning added (context + systemMessage), or a new one."""
     if not warning:
@@ -327,7 +363,8 @@ def main():
         try:
             data = json.loads(raw) if raw.strip() else None
             if isinstance(data, dict):
-                out = merge(guard_out, brief_warning(data, guard))
+                warnings = [w for w in (brief_warning(data, guard), item_warning(data, guard)) if w]
+                out = merge(guard_out, "\n".join(warnings))
         except Exception as exc:  # fail open: keep the guard decision
             print("credo-brief-check: warning: %s: %s - brief unchecked" % (type(exc).__name__, exc),
                   file=sys.stderr)

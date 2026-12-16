@@ -92,15 +92,23 @@ target="$(printf '%s\n' "$out" | sed -n 's/^target //p' | head -n 1)"
 notes=""
 
 # Hand-issued codes: the counter was below them.
+# The note is a warning with the exact command for next time (#269): the reconcile fixes the
+# counter afterwards, it cannot stop the slip itself.
 hand=""
+htypes=""
 while IFS=' ' read -r _ type _old _new codes; do
     for n in $codes; do hand="${hand:+$hand, }$type$n"; done
+    case " $htypes " in *" $type "*) ;; *) htypes="${htypes:+$htypes }$type" ;; esac
 done < <(printf '%s\n' "$out" | grep '^raised ')
 if [ -n "$hand" ]; then
+    code_next_abs="$(cd "$(dirname -- "$CODE_NEXT")" 2>/dev/null && pwd)/$(basename -- "$CODE_NEXT")"
+    draw=""
+    for t in $htypes; do draw="${draw:+$draw, }\"$code_next_abs\" $t"; done
     case "$hand" in
-        *,*) notes="codes $hand were written without credo-code-next.sh - counter reconciled; always call it before writing a code." ;;
-        *) notes="code $hand was written without credo-code-next.sh - counter reconciled; always call it before writing a code." ;;
+        *,*) what="codes $hand were" ;;
+        *) what="code $hand was" ;;
     esac
+    notes="warning: $what written without credo-code-next.sh - counter reconciled. Next time draw every T/Q/V number with credo-code-next.sh before writing it: $draw."
 fi
 
 # topic_key <topic>: the comparable core of a topic - bracketed tags and the veto marks

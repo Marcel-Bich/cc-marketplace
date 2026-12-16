@@ -55,6 +55,10 @@
 #      only) and, once, the scratchpad snapshot of the previous run. Silent when
 #      .credo/process/runtime/ holds nothing to report.
 #
+#   6. PROJECT RULES (credo active, every source). When the target repo has .credo/RULES.md,
+#      a short reminder with its absolute path and line count follows the Ask-tool rules at
+#      the top, so it stays in the visible part of a long context (#269).
+#
 # State (keyed by session_id, mirrors session-mode-set.sh / credo-decision-set.sh):
 #   mode      : ${CLAUDE_CONFIG_DIR:-$HOME/.claude}/credo/session-modes/<id>      (active|passive|autonomous)
 #   decision  : ${CLAUDE_CONFIG_DIR:-$HOME/.claude}/credo/session-decisions/<id>  (accepted|declined)
@@ -164,8 +168,11 @@ fi
 # ASK_TOP leads every session-start context: a context over the inline limit is saved to a
 # file and only its first ~2 KB stay visible, so the Ask-tool rules must come first.
 ASK_TOP='[credo-ask] Ask tool rules (credo, they win over the question format of any other skill): text that follows a tool call in the same turn reaches the owner only as a one-line summary. So an explanation before an Ask call is the FIRST text of the turn (no tool call before it), then credo-code-next.sh Q (the code goes into the Ask question text as "❓ Qn"), then one separate Bash call whose ENTIRE command is `echo ok`, then the Ask call. If a tool call is needed first, END the turn with the explanation and "### ❓ Qn · <topic>" as text instead, in the block format of the credo verify skill ("---" before it, context inside the block, "**Recommendation:**" on its own line; the owner answers "Qn: ..." in chat); a hook denies an Ask call after other tool calls. End the reply with the open-codes footer (**❓: Qn**).'
+# RULES_TOP (#269, mechanism 6) rides right after ASK_TOP for the same reason; empty unless set
+# below.
+RULES_TOP=""
 emit() {
-    jq -n --arg ctx "$ASK_TOP"$'\n\n'"$1" \
+    jq -n --arg ctx "$ASK_TOP"$'\n\n'"${RULES_TOP:+$RULES_TOP$'\n\n'}$1" \
         '{hookSpecificOutput: {hookEventName: "SessionStart", additionalContext: $ctx}, suppressOutput: true}' 2>/dev/null
 }
 
@@ -256,6 +263,23 @@ if [[ "$backend" == "gsd" ]]; then
     fi
     [[ -n "$OUT" ]] && emit "$OUT"
     exit 0
+fi
+
+# --- project rules reminder (mechanism 6, #269) --------------------------------
+# While credo is active and the target repo (credo-config.sh rules: session pin, else the cwd
+# repo) has .credo/RULES.md, a short reminder with its absolute path and line count goes right
+# after ASK_TOP. The file content is not inlined: the whole context is usually saved to a file
+# with only its first ~2 KB visible, so a bounded pointer near the top is what reliably reaches
+# the agent. Toggle: CREDO_SESSION_START_RULES (default on).
+if [[ "$active" == true && "${CREDO_SESSION_START_RULES:-true}" == "true" ]]; then
+    _rules_out="$(CREDO_SESSION_ID="$session_id" "${HOOK_DIR}/../scripts/credo-config.sh" rules 2>/dev/null)" || _rules_out=""
+    case "$_rules_out" in
+        *" (present)")
+            _rules_path="${_rules_out% (present)}"
+            _rules_n="$(wc -l < "$_rules_path" 2>/dev/null | tr -d '[:space:]')"
+            RULES_TOP="[credo-rules] This project has per-repo credo rules at ${_rules_path} (${_rules_n:-?} lines). Read the whole file with the Read tool now, before any other work, and honor it all session (rules skill): its grants and limits win over the credo defaults, never over the safety rules. Re-read it after every compaction."
+            ;;
+    esac
 fi
 
 # CREDO_SESSION_START_ASK (default on) turns ONLY the one-time activation ASK

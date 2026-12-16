@@ -597,8 +597,8 @@ the rung of that attempt (a pair that only matches an earlier rung is denied); a
 attempt on a role with more than one rung is denied with the attempt -> rung map and an example
 tag; an untagged read-only type (Explore, Plan, web-fetch, claude-code-guide,
 `*:cavecrew-investigator`) counts as explore attempt 1; any other untagged spawn passes on any
-build/review/hard rung (tag it so the exact rung is checked). A call without `model` or
-`effort` is denied too. Every message names role, attempt, expected rung and the chosen pair,
+build/review/hard rung with a visible warning to run `credo-preset.sh stage` and tag it. A call
+without `model` or `effort` is denied too. Every message names role, attempt, expected rung and the chosen pair,
 and a deny gives the exact fix (e.g. `pass model: opus, effort: medium, tag
 [credo-role: review#3]`). An attempt past the last rung (back-to-human) is denied: the owner
 decides; only an owner rule lets it continue (`preset continue: <role>` on the last rung, or a

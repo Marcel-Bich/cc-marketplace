@@ -54,6 +54,10 @@ grants for the whole session. A grant relaxes what you would otherwise ask about
 apply it as if the user had stated it directly, because they did (in that repo). If the file
 is missing, there simply are no special rules; carry on with credo defaults.
 
+While credo is active, the SessionStart hook puts a `[credo-rules]` reminder with the resolved
+absolute path and line count near the top of its context on every start, resume, clear and
+compact. It is a pointer, not the content: Read the file when you see it.
+
 ## Carry the rules into every subagent
 
 Rules must never be lost across delegation. When you spawn a subagent (credo
