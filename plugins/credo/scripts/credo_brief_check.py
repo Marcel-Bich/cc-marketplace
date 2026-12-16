@@ -323,7 +323,8 @@ def item_warning(data, guard):
             "starts from an item in 1_todo/2_go/ (or a clarify item in 1_clarify/ for sandbox "
             "work), so the requirement, the DoD and the audit gate travel with it. Fix: create the "
             "item first (credo-id-next.sh, items skill) and name it as #<id> in the brief; explore "
-            "and research spawns stay free. Warning only; the spawn proceeds." % "/".join(roles))
+            "and research spawns stay free (tag them [credo-role: explore#1] or use a read-only "
+            "type). Warning only; the spawn proceeds." % "/".join(roles))
 
 
 def merge(guard_out, warning):

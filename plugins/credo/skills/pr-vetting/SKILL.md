@@ -87,8 +87,8 @@ Also read the `authorAssociation` from Step 0 (`FIRST_TIME_CONTRIBUTOR` / `NONE`
   **STOP - hard gate: do not continue before the depth answer.** For a known / returning
   contributor, no Step 1 directory, no Step 2 subagent and no verdict before the maintainer has
   answered the depth question. A per-repo grant to decide uncritical questions yourself does not
-  cover it: the depth for a known contributor is the maintainer's call. No Ask tool available
-  (autonomous or unattended run): end the vetting at this step, record the open depth question
+  cover it, because the depth for a known contributor is the maintainer's call. In an autonomous
+  or unattended run (no Ask tool), end the vetting at this step, record the open depth question
   with the precedent summary for the maintainer, and go on with other work. No hook enforces
   this gate (there is no cheap signal that the question was asked), so it rests on this text.
 
