@@ -8,6 +8,14 @@ Consolidated changelog of all plugins in this marketplace. Newest first. Months 
 
 #### v0.102
 
+##### v0.102.1
+
+###### Fixed
+
+- `credo-worktree-setup.sh` links `CLAUDE.local.md` into a new worktree by default (built-in
+  list and dogma's default list), only when it exists in the main checkout and is ignored;
+  absent or versioned, nothing is linked
+
 ##### v0.102.0
 
 ###### Added
@@ -724,25 +732,33 @@ Consolidated changelog of all plugins in this marketplace. Newest first. Months 
 - A blocker in `parked/*` now counts as not heading toward done: the SessionStart nudge
   lists the items moved into parked and the ones still waiting there
 
-## limit
+## hydra
 
-### v2
+### v0
 
-#### v2.37
+#### v0.4
 
-##### v2.37.6
+##### v0.4.2
 
 ###### Fixed
 
-- The statusline shows the credo project pin also when the pinned target is no git repo:
-  instead of no line at all it shows `pin: <parent>/<folder>`. A pinned git repo keeps
-  the `git:` line as before.
+- `worktree-setup.sh` links `CLAUDE.local.md` into a new worktree by default (built-in list
+  and dogma's default list), only when it exists in the main checkout and is ignored;
+  absent or versioned, nothing is linked
 
 ## dogma
 
 ### v1
 
 #### v1.50
+
+##### v1.50.3
+
+###### Fixed
+
+- The default "Worktree files" list (`worktree-files.sh`) now also links `CLAUDE.local.md`,
+  so the private rules of a repo whose `CLAUDE.md` is a versioned team file reach new
+  worktrees; as for every entry, only when it exists in the main checkout and is ignored
 
 ##### v1.50.2
 
@@ -765,6 +781,20 @@ Consolidated changelog of all plugins in this marketplace. Newest first. Months 
   back to the delete setting (a false ask, a deny in an autonomous run). The older layout
   `/tmp/claude-<uid>/<project>/<session_id>/scratchpad` keeps working; another session's pad or a
   symlinked one still keeps the normal rules (#249).
+
+## limit
+
+### v2
+
+#### v2.37
+
+##### v2.37.6
+
+###### Fixed
+
+- The statusline shows the credo project pin also when the pinned target is no git repo:
+  instead of no line at all it shows `pin: <parent>/<folder>`. A pinned git repo keeps
+  the `git:` line as before.
 
 # 2026-11
 

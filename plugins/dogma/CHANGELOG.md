@@ -6,6 +6,14 @@ Changelog of the dogma plugin. Newest first. Months group releases; no day dates
 
 ### v1.50
 
+#### v1.50.3
+
+##### Fixed
+
+- The default "Worktree files" list (`worktree-files.sh`) now also links `CLAUDE.local.md`,
+  so the private rules of a repo whose `CLAUDE.md` is a versioned team file reach new
+  worktrees; as for every entry, only when it exists in the main checkout and is ignored
+
 #### v1.50.2
 
 ##### Changed
