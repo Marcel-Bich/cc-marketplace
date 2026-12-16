@@ -291,6 +291,25 @@ contains "guide-check needs the exact step id" "missing: review.path" "$(bash "$
 bash "$SUT" guide-unset "$P" handover step >/dev/null
 lacks "guide-unset removes all steps" "handover step" "$(bash "$SUT" guide "$P")"
 contains "guide-unset keeps other keys" "handover path:" "$(bash "$SUT" guide "$P")"
+# guide-get: one key of an action, for issue preparation before the go-live (#276)
+check "guide-get issue format" "docs/ISSUE-FORMAT.md" "$(bash "$SUT" guide-get "$P" issue format)"
+check "guide-get idea falls back to the issue section" "docs/ISSUE-FORMAT.md" "$(bash "$SUT" guide-get "$P" idea format)"
+check "guide-get: bug has its own section, no labels there -> 1" 1 "$(rc_of bash "$SUT" guide-get "$P" bug labels)"
+check "guide-get: template search none -> 1" 1 "$(rc_of bash "$SUT" guide-get "$P" issue search)"
+check "guide-get: unset key -> 1" 1 "$(rc_of bash "$SUT" guide-get "$P" comment format)"
+check "guide-get: unknown key -> 2" 2 "$(rc_of bash "$SUT" guide-get "$P" issue color)"
+check "guide-get: unknown action -> 2" 2 "$(rc_of bash "$SUT" guide-get "$P" deploy path)"
+check "guide-get: missing args -> 2" 2 "$(rc_of bash "$SUT" guide-get "$P" issue)"
+check "guide-set accepts the search key" 0 "$(rc_of bash "$SUT" guide-set "$P" issue search 'mcp__acme__issues_search')"
+check "guide-get issue search" "mcp__acme__issues_search" "$(bash "$SUT" guide-get "$P" issue search)"
+check "guide-get idea search falls back to issue" "mcp__acme__issues_search" "$(bash "$SUT" guide-get "$P" idea search)"
+check "guide-get path lists all paths of the section" "mcp__acme__review_post" "$(bash "$SUT" guide-get "$P" review path)"
+lacks "search is no go-live step" "issue.search" "$(bash "$SUT" guide-steps "$P" issue)"
+P2="$TMP/noguide"
+mkdir -p "$P2/.credo"
+git -C "$P2" init -q -b main
+check "guide-get without a guide -> 3" 3 "$(rc_of bash "$SUT" guide-get "$P2" issue format)"
+contains "guide-get without a guide names the default" "default write path gh/git" "$(bash "$SUT" guide-get "$P2" issue format 2>&1)"
 # guide-sources lists tracked team docs
 out="$(bash "$SUT" guide-sources "$T")"
 contains "guide-sources: CLAUDE.md" "source: CLAUDE.md" "$out"

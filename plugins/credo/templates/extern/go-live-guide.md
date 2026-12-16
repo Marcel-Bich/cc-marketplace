@@ -25,6 +25,7 @@ Fictive example of a filled guide:
   - decisions: approve, request-changes, comment
   ## issue
   - path: mcp__acme__create_issue
+  - search: mcp__acme__issues_search
   - format: docs/ISSUE-FORMAT.md
   - fields: title, problem, acceptance criteria
   - labels: type:feature
@@ -53,13 +54,15 @@ Fictive example of a filled guide:
 
 ## issue
 
-<!-- Create an issue: write path, template or format source, mandatory fields, labels.
+<!-- Create an issue: write path, template or format source, mandatory fields, labels,
+     and the read tool that searches for duplicates before the draft (search).
      Sections "## idea" and "## bug" take the same keys; when they are missing, ideas and
      bugs follow this section. -->
 - path: gh issue create
 - format: none
 - fields: title, body
 - labels: none
+- search: none
 
 ## handover
 

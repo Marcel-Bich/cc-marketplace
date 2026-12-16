@@ -62,6 +62,11 @@
 #   credo-extern.sh guide [dir]
 #       Print the guide's entries ("<section> <key>[ [kinds]]: <value>[ (optional)]");
 #       exit 3 with the default note when the project has no guide.
+#   credo-extern.sh guide-get <dir> <section> <key>
+#       Print one key of a section (path, decisions, format, fields, labels, search,
+#       footer, note), for example the issue format or the duplicate-search read tool
+#       before the go-live. idea and bug fall back to the issue section when they have
+#       none; exit 1 when the key is unset or "none", 3 without a guide.
 #   credo-extern.sh guide-sources [dir]
 #       List the tracked team docs to read when proposing a guide (agent files, skills,
 #       contributing, issue and PR templates).
@@ -618,8 +623,8 @@ cmd_guide_set() {
     top=$(toplevel "$1") || exit 4
     sec="$2" key="$3" val="$4"
     need_section "$sec"
-    [[ "$key" =~ ^(path|decisions|format|fields|labels|footer|note|step([[:space:]]*\[[a-z0-9,_-]+\])?)$ ]] ||
-        die 2 "unknown key: $key (path, decisions, format, fields, labels, footer, note, step, step [kind,...])"
+    [[ "$key" =~ ^(path|decisions|format|fields|labels|search|footer|note|step([[:space:]]*\[[a-z0-9,_-]+\])?)$ ]] ||
+        die 2 "unknown key: $key (path, decisions, format, fields, labels, search, footer, note, step, step [kind,...])"
     case "$val" in '' | *$'\n'*) die 2 "value must be one non-empty line" ;; esac
     g=$(guide_of "$top")
     [ -f "$g" ] || die 4 "no guide yet - run guide-init first"
@@ -653,6 +658,32 @@ cmd_guide() {
         k = $2; if ($3 != "") k = k " [" $3 "]"
         printf "%s %s: %s%s\n", $1, k, $5, ($4 == 1 ? " (optional, if allowed)" : "")
     }'
+}
+
+# guide-get <dir> <section> <key> - the value of one key (several entries joined with
+# ", "). idea and bug fall back to the issue section when they have no section of their
+# own, as guide-steps does. Exit 1 when the key is unset or "none", 3 without a guide.
+cmd_guide_get() {
+    local top g sec key main
+    [ $# -eq 3 ] || die 2 "usage: guide-get <dir> <section> <key>"
+    top=$(toplevel "$1") || exit 4
+    sec="$2" key="$3"
+    need_section "$sec"
+    [[ "$key" =~ ^(path|decisions|format|fields|labels|search|footer|note)$ ]] ||
+        die 2 "unknown key: $key (path, decisions, format, fields, labels, search, footer, note)"
+    g=$(guide_of "$top")
+    if [ ! -f "$g" ]; then
+        echo "$GUIDE_NOTE" >&2
+        return 3
+    fi
+    main="$sec"
+    case "$sec" in
+        idea | bug) credo_extern_guide_entries "$g" | cut -f1 | grep -qx "$sec" || main=issue ;;
+    esac
+    credo_extern_guide_entries "$g" | awk -F '\t' -v sec="$main" -v key="$key" '
+        $1 == sec && $2 == key && tolower($5) !~ /^none([[:space:]]|\(|$)/ { v = (v == "" ? $5 : v ", " $5) }
+        END { if (v == "") exit 1; print v }
+    '
 }
 
 cmd_guide_sources() {
@@ -838,8 +869,9 @@ case "$sub" in
     guide-set) cmd_guide_set "$@" ;;
     guide-unset) cmd_guide_unset "$@" ;;
     guide) cmd_guide "$@" ;;
+    guide-get) cmd_guide_get "$@" ;;
     guide-sources) cmd_guide_sources "$@" ;;
     guide-steps) cmd_guide_steps "$@" ;;
     guide-check) cmd_guide_check "$@" ;;
-    *) die 2 "usage: credo-extern.sh preflight|snapshot|verify|excludes|unexclude|enable|disable|status|active|go-live|claude-local|items-draft|rules-pack|guide-init|guide-set|guide-unset|guide|guide-sources|guide-steps|guide-check ..." ;;
+    *) die 2 "usage: credo-extern.sh preflight|snapshot|verify|excludes|unexclude|enable|disable|status|active|go-live|claude-local|items-draft|rules-pack|guide-init|guide-set|guide-unset|guide|guide-get|guide-sources|guide-steps|guide-check ..." ;;
 esac
