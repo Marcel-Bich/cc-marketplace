@@ -351,7 +351,7 @@ chat transcripts for something that belongs in it. So:
   text and the target class (credo `requirements-verbatim`, "Entry format").
 
 **Deterministic check and gap handling.** `scripts/credo-decision-check.py` finds every
-answered Q/V code (requirements log, the codes the prompt hook saw, the code registry) and
+answered T/Q/V code (requirements log, the codes the prompt hook saw, the code registry) and
 checks that its decision stands readable in its target; exit 1 on a gap. It runs in the audit
 (`check --item <id>`), at the done gate (point 9 below) and in compact-plus (`check`). On a gap
 it lists the hits of the code, its item number and its question text in the project's session

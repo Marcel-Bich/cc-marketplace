@@ -4,7 +4,7 @@
 An owner answer to a typed code ("Q148 a", "V2: keep the full text") is worthless later when
 only the code reaches the item: nobody can read what "a" meant, and an audit that checks DoD
 against code never sees a decision that never became a DoD or History line. This script
-finds every answered Q and V code and checks that its decision stands READABLE in its
+finds every answered T, Q and V code and checks that its decision stands READABLE in its
 target. For a gap it LOCATES the places in the project's session transcripts (JSONL) that
 mention the code, its item or its question text. It never reconstructs the decision itself:
 the pieces are often scattered (question, answer, later corrections), so the gap rule hands
@@ -80,7 +80,7 @@ HIT_CAPS = {"code": 60, "item": 30, "question": 30}
 # Non-ASCII characters by code point, so this source stays ASCII.
 LQUOTE_DE, LQUOTE, RQUOTE = chr(0x201E), chr(0x201C), chr(0x201D)
 
-CODE_RE = re.compile(r"(?<![A-Za-z0-9#])([QV])(\d{1,12})(?:\.\d+)?(?=$|[\s:,;.)!?/-])")
+CODE_RE = re.compile(r"(?<![A-Za-z0-9#])([TQV])(\d{1,12})(?:\.\d+)?(?=$|[\s:,;.)!?/-])")
 ITEM_REF_RE = re.compile(r"(?<![A-Za-z0-9&])#(\d{1,6})(?![0-9])")
 QUOTED_RE = re.compile('"([^"]+)"|' + LQUOTE_DE + "([^" + LQUOTE + RQUOTE + "]+)[" + LQUOTE + RQUOTE + "]")
 TARGET_RE = re.compile(
@@ -261,7 +261,7 @@ def parse_answers_file(credo):
     found = []
     for parts in read_tsv(os.path.join(credo, "code-answers"), 4):
         day, code, snippet = parts[0], parts[2], parts[3]
-        if not re.fullmatch(r"[QV]\d{1,12}", code):
+        if not re.fullmatch(r"[TQV]\d{1,12}", code):
             continue
         found.append({
             "code": code, "date": day[:10], "where": "code-answers", "snippet": cap(snippet, 160),
@@ -642,7 +642,7 @@ def main(argv):
         last = agg["recs"][-1]
         reg_text = (registry.get(code) or {}).get("text")
         print("gap %s [class %s]: answered %s (%s: \"%s\") - %s%s"
-              % (code, cls or "-", last["date"], last["where"], last["snippet"], problem,
+              % (code, cls or "-", last["date"], last["where"], redact(last["snippet"]), problem,
                  (" (registry question: \"%s\")" % cap(reg_text, 200)) if reg_text else ""))
     for rec in notes[:10]:
         print("note %s: requirements log %s quotes the answer but not the question/option text "

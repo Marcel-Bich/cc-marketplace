@@ -159,6 +159,14 @@ check "check --strict: exit 1" "1" "$RC"
 printf '%s\t%s\t%s\t%s\n' "2026-03-10T11:00" "sid-x" "Q20" "Q20 b please" > "$CD/code-answers"
 run check --all --no-locate
 has "check: hook answers are checked" "gap Q20 [class -]" "$OUT"
+# T codes count like Q and V; a test answer with nothing to build is class none
+printf '%s\t%s\t%s\t%s\n' "2026-03-10T11:05" "sid-x" "T21" "T21 vf but rename the label" >> "$CD/code-answers"
+printf '%s\n' '## 11:10 - test result' '### User (verbatim)' '> T22 vf' '### Question answered' \
+    'T22: Does the export button download the CSV file?' >> "$CD/process/requirements/2026-03-10.md"
+"$CODE_NEXT" register T22 --target none 2>/dev/null
+run check --all --no-locate
+has "check: an answered T code without a class is a gap" "gap T21 [class -]" "$OUT"
+hasnt "check: a T code of class none with its question is ok" "gap T22" "$OUT"
 
 # usage errors
 run check --bogus
@@ -242,7 +250,27 @@ check "hook: records the session" "sid-h" "$(cut -f2 "$CD/code-answers" | sort -
 
 check "hook: lower case at line start counts" "Q7" "$(hook 'q7 ja' | jq -r '.hookSpecificOutput.additionalContext' | grep -oE 'answers Q7' | sed 's/answers //')"
 check "hook: no code -> no output" "" "$(hook 'please run the tests')"
-check "hook: a test result alone is no decision" "" "$(hook 'T3 vf')"
+check "hook: a test answer counts too (T codes)" "T3" "$(hook 'T3 vf, but make the button bigger' | jq -r '.hookSpecificOutput.additionalContext' | grep -oE 'answers T3' | sed 's/answers //')"
+check "hook: a test step answer counts" "T4" "$(hook 't4.2 vf' | jq -r '.hookSpecificOutput.additionalContext' | grep -oE 'answers T4' | sed 's/answers //')"
+check "hook: no transcript, prose code mid-line and unknown -> no output" "" "$(hook 'we plan this for Q4 2026')"
+# with a transcript only codes the agent wrote in this conversation (or registry codes) count
+HT="$TMP/hook-transcript.jsonl"
+jq -nc --arg t "### $QMARK Q31 $DOT Scope"$'\n'"**$QMARK: Q31** $DOT **V40**"$'\n'"T33 to test" \
+    '{type:"assistant",message:{role:"assistant",content:[{type:"text",text:$t}]}}' > "$HT"
+jq -nc '{type:"user",message:{role:"user",content:"Q4 2026 and the V8 engine, T5 model"}}' >> "$HT"
+jq -nc '{type:"assistant",message:{role:"assistant",content:[{type:"tool_use",name:"Write",input:{content:"### Q50 example doc"}}]}}' >> "$HT"
+hookt() { # prompt -> codes named in the reminder (space separated)
+    jq -nc --arg p "$1" --arg c "$PROJ" --arg t "$HT" '{session_id:"sid-t",prompt:$p,cwd:$c,transcript_path:$t}' \
+        | "$HOOK" 2>/dev/null | jq -r '.hookSpecificOutput.additionalContext' 2>/dev/null \
+        | sed -n 's/^\[credo\] This prompt answers \(.*\)\. Before.*/\1/p' | grep -oE '(^|, )[TQV][0-9]+' | grep -oE '[TQV][0-9]+' | tr '\n' ' ' | sed 's/ $//'
+}
+check "hook: prose 'Q4 2026' is no answer" "" "$(hookt 'Q4 2026 roadmap please')"
+check "hook: prose 'V8 engine' is no answer" "" "$(hookt 'the V8 engine is fast')"
+check "hook: model and file names are no answer" "" "$(hookt 'try GPT-4 vs V4, see Q4.md and T5 model')"
+check "hook: codes from the agent's reply count" "Q31 V40 T33" "$(hookt $'Q31 a\nV40: keep it\nT33 vf')"
+check "hook: registry codes count without a transcript mention" "Q5" "$(hookt 'ok zu Q5 b')"
+check "hook: known and unknown mixed" "Q31" "$(hookt 'Q31 b, and Q4 2026 later')"
+check "hook: a code only inside a tool call is not known" "" "$(hookt 'Q50 a')"
 check "hook: lower case inside a sentence is no code" "" "$(hook 'use api v2 there')"
 check "hook: task notification skipped" "" "$(hook '<task-notification> Q5 a')"
 check "hook: peer message skipped" "" "$(hook '<cross-session-message from="x">Q5 a</cross-session-message>')"

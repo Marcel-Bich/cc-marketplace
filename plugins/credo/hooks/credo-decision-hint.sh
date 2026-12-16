@@ -14,9 +14,16 @@
 # against the items. <target> is the counter directory of credo-code-next.sh: the project's
 # .credo/ (git-excluded), the repo's git common dir or the profile - never a versioned file.
 #
-# Only Q and V codes count (a T answer is a test result, not a decision). Prompts that are
-# no owner text are skipped: task notifications, cross-session (peer) messages, slash
-# commands. Fast path: a prompt without a code shape exits after one grep.
+# T, Q and V codes count: a test answer often carries a requested change too; a T answer with
+# nothing to build simply has the target class none. Prompts that are no owner text are
+# skipped: task notifications, cross-session (peer) messages, slash commands. Fast path: a
+# prompt without a code shape exits after one grep.
+#
+# No false positives on prose ("Q4 2026", "the V8 engine", "T5 model"): a code shape counts
+# only when the code is known - in the code registry, or written by the agent in this
+# conversation (a code heading, the open-codes footer, any text block of an assistant reply in
+# the newest 4 MB of the transcript; tool calls do not count). Without a readable transcript a
+# code also counts when it starts a line.
 #
 # Toggle: CREDO_DECISION_HINT=false switches it off.
 # Failure-safe: any problem -> exit 0 without output. Never blocks a prompt.
@@ -35,12 +42,13 @@ INPUT="$(cat 2>/dev/null)" || exit 0
 [ -n "$INPUT" ] || exit 0
 
 # Cheap pre-check on the raw JSON before any jq call.
-printf '%s' "$INPUT" | LC_ALL=C grep -qE '[QVqv][0-9]{1,12}' 2>/dev/null || exit 0
+printf '%s' "$INPUT" | LC_ALL=C grep -qE '[TQVtqv][0-9]{1,12}' 2>/dev/null || exit 0
 
 prompt=""
 sid=""
 cwd_in=""
-fields="$(printf '%s' "$INPUT" | jq -r '@sh "prompt=\((.prompt | strings) // "") sid=\((.session_id | strings) // "") cwd_in=\((.cwd | strings) // "")"' 2>/dev/null)" || exit 0
+tpath=""
+fields="$(printf '%s' "$INPUT" | jq -r '@sh "prompt=\((.prompt | strings) // "") sid=\((.session_id | strings) // "") cwd_in=\((.cwd | strings) // "") tpath=\((.transcript_path | strings) // "")"' 2>/dev/null)" || exit 0
 case "$fields" in "prompt="*) eval "$fields" 2>/dev/null || exit 0 ;; *) exit 0 ;; esac
 case "$sid" in *[!A-Za-z0-9._-]*) sid="" ;; esac
 
@@ -51,8 +59,8 @@ case "${prompt:0:400}" in *"<cross-session-message"*) exit 0 ;; esac
 # normalized to upper case, deduplicated in prompt order, at most 12.
 codes="$(
     printf '%s\n' "${prompt:0:20000}" | {
-        LC_ALL=C grep -oE '(^|[^A-Za-z0-9#])[QV][0-9]{1,12}(\.[0-9]+)?([^A-Za-z0-9]|$)|^[[:space:]]*[qv][0-9]{1,12}([[:space:]:]|$)' || true
-    } | LC_ALL=C grep -oE '[QVqv][0-9]{1,12}' | LC_ALL=C tr 'qv' 'QV' | awk '!seen[$0]++' | head -n 12
+        LC_ALL=C grep -oE '(^|[^A-Za-z0-9#])[TQV][0-9]{1,12}(\.[0-9]+)?([^A-Za-z0-9]|$)|^[[:space:]]*[tqv][0-9]{1,12}(\.[0-9]+)?([[:space:]:]|$)' || true
+    } | LC_ALL=C grep -oE '[TQVtqv][0-9]{1,12}' | LC_ALL=C tr 'tqv' 'TQV' | awk '!seen[$0]++' | head -n 12
 )"
 [ -n "$codes" ] || exit 0
 
@@ -60,6 +68,26 @@ codes="$(
 target="$(CREDO_SESSION_ID="$sid" "${BASH:-bash}" "$CODE_NEXT" target 2>/dev/null)" || target=""
 registry=""
 [ -n "$target" ] && [ -f "$target/code-registry" ] && registry="$target/code-registry"
+
+# Keep only known codes (see the header): registry codes, codes in the agent's own text of
+# this conversation, and - only without a readable transcript - codes that start a line.
+known=""
+[ -n "$registry" ] && known="$(cut -f1 "$registry" 2>/dev/null)"
+if [ -n "$tpath" ] && [ -f "$tpath" ] && [ -r "$tpath" ]; then
+    known="$known
+$(tail -c 4000000 -- "$tpath" 2>/dev/null | LC_ALL=C grep -E '"(type|role)":"assistant"' 2>/dev/null \
+        | jq -rR 'fromjson? | select(.type? == "assistant" or .message.role? == "assistant")
+            | (.message.content // empty)
+            | if type == "string" then . else (.[]? | select(.type? == "text") | .text) end' 2>/dev/null \
+        | LC_ALL=C grep -oE '(^|[^A-Za-z0-9#])[TQV][0-9]{1,12}([^0-9]|$)' 2>/dev/null \
+        | LC_ALL=C grep -oE '[TQV][0-9]{1,12}')"
+else
+    known="$known
+$(printf '%s\n' "${prompt:0:20000}" | LC_ALL=C grep -oE '^[[:space:]]*[TQVtqv][0-9]{1,12}' 2>/dev/null \
+        | LC_ALL=C grep -oE '[TQVtqv][0-9]{1,12}' | LC_ALL=C tr 'tqv' 'TQV')"
+fi
+codes="$(printf '%s\n' "$codes" | awk 'NR == FNR { if ($0 != "") k[$0] = 1; next } ($0 in k)' <(printf '%s\n' "$known") - 2>/dev/null)"
+[ -n "$codes" ] || exit 0
 
 # Record the answers (best effort, only into an existing target dir).
 if [ -n "$target" ] && [ -d "$target" ]; then
@@ -95,7 +123,7 @@ while IFS= read -r code; do
     list="${list:+$list, }$code ($desc)"
 done <<< "$codes"
 
-msg="[credo] This prompt answers $list. Before you act on it or forward it to a running subagent: write each decision readable into its target (item: a DoD or History line; rule: the rules file; none: only the requirements log) with the question/option text, the owner's answer, date and source - never only the code; log it in the requirements log with a \"### Question answered\" zone (question text + Target: line); then act. A running subagent gets a pointer to that item line, never the decision only by message."
+msg="[credo] This prompt answers $list. Before you act on it or forward it to a running subagent: write each decision readable into its target (item: a DoD or History line; rule: the rules file; none: only the requirements log, e.g. a test result with nothing to build) with the question/option text, the owner's answer, date and source - never only the code; log it in the requirements log with a \"### Question answered\" zone (question text + Target: line); then act. A running subagent gets a pointer to that item line, never the decision only by message."
 if [ -n "$unclassed" ]; then
     msg="$msg Set the target of $unclassed first: \"$CODE_NEXT_ABS\" register <code> --item <id> | --target rule|new-item|none --text \"<question>\". Question text unknown: python3 \"$CHECK\" locate --code <code> lists the transcript hits for a subagent to read."
 fi
