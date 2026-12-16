@@ -32,7 +32,11 @@ The user gave a path in `$ARGUMENTS`.
    ```
    The script validates that the path is an existing directory and keys the pin by
    the current session_id. If it errors (path missing, no session_id), report the
-   message verbatim and stop - do not guess a path.
+   message verbatim and stop - do not guess a path. Right after the pin it carries
+   the typed codes (T, Q, V) this conversation already drew - for example Q68-Q70
+   from the profile counter of a hub - into the pinned repo's code counter, so the
+   next code continues above them and never restarts at 1. A
+   `credo code counter: carried ...` line reports such a carry; pass it on briefly.
 2. Confirm the resolved target:
    ```bash
    "${CLAUDE_PLUGIN_ROOT}/scripts/credo-config.sh" resolve-project
