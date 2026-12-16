@@ -20,7 +20,7 @@ This script keeps a shallow clone of each under the global credo cache, never in
 Before each run only the default-branch HEAD SHA is queried (`git ls-remote <url> HEAD`); a
 fetch happens only when it differs from the local clone (first run: clone). The network is
 read-only (public repos, no auth, no prompt): every git call has a timeout,
-GIT_TERMINAL_PROMPT=0, an empty askpass and git hooks off. A remote that cannot be reached
+GIT_TERMINAL_PROMPT=0, an empty askpass, no credential helper and git hooks off. A remote that cannot be reached
 falls back offline: an existing clone is used as is (status offline-cached); without one the
 marketplace falls back to the installed plugins of the newest versions in the plugin cache
 (status offline-installed, the report must say so); the dogma rules repo has no installed
@@ -95,8 +95,10 @@ def git_env():
 
 def git(args, cwd=None, timeout=20):
     """Run git without prompts or hooks; return (rc, stdout)."""
-    cmd = ["git", "-c", "core.hooksPath=/dev/null", "-c", "credential.interactive=never",
-           "-c", "advice.detachedHead=false"] + args
+    # credential.helper= resets every configured helper, so no stored token is ever sent
+    # (the sources are public; an auth challenge must fail, not be answered).
+    cmd = ["git", "-c", "core.hooksPath=/dev/null", "-c", "credential.helper=",
+           "-c", "credential.interactive=never", "-c", "advice.detachedHead=false"] + args
     try:
         p = subprocess.run(cmd, cwd=cwd, env=git_env(), stdin=subprocess.DEVNULL,
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
