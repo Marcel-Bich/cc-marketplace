@@ -150,6 +150,10 @@ fi
 read -r -d '' line <<'FRESHNESS' || true
 [credo-plugin-freshness] When you run a plugin's own script from bash, do NOT reuse a version-pinned cache path taken from a command or skill body - it may be a stale version (the path was rendered once and can point at an old cached version). Resolve the NEWEST installed version yourself by globbing the plugin cache under the ACTIVE profile and taking the highest version, e.g.:
   ls -d "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/plugins/cache/<marketplace>/<plugin>/*/ | sort -V | tail -1
+Use it inline exactly like this, so the guards can resolve it (dogma accepts only this form, followed by a literal scripts/ or hooks/ file; any other command or pipe in the $(...) is blocked):
+  python3 "$(ls -d "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/plugins/cache/<marketplace>/<plugin>/*/ | sort -V | tail -1)scripts/<file>.py" <args>
+  "$(ls -d "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/plugins/cache/<marketplace>/<plugin>/*/ | sort -V | tail -1)scripts/<file>.sh" <args>
+Run a .sh script directly as shown, not as bash "$(...)...": CC Safety Net blocks a shell whose script path comes from a substitution.
 Two things you MUST get right or you will hit the WRONG target: (1) use the ACTIVE profile dir "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" - never a hardcoded ~/.claude - or you read a different profile's cache; (2) if the same plugin name exists under more than one marketplace, pin the correct marketplace in the glob, otherwise sort -V mixes versions across marketplaces and may pick the wrong one.
 FRESHNESS
 

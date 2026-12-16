@@ -201,6 +201,21 @@ CODE_FRAGMENT_RE = re.compile(r"auth\.json|\.credentials|credentials\.json|\.cod
 
 MKTEMP_RE = re.compile(r"^\s*mktemp(\s+[-\w.%/]+)*\s*$")
 SUB_RE = re.compile(r"__DOGMA_SUB_(\d+)__")
+# The newest-plugin-version resolver that credo's plugin-freshness hint teaches (exact form only):
+#   $(ls -d "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/plugins/cache/<marketplace>/<plugin>/*/ | sort -V | tail -1)
+# with the config dir quoted, unquoted or as a literal absolute path. See plugin_dir().
+PLUGIN_NAME = r"[A-Za-z0-9_][A-Za-z0-9._-]*"
+PLUGIN_DIR_RE = re.compile(
+    r"[ \t]*ls[ \t]+-d[ \t]+"
+    r"(?P<base>\"\$\{CLAUDE_CONFIG_DIR:-\$HOME/\.claude\}\"|\$\{CLAUDE_CONFIG_DIR:-\$HOME/\.claude\}"
+    r"|\"/[A-Za-z0-9._/+-]*\"|'/[A-Za-z0-9._/+-]*'|/[A-Za-z0-9._/+-]*?)"
+    r"/plugins/cache/(?P<market>" + PLUGIN_NAME + r")/(?P<plugin>" + PLUGIN_NAME + r")/\*/"
+    r"[ \t]*\|[ \t]*sort[ \t]+-V[ \t]*\|[ \t]*tail[ \t]+-1[ \t]*")
+# what must follow the substitution: a literal file below scripts/ or hooks/ of the plugin, no "." or ".."
+# part, no glob, then the end of the word
+PLUGIN_TAIL_RE = re.compile(r"(?:scripts|hooks)(?:/" + PLUGIN_NAME + r")+(?=$|[\s\"';|&)<>])")
+PLUGIN_PATH_RE = re.compile(r"/[A-Za-z0-9._/+-]*")
+PLUGIN_VERSION_RE = re.compile(r"\d+(?:\.\d+)*")
 HEREDOC_RE = re.compile(r"__DOGMA_HEREDOC_(\d+)__")
 CONT_RE = re.compile(r"\\\r?\n")  # a line continuation: backslash, newline
 # the standard streams are no files: a redirect onto them is not resolved (realpath leads to /proc/<pid>/fd/...)
@@ -874,6 +889,49 @@ def _unquote(word):
     return parts[0] if len(parts) == 1 else word
 
 
+def plugin_dir(inner, rest):
+    """The directory the plugin version resolver $(inner) prints, or None when it is not exactly that idiom.
+
+    Only the form of PLUGIN_DIR_RE counts, and only when rest (the text after the closing parenthesis)
+    starts with a literal file below scripts/ or hooks/. The substitution is resolved the way the shell
+    would: the newest version directory below <config dir>/plugins/cache/<marketplace>/<plugin>/, with
+    ${CLAUDE_CONFIG_DIR:-$HOME/.claude} read from this process's environment (the hook runs with the
+    session's environment). The caller then checks the literal path like any other. Anything unsure
+    fails closed (None, the substitution stays opaque): a missing or odd config dir, a "." or ".."
+    part, no version directory, a directory name that is not a plain dotted number (sort -V would order
+    it in ways not mirrored here), two equal newest versions, or a result outside the plain path
+    characters."""
+    match = PLUGIN_DIR_RE.fullmatch(inner)
+    if not match or not PLUGIN_TAIL_RE.match(rest):
+        return None
+    base = match.group("base")
+    if "CLAUDE_CONFIG_DIR" in base:
+        base = os.environ.get("CLAUDE_CONFIG_DIR") or ""
+        if not base:
+            user_home = os.environ.get("HOME") or ""
+            base = user_home + "/.claude" if user_home else ""
+    else:
+        base = base.strip("\"'")
+    if not PLUGIN_PATH_RE.fullmatch(base) or any(part in (".", "..") for part in base.split("/")):
+        return None
+    parent = "%s/plugins/cache/%s/%s/" % (base, match.group("market"), match.group("plugin"))
+    versions = []
+    for candidate in glob.glob(glob.escape(parent) + "*/"):
+        name = os.path.basename(candidate.rstrip("/"))
+        if not PLUGIN_VERSION_RE.fullmatch(name):
+            return None
+        # ls -d prints each directory with a trailing "/", and sort -V orders "/" after ".": a version that is
+        # a prefix of another one sorts last (1.10/ after 1.10.0/), which the closing infinity mirrors
+        versions.append((tuple(int(number) for number in name.split(".")) + (float("inf"),), candidate))
+    if not versions:
+        return None
+    versions.sort()
+    if len(versions) > 1 and versions[-1][0] == versions[-2][0]:
+        return None
+    newest = versions[-1][1]
+    return newest if PLUGIN_PATH_RE.fullmatch(newest) else None
+
+
 def scan(command):
     """Split a shell command into simple-command segments plus nested scripts."""
     # line continuations are removed while scanning (join), not up front: inside a quoted heredoc
@@ -1010,7 +1068,8 @@ def scan(command):
                 else:
                     end = _close_paren(text, index + 2)
                     inner = text[index + 2:] if end < 0 else text[index + 2:end]
-                buffer.append(substitution(inner))
+                resolved = plugin_dir(inner, text[end + 1:]) if char != "`" and end >= 0 else None
+                buffer.append(resolved if resolved is not None else substitution(inner))
                 index = size if end < 0 else end + 1
                 continue
             buffer.append(char)
@@ -1051,7 +1110,9 @@ def scan(command):
                 script.proc_out = True
             end = _close_paren(text, index + 2)
             inner = text[index + 2:] if end < 0 else text[index + 2:end]
-            buffer.append(substitution(inner))
+            # the plugin version resolver of credo's hint is resolved to its literal directory
+            resolved = plugin_dir(inner, text[end + 1:]) if text.startswith("$(", index) and end >= 0 else None
+            buffer.append(resolved if resolved is not None else substitution(inner))
             index = size if end < 0 else end + 1
             continue
         if char == "`":
