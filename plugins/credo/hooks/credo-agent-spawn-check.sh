@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # credo-agent-spawn-check.sh - credo plugin (PreToolUse hook on Agent and Task).
+# Also warns (never denies) on full-check briefs (#218) and on build/review/hard briefs that
+# name no credo item (#269), see scripts/credo_brief_check.py.
 #
 # Purpose: enforce the active model preset on every spawn. A tag
 # [credo-role: <role>#<attempt>] selects exactly the rung of that attempt; a multi-rung

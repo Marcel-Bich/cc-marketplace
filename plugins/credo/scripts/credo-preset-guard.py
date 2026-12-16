@@ -25,7 +25,8 @@ Rules:
     read-only types (Explore, Plan, web-fetch, claude-code-guide, *:cavecrew-investigator)
     without a tag                 -> explore, attempt 1;
     any other type without a tag  -> ANY rung of the build, review and hard roles (the role
-                                     is unknown; the ok line asks for the tag).
+                                     is unknown); the allow line is a visible warning that
+                                     asks for credo-preset.sh stage and the tag (#269).
 - A pair in the rung's allowed set passes with a short "ok" context line. A pair above
   every pair of the rung (cost order: model first, haiku < sonnet < opus < fable, then
   effort, low < medium < high < xhigh < max) passes with a visible line "stronger than
@@ -697,9 +698,8 @@ def decide(data, today):
                 "(preset %s)." % (role, attempt if attempt is not None else "not given (single rung)",
                                   expected["label"], pair[0], pair[1], pname))
     elif rung_hit:
-        line = ("[credo-preset] ok: %s/%s is allowed by a rung of the %s (preset %s); the role is "
-                "unknown, so tag [credo-role: <role>#<attempt>] to have the exact rung checked."
-                % (pair[0], pair[1], label, pname))
+        line = ("%s/%s is allowed by a rung of the %s (preset %s), so the spawn passes, but the "
+                "exact rung of its role and attempt stayed unchecked." % (pair[0], pair[1], label, pname))
     elif exc_hit:
         line = ("[credo-preset] ok by preset exception (%s): %s/%s for the %s (preset %s)%s."
                 % (exc_hit[0]["source"], pair[0], pair[1], label, pname,
@@ -714,6 +714,14 @@ def decide(data, today):
         line = ("[credo-preset] forbidden model (warn): %s/%s matches forbidden-models %s of preset "
                 "%s - allowed because the action is warn; report it. %s"
                 % (pair + (", ".join(f["label"] for f in warn_hits), pname, line)))
+        visible = True
+    if role is None:
+        # #269: an untagged non-read-only spawn skipped credo-preset.sh stage - warn, never deny
+        line = ("[credo-preset] warning: untagged spawn - no [credo-role: <role>#<attempt>] tag, so "
+                "no preset rung was looked up for it. %s Next time run %s before the spawn, pass its "
+                "model and effort, append its prompt block and tag the description with "
+                "[credo-role: <role>#<attempt>]. Warning only; the spawn proceeds."
+                % (line, LOOKUP))
         visible = True
     if btoh:
         line, visible = btoh + " " + line, True
