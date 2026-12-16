@@ -1463,13 +1463,149 @@ contains "report sums own leftovers outside the temp dirs" "own path(s) outside 
 export CREDO_TEST_OV_EXTRA="{\"drvfs_root\": \"$DRV\", \"wsl\": true, \"no_btime\": true}"
 real_call "curl -s -o $DRV/c/Games/fa/model.gguf file://$TMP/payload.bin"
 contains "drvfs download recorded without birth time" '"btime": null' "$(rec_of "$DRV/c/Games/fa/model.gguf")"
+check "drvfs: a downloaded file records the window as well" 1 "$(rec_of "$DRV/c/Games/fa/model.gguf" | grep -c '"call": \[')"
 real_call "mkdir $DRV/c/Games/fa/llama"
 o="$(helper own-rm "$DRV/c/Games/fa/model.gguf" "$DRV/c/Games/fa/llama")"
 contains "drvfs: a downloaded file removed (per-file fallback)" "removed $DRV/c/Games/fa/model.gguf" "$o"
-contains "drvfs: a created dir stays report-only" "refused $DRV/c/Games/fa/llama: report only: a directory on a file system without birth times" "$o"
+contains "drvfs: a created dir without the Windows side stays report-only (#257)" \
+    "refused $DRV/c/Games/fa/llama: report only: the NTFS creation times could not be read" "$o"
+check "  (the dir kept)" yes "$(exists "$DRV/c/Games/fa/llama")"
+contains "drvfs: a created dir records the creating call's window (#257)" '"call": [' "$(rec_of "$DRV/c/Games/fa/llama")"
 echo owner > "$DRV/c/Games/fa/owner.gguf"
 o="$(helper own-rm "$DRV/c/Games/fa/owner.gguf")"
 contains "drvfs: a file no call created refused" "refused $DRV/c/Games/fa/owner.gguf" "$o"
+# #257: a directory tree on a Windows drive, proven by NTFS creation times read on the Windows
+# side. The one PowerShell call is stubbed (win_times): real statx birth times of the fixture
+# stand in for the creation times, with switches for older entries, reparse points, hidden
+# entries, clock skew and an unreachable Windows side.
+G7="$DRV/c/Games/g257"; mkdir -p "$G7"; echo pre > "$G7/pre-existing.bin"; sleep 1.1
+DRVOV="\"drvfs_root\": \"$DRV\", \"wsl\": true, \"no_btime\": true"
+wt() { export CREDO_TEST_OV_EXTRA="{$DRVOV, \"win_times\": $1}"; }
+wt '{"mode": "ok"}'
+real_call "mkdir -p $G7/m1/sub && echo w > $G7/m1/sub/w.bin && echo v > $G7/m1/v.txt"
+contains "  m1 recorded with its call window" '"call": [' "$(rec_of "$G7/m1")"
+o="$(helper own-rm --dry-run "$G7/m1")"
+contains "proven drvfs tree: would be removed" "would-remove $G7/m1" "$o"
+o="$(helper own-rm "$G7/m1")"
+contains "proven drvfs tree removed through drvfs" "removed $G7/m1" "$o"
+check "  (gone)" no "$(exists "$G7/m1")"
+o="$(helper report)"
+check "  (its ledger entry dropped)" 0 "$(echo "$o" | grep -c " $G7/m1 ")"
+# an archive extracted on the Windows drive keeps old modification times: creation times decide
+real_call "mkdir $G7/ex && tar -x -C $G7/ex -f $TMP/arch.tar"
+o="$(helper own-rm "$G7/ex")"
+contains "extracted tree with old mtimes removed (creation times are the extraction time)" "removed $G7/ex" "$o"
+# a path inside the created directory goes on its own
+real_call "mkdir -p $G7/m2/keep $G7/m2/part && echo p > $G7/m2/part/p.bin"
+o="$(helper own-rm "$G7/m2/part")"
+contains "a dir inside a proven drvfs tree removed" "removed $G7/m2/part" "$o"
+check "  (the rest stays)" yes "$(exists "$G7/m2/keep")"
+o="$(helper own-rm "$G7/m2")"
+contains "  and then the created dir itself" "removed $G7/m2" "$o"
+# foreign: one entry older (Windows side), a pre-existing file moved in (real birth older)
+real_call "mkdir -p $G7/m3/a && echo a > $G7/m3/a/f.bin"
+wt "{\"mode\": \"ok\", \"older\": [\"$G7/m3/a/f.bin\"]}"
+o="$(helper own-rm "$G7/m3")"
+contains "an entry with an older NTFS creation time refuses the tree" "refused $G7/m3: $G7/m3/a/f.bin: older than the created directory" "$o"
+check "  (nothing deleted)" yes "$(exists "$G7/m3/a/f.bin")"
+wt '{"mode": "ok"}'
+mv "$G7/pre-existing.bin" "$G7/m3/a/moved.bin"
+o="$(helper own-rm "$G7/m3")"
+contains "a pre-existing file moved in refuses the tree" "$G7/m3/a/moved.bin: older than the created directory" "$o"
+check "  (the moved-in file kept)" yes "$(exists "$G7/m3/a/moved.bin")"
+# reparse points: a stubbed junction, and a real symlink (a reparse point on NTFS)
+real_call "mkdir -p $G7/m4/j && echo j > $G7/m4/j/x"
+wt "{\"mode\": \"ok\", \"reparse\": [\"$G7/m4/j\"]}"
+o="$(helper own-rm "$G7/m4")"
+contains "a reparse point (junction) refuses the tree" "refused $G7/m4: $G7/m4/j is a reparse point on the Windows side" "$o"
+check "  (nothing deleted)" yes "$(exists "$G7/m4/j/x")"
+wt '{"mode": "ok"}'
+real_call "mkdir $G7/m5 && ln -s /etc $G7/m5/link"
+o="$(helper own-rm "$G7/m5")"
+contains "a symlink inside refuses the tree" "$G7/m5/link is a reparse point on the Windows side" "$o"
+# an entry the Windows side did not list (appeared or changed during the check)
+real_call "mkdir $G7/m6 && echo h > $G7/m6/h.bin"
+wt "{\"mode\": \"ok\", \"hide\": [\"$G7/m6/h.bin\"]}"
+o="$(helper own-rm "$G7/m6")"
+contains "an entry the Windows side did not list refuses the tree" "$G7/m6/h.bin was not listed by the Windows side" "$o"
+# the created directory's own creation time must lie inside the recorded call (clock mapping)
+wt '{"mode": "ok", "anchor_shift": -100}'
+o="$(helper own-rm "$G7/m6")"
+contains "a created dir born before its call (existed before, tunneling, drift) refused" "its NTFS creation time lies before the call that created it" "$o"
+wt '{"mode": "ok", "anchor_shift": 100}'
+o="$(helper own-rm "$G7/m6")"
+contains "a created dir born after its call refused" "its NTFS creation time lies after the call that created it" "$o"
+wt '{"mode": "ok", "skew": 3600}'
+o="$(helper own-rm "$G7/m6")"
+contains "a Windows clock an hour ahead is mapped (same-clock comparison inside the tree)" "removed $G7/m6" "$o"
+# the Windows side unreachable, slow, too large or garbled: report only, never a guess
+real_call "mkdir $G7/m7"
+for mode in down timeout garbage toomany; do
+    wt "{\"mode\": \"$mode\"}"
+    o="$(helper own-rm "$G7/m7")"
+    contains "Windows side $mode: report only" "refused $G7/m7: report only: the NTFS creation times could not be read" "$o"
+done
+check "  (kept)" yes "$(exists "$G7/m7")"
+# a record made before #257 (no call window) stays report-only
+wt '{"mode": "ok"}'
+real_call "mkdir $G7/m8"
+python3 -c '
+import json, sys
+f, path = sys.argv[1:3]
+out = []
+for line in open(f):
+    r = json.loads(line)
+    if r.get("path") == path:
+        r.pop("call", None)
+    out.append(json.dumps(r))
+open(f, "w").write("\n".join(out) + "\n")' "$LEDGER_FILE" "$G7/m8"
+o="$(helper own-rm "$G7/m8")"
+contains "a drvfs dir recorded without the call window stays report-only" "recorded without the creating call's window (recorded before #257)" "$o"
+# another session's call open during the window that could have made the path: ambiguous
+other_pre tuW1 "$OTHER_TREE" "mkdir -p $G7/m9/x"
+real_call "mkdir $G7/m9"
+other_post tuW1 "$OTHER_TREE" "true"
+contains "drvfs: a parallel call naming a path below it marks it ambiguous" "\"ambiguous\": [\"$SBP\"]" "$(rec_of "$G7/m9")"
+o="$(helper own-rm "$G7/m9")"
+contains "  and refused" "refused $G7/m9: report only: created while another credo session had a tool call open" "$o"
+# the done-gate purge never takes a created dir
+real_call "mkdir $G7/m10"
+o="$(helper purge --dry-run)"
+check "the purge leaves a created drvfs dir alone" 0 "$(echo "$o" | grep -c "would-remove $G7/m10")"
+# the parser of the PowerShell output and the path mapping
+PW="$TMP/pw257.py"
+cat > "$PW" <<'EOF'
+import sys
+sys.path.insert(0, sys.argv[1])
+import credo_cleanup_lib as L
+L.OVERRIDES.update({"wsl": True, "drvfs_root": "/mnt"})
+ok = b"NOW\t134000000000000000\nANCHOR\t133999999990000000\t16\nE\t133999999990000000\t16\t\nE\t133999999995000000\t32\tsub\\f.bin\nE\t133999999995000000\t16\tsub\nEND\t3\n"
+res, why = L.parse_win_times(ok, 0, "/mnt/c/G/x", "C:\\G\\x", 1.0, 2.0)
+print("ok", why, sorted(res["entries"]) if res else None, round(res["anchor"][0] - L._ft_epoch(133999999990000000), 3) if res else None)
+for name, raw, rc in (("count", ok.replace(b"END\t3", b"END\t4"), 0), ("dotdot", ok.replace(b"sub\\f.bin", b"..\\f.bin"), 0),
+                      ("slash", ok.replace(b"sub\\f.bin", b"sub/f.bin"), 0), ("noanchor", ok.replace(b"ANCHOR", b"ANCHR"), 0),
+                      ("dup", ok.replace(b"\tsub\n", b"\tsub\\f.bin\n"), 0), ("utf", b"\xff\xfe", 0),
+                      ("err", b"ERR\tAccess denied\n", 3), ("crlf", ok.replace(b"\n", b"\r\n"), 0)):
+    res, why = L.parse_win_times(raw, rc, "/mnt/c/G/x", "C:\\G\\x", 1.0, 2.0)
+    print(name, "listing" if res else why)
+for p in ("/mnt/c/Games/m", "/mnt/d/a b/c", "/mnt/c/a:b", "/mnt/c/a\\b", "/home/x", "/mnt/cc/x"):
+    print("map", p, L.win_path_of(p))
+print("call", L.valid_call_window([1.0, 2.0]), L.valid_call_window([2.0, 1.0]), L.valid_call_window(None), L.valid_call_window([True, 2]))
+EOF
+o="$(python3 -I "$PW" "$SCRIPT_DIR")"
+contains "parser: a complete listing" "ok None ['/mnt/c/G/x', '/mnt/c/G/x/sub', '/mnt/c/G/x/sub/f.bin'] 0.0" "$o"
+for name in count dotdot slash noanchor dup utf; do
+    contains "parser refuses: $name" "$name Windows side gave an unreadable listing" "$o"
+done
+contains "parser: a failed call with its error" "err Windows side failed (exit 3): Access denied" "$o"
+contains "parser: CRLF line ends are fine" "crlf listing" "$o"
+contains "map: drive path" 'map /mnt/c/Games/m C:\Games\m' "$o"
+contains "map: other drive with a space" 'map /mnt/d/a b/c D:\a b\c' "$o"
+contains "map: a colon (drvfs escapes it) is refused" "map /mnt/c/a:b None" "$o"
+contains "map: a backslash in a name is refused" 'map /mnt/c/a\b None' "$o"
+contains "map: no drive path" "map /home/x None" "$o"
+contains "map: no drive letter" "map /mnt/cc/x None" "$o"
+contains "call window validation" "call True False False False" "$o"
 unset CREDO_TEST_OV_EXTRA
 # the leftover hint: one line when own leftovers outside the temp dirs reach the threshold,
 # once per session and threshold; the agent gets it with its next tool call
