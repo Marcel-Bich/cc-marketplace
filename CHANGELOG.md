@@ -6,6 +6,32 @@ Consolidated changelog of all plugins in this marketplace. Newest first. Months 
 
 ### v0
 
+#### v0.104
+
+##### v0.104.0
+
+###### Added
+
+- The first-time credo onboarding at session start asks for the model preset in the same Ask round as the
+  mode, pin and optimisation questions: keep the current preset or pick another, with an overview generated
+  from the preset definitions (main-agent recommendation, model/effort per role with escalation rungs, rough
+  subagent cost relative to the cheapest preset). The answer is stored in the project's `.credo/config` and
+  never asked again for that project; never asked in autonomous sessions
+- `credo-preset.sh describe [name|--all]`, `ask-due`, `set <name>` and `keep` for that question;
+  `/credo:session-init` asks it while still due and `/credo:setup` Step 2d shows the same generated overview
+
+###### Fixed
+
+- The Bash ledger records relative creation targets (`mkdir` and the other creating commands) and
+  follows relative `mv` paths after literal `cd <dir>` steps of a plain top-level `&&`/`;`/newline
+  chain, so `cd /repo && mkdir -p .review/1 && ...` makes `/repo/.review` own and an emptied dir
+  goes by `own-rm` without asking. A variable cd, `cd -`, `pushd`/`popd`, a cd in a subshell,
+  brace group, `if` or `$(...)`, a cd reached through `&&` (for commands after a later `;`), and
+  a `||`, pipe or `&` before the command keep the old behaviour (not recorded).
+- An own-rm refusal "not in its ledger" names why own material can be missing there (a command credo
+  cannot follow) and that rm/rmdir is no fallback; the safety skill states the owner rule: own,
+  provable, surely unneeded material goes through own-rm without asking.
+
 #### v0.103
 
 ##### v0.103.1
