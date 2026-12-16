@@ -1,5 +1,19 @@
 Changelog of the hydra plugin. Newest first. Months group releases; no day dates. Releases up to v0.2 are summarized by minor version.
 
+# 2026-12
+
+## v0
+
+### v0.4
+
+#### v0.4.2
+
+##### Fixed
+
+- `worktree-setup.sh` links `CLAUDE.local.md` into a new worktree by default (built-in list
+  and dogma's default list), only when it exists in the main checkout and is ignored;
+  absent or versioned, nothing is linked
+
 # 2026-11
 
 ## v0
