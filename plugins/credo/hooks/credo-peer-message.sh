@@ -62,8 +62,9 @@
 # Offline outbox: the SendMessage reminder tells the agent to queue a message for an
 # unreachable peer on another machine with `credo-peer-lan.py send --to <name>`. When the
 # relay got the delivery receipt of such a message it touches the sending profile's
-# credo/peer-lan-outbox.notice; only then does UserPromptSubmit run `outbox notices` and
-# add the one-time delivered line(s) for this session.
+# credo/peer-lan-outbox.notice with the sessionIds the notice waits for; only for a listed
+# session does UserPromptSubmit run `outbox notices` and add the one-time delivered
+# line(s). Every other prompt pays a file test (and a grep while a notice waits).
 #
 # Disable with CREDO_PEER_ETIQUETTE=0. Always exits 0.
 
@@ -125,15 +126,18 @@ meta_line_ok() {
 case "$event" in
     UserPromptSubmit)
         prompt="$(printf '%s' "$input" | jq -r '.prompt // empty' 2>/dev/null || true)"
-        # Offline outbox notices: the relay touched this profile's flag when a message
-        # this profile queued (credo-peer-lan.py send) got its delivery receipt. Only then
-        # is Python run; each notice is shown once, to the sending session (or a later
-        # session of the same name after a restart).
+        # Offline outbox notices: the relay writes this profile's flag when a message this
+        # profile queued (credo-peer-lan.py send) got its delivery receipt; the flag lists
+        # the sessionIds the notice waits for (the sender and live sessions of its name).
+        # Only a listed session runs Python; each notice is shown once, to the sending
+        # session (or a later session of the same name after a restart).
         outbox_notice=""
         cfgdir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
-        if [ -e "${cfgdir%/}/credo/peer-lan-outbox.notice" ] && [ -f "$PEER_LAN" ] && credo_python_ready; then
+        ob_flag="${cfgdir%/}/credo/peer-lan-outbox.notice"
+        if [ -s "$ob_flag" ]; then
             hook_sid="$(printf '%s' "$input" | jq -r '.session_id // empty' 2>/dev/null || true)"
-            if [ -n "$hook_sid" ]; then
+            if [ -n "$hook_sid" ] && grep -qxF -- "$hook_sid" "$ob_flag" 2>/dev/null \
+                    && [ -f "$PEER_LAN" ] && credo_python_ready; then
                 outbox_notice="$(timeout 5 "$CREDO_PYTHON" "$PEER_LAN" outbox notices --session "$hook_sid" 2>/dev/null | head -n 20 | tr '\n' ' ' || true)"
                 outbox_notice="${outbox_notice% }"
             fi

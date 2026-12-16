@@ -4754,6 +4754,7 @@ class Daemon(object):
         self.peer_features = {}   # peer addr "host:port" -> features of its last roster
         self.outbox_warned = set()   # outbox log tags, logged once each
         self.outbox_lock = threading.Lock()   # one outbox pass at a time
+        self.notice_flag_dirs = {}   # realpath -> profile dir with a notice flag we keep
         self.seen_lock = threading.Lock()     # receiver: one queued-id decision at a time
 
     # -- lifecycle ----------------------------------------------------------
@@ -6414,7 +6415,7 @@ class Daemon(object):
             self.outbox_lock.release()
 
     def _outbox_pass(self, now):
-        plan = []
+        plan, notices = [], []
 
         def note(e, why):
             if e.get("why") != why:
@@ -6435,7 +6436,22 @@ class Daemon(object):
                         continue
                 elif st != "queued" or (e.get("next_try") or 0) > now:
                     continue
-                hits = self._outbox_targets(e)
+                hits = [h for h in self._outbox_targets(e) if outbox.pin_matches(e, h[0], h[2])]
+                if not hits and e.get("pinned") and e.get("sent_addr"):
+                    # bound to the relay that may have injected it (at most once across
+                    # machines): ask that relay again even without a live session of the
+                    # name there; it confirms the receipt or answers that the session
+                    # ended without it (absent), which releases the message
+                    pa = e["sent_addr"]
+                    if (self._get_channel(pa) is not None
+                            and outbox.FEATURE in self.peer_features.get(pa, ())):
+                        hits = [(pa, e.get("sent_sid") or "", e.get("sent_machine") or "")]
+                    else:
+                        dirty |= note(e, "awaiting the answer of %s (not linked right now); bound "
+                                         "to %s until it confirms the receipt or reports that the "
+                                         "session ended without it"
+                                      % (((e.get("sent_machine") or pa),) * 2))
+                        continue
                 if not hits:
                     dirty |= note(e, ("sent, awaiting the receipt; the session is not live on a "
                                       "linked relay right now") if st == "sent" else
@@ -6447,22 +6463,73 @@ class Daemon(object):
                     continue
                 addr, sid, mach = hits[0]
                 if outbox.FEATURE not in self.peer_features.get(addr, ()):
-                    dirty |= note(e, "waiting: the relay of %s does not support queued delivery "
-                                     "yet (update credo there)" % (mach or addr))
+                    dirty |= note(e, "waiting: the relay of %s has no offline-outbox support (an "
+                                     "older credo relay needs an update; the native Windows relay "
+                                     "has none)" % (mach or addr))
                     continue
                 if st == "queued":
                     e["state"] = "inflight"
                     note(e, "handed to the link, waiting for the receiving relay")
+                elif e.get("pinned"):
+                    note(e, "sent, awaiting the receipt (bound to %s until it confirms it or "
+                            "reports that the session ended without it)" % (mach or addr))
+                was_pinned = bool(e.get("pinned"))
                 e["attempts"] = (e.get("attempts") or 0) + 1
                 e["sent_at"] = e["acked_at"] = now
-                e["sent_addr"], e["sent_sid"], e["sent_machine"] = addr, sid, mach
+                outbox.note_sent(e, addr, sid, mach)
                 dirty = True
-                plan.append((dict(e), addr, sid))
+                plan.append((dict(e), addr, sid, was_pinned))
+            notices.extend((e.get("from_cfg"), e.get("from_sid"), e.get("from_name"))
+                           for e in data["entries"] if e.get("notice_pending"))
             return None, dirty
         self.outbox.change(change)
-        for e, addr, sid in plan:
-            self._outbox_send(e, addr, sid, now)
+        for e, addr, sid, was_pinned in plan:
+            self._outbox_send(e, addr, sid, now, was_pinned)
+        self._notice_flags(notices)
         return len(plan)
+
+    def _notice_flags(self, notices):
+        """Keep each sending profile's notice flag at the sessionIds a delivered notice
+        waits for: the sending session plus every live session of that profile with the
+        sender's name (it restarted with a new id). Written only when the file differs; a
+        profile without a pending notice loses its flag. Caller holds outbox_lock.
+        notices: [(from_cfg, from_sid, from_name)]."""
+        want = {}
+        for cfg, sid, name in notices:
+            if isinstance(cfg, str) and os.path.isabs(cfg):
+                want.setdefault(os.path.realpath(cfg), (cfg, set(), set()))
+                ent = want[os.path.realpath(cfg)]
+                if sid:
+                    ent[1].add(sid)
+                if name:
+                    ent[2].add(outbox.name_key(name))
+        if want:
+            snap = session_name.Snapshot()
+            for sess_dir in profile_sessions_dirs():
+                ent = want.get(os.path.realpath(os.path.dirname(sess_dir)))
+                if not ent or not ent[2]:
+                    continue
+                for d in read_local_sessions(sess_dir, need_socket=False):
+                    if outbox.name_key(session_name.claude_name(d, snap)) in ent[2]:
+                        ent[1].add(d.get("sessionId"))
+        flags = dict((real, (cfg, sorted(set(s for s in sids if isinstance(s, str)))))
+                     for real, (cfg, sids, _n) in want.items())
+        for real, cfg in list(self.notice_flag_dirs.items()):
+            flags.setdefault(real, (cfg, []))
+        for real, (cfg, sids) in flags.items():
+            if not os.path.isdir(cfg):
+                self.notice_flag_dirs.pop(real, None)
+                continue
+            if sids:
+                self.notice_flag_dirs[real] = cfg
+            else:
+                self.notice_flag_dirs.pop(real, None)
+            if sorted(set(outbox.read_notice_flag(cfg))) == sids:
+                continue
+            try:
+                outbox.write_notice_flag(cfg, sids)
+            except OSError as exc:
+                log("outbox: notice flag in %s not written: %s" % (cfg, exc))
 
     def _outbox_sender(self, e):
         """(sessionId, display name) of the sending session now: its queued id while it
@@ -6477,7 +6544,7 @@ class Daemon(object):
                 return other, nm
         return sid, name
 
-    def _outbox_send(self, e, addr, sid, now):
+    def _outbox_send(self, e, addr, sid, now, was_pinned=True):
         host, port = split_host_port(addr, self.listen_port)
         from_sid, from_name = self._outbox_sender(e)
         payload = {
@@ -6503,15 +6570,19 @@ class Daemon(object):
                     if x["id"] == e["id"] and x["state"] == "inflight":
                         x["state"], x["next_try"] = "queued", now + self.outbox_retry
                         x["why"] = "send failed (%s); retrying" % err
+                        if not was_pinned:
+                            # this first hand-over never left: not bound to that relay
+                            x["pinned"] = False
                         return None, True
                 return None, False
             self.outbox.change(change)
 
     def _on_outbox_ack(self, payload, chan):
-        """The receiving relay's answer to a queued deliver, accepted only over the link
-        to the address the message went to. delivered = the session took it into its
-        context (receipt); pending = injected, no receipt yet; absent / failed /
-        refused = not in the session, queued again."""
+        """The receiving relay's answer to a queued deliver, accepted only over a link
+        (see outbox.ack_accepted: a receipt from every address the message went to, any
+        other answer only from the current one). delivered = the session took it into
+        its context (receipt); pending = injected, no receipt yet; absent / failed /
+        refused = in no session there, queued again and no longer bound to that relay."""
         if chan is None:
             return
         qid, st = payload.get("id"), payload.get("status")
@@ -6531,7 +6602,7 @@ class Daemon(object):
             for e in data["entries"]:
                 if e["id"] != qid:
                     continue
-                if e.get("sent_addr") != addr or e["state"] == "delivered":
+                if not outbox.ack_accepted(e, addr, st) or e["state"] == "delivered":
                     return None, False
                 if st == "delivered":
                     late = e["state"] == "cancelled"
@@ -6550,26 +6621,25 @@ class Daemon(object):
                 e["state"] = "queued"
                 e["next_try"] = now + (self.outbox_resend if st == "refused" else self.outbox_retry)
                 e["why"] = why_map[st]
+                # authoritative: that relay has it in no session (its record is gone), so
+                # the message may go to a session of that name anywhere again
+                e["pinned"] = False
                 return None, True
             return None, False
         done = self.outbox.change(change)
         if done:
             log("outbox: %s to %r delivered (receipt)" % (qid[:8], done["to"]))
-            self._outbox_flag(done.get("from_cfg"))
-
-    @staticmethod
-    def _outbox_flag(cfg_dir):
-        """Touch the notice flag of the sender's profile (the prompt hook's cheap test)."""
-        if not isinstance(cfg_dir, str) or not os.path.isabs(cfg_dir) or not os.path.isdir(cfg_dir):
-            return
-        try:
-            d = os.path.join(cfg_dir, "credo")
-            os.makedirs(d, exist_ok=True)
-            fd = os.open(os.path.join(d, outbox.NOTICE_FLAG),
-                         os.O_WRONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
-            os.close(fd)
-        except OSError as exc:
-            log("outbox: notice flag in %s not written: %s" % (cfg_dir, exc))
+            # the sender's notice flag now; a running outbox pass (lock busy) or the next
+            # one writes it otherwise
+            if self.outbox_lock.acquire(False):
+                try:
+                    self._notice_flags([(x.get("from_cfg"), x.get("from_sid"), x.get("from_name"))
+                                        for x in self.outbox.read()["entries"]
+                                        if x.get("notice_pending")])
+                except Exception as exc:   # the next outbox pass tries again
+                    log("outbox: notice flag not updated: %s" % exc)
+                finally:
+                    self.outbox_lock.release()
 
     # -- offline outbox: receiver side ----------------------------------------
     def _queued_ack(self, chan, qid, status, rt=None):
@@ -9009,8 +9079,9 @@ def _outbox_state_label(e):
 
 def _outbox_notices(sid):
     """Notice lines for the delivered messages of session sid (or of an earlier session
-    with the same name, it restarted), each shown once; clears the profile flag when no
-    notice of this profile is left."""
+    with the same name, it restarted), each shown once (a notice nobody picked up ages
+    out after a week, see prune_history); takes this session off the profile flag and
+    removes the flag when no notice of this profile is left."""
     desc = _own_descriptor(sid)
     my_name = outbox.name_key(session_name.claude_name(desc)) if desc else ""
     own = own_profile_dir()
@@ -9018,6 +9089,7 @@ def _outbox_notices(sid):
 
     def change(data):
         lines, left = [], False
+        pruned = outbox.OutboxStore.prune_history(data, now)
         for e in data["entries"]:
             if not e.get("notice_pending"):
                 continue
@@ -9028,14 +9100,16 @@ def _outbox_notices(sid):
                 e["notice_pending"] = False
             elif e.get("from_cfg") == own:
                 left = True
-        return (lines, left), bool(lines)
+        return (lines, left), bool(lines) or pruned
     store = outbox.OutboxStore(outbox_path(), log)
     lines, left = store.change(change)
-    if not left:
-        try:
-            os.unlink(os.path.join(own, "credo", outbox.NOTICE_FLAG))
-        except OSError:
-            pass
+    try:
+        if left:
+            outbox.flag_remove_sid(own, sid)
+        else:
+            outbox.write_notice_flag(own, [])
+    except OSError:
+        pass
     return lines
 
 

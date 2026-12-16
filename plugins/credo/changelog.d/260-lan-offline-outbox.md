@@ -14,10 +14,15 @@ bump: minor
   input the session took into its context; until then it stays "sent, awaiting receipt"
   and is resent, never shown twice to a live session, injected again only into a new
   session of that name when the first one ended without receiving it
+- At most once across machines: a handed-over message stays bound to the relay that may
+  have injected it until that relay confirms the receipt or answers that the session ended
+  without it; a receipt counts from every address the message was sent to
 - `outbox` lists queued / sent / delivered messages, `outbox cancel <id>|--to <name>`
   withdraws them; messages never expire; caps per target (20) and in total (200) refuse the
   new message; the sending session gets a one-time delivered notice on its next prompt
+  (only sessions named in the profile's notice flag run the check; an unseen notice ages
+  out after 7 days)
 - The `[credo-peer]` SendMessage hint points agents to `send --to` when a peer on another
   machine is not reachable
 - Tests: `test-credo-peer-lan-outbox.sh` (store, receipts, end to end over two relays);
-  outbox cases in `test-credo-peer-message.sh`
+  outbox cases in `test-credo-peer-message.sh`; a third relay covers the cross-machine case

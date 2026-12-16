@@ -21,7 +21,13 @@
 #     receipt makes it delivered with a one-time notice to the sender session; a lost
 #     receipt answer -> resend after the sender restart, re-acked as delivered, never
 #     injected again; a receiver session that ended without the receipt gets it again
-#     in the new session with the same name; nothing ever expires.
+#     in the new session with the same name; nothing ever expires; at most once across
+#     machines (a third relay C): a message awaiting its receipt from B never goes to a
+#     session of the same name on C, B's later receipt is accepted, and only B's answer
+#     that the session ended without it frees it for C; the notice flag names the sending
+#     session and a restarted session of its name,
+#   - store (U) also: receipt accepted from every address sent to, other answers only from
+#     the current one, the pin, undelivered notices age out, the notice flag file.
 #
 # Usage: bash test-credo-peer-lan-outbox.sh
 
@@ -171,6 +177,46 @@ ss.put(qid, {"state": "injected", "t": time.time(), "sid": "s1"})
 res["seen"] = ss.get(qid)["state"]
 ss.drop(qid)
 res["seen_drop"] = ss.get(qid)
+# at most once across machines: "delivered" counts from every address the message went
+# to, any other answer only from the current target; a pinned message stays on its machine
+e = {"id": ob.new_id(), "state": "sent", "to": "bob", "body": "x", "queued_at": 1,
+     "sent_addr": "192.168.1.42:7000", "sent_addrs": ["192.168.1.41:7000", "192.168.1.42:7000"],
+     "sent_machine": "box-2", "pinned": True}
+res["ack_old_delivered"] = ob.ack_accepted(e, "192.168.1.41:7000", "delivered")
+res["ack_old_pending"] = ob.ack_accepted(e, "192.168.1.41:7000", "pending")
+res["ack_cur_absent"] = ob.ack_accepted(e, "192.168.1.42:7000", "absent")
+res["ack_stranger"] = ob.ack_accepted(e, "192.168.1.49:7000", "delivered")
+res["pin_addr"] = ob.pin_matches(e, "192.168.1.42:7000", "other")
+res["pin_machine"] = ob.pin_matches(e, "192.168.1.47:7000", "BOX-2")
+res["pin_other"] = ob.pin_matches(e, "192.168.1.43:7000", "box-3")
+res["unpinned_any"] = ob.pin_matches(dict(e, pinned=False), "192.168.1.43:7000", "box-3")
+res["entry_pin_ok"] = ob.entry_ok(e)
+res["entry_bad_addrs"] = ob.entry_ok(dict(e, sent_addrs="192.168.1.41:7000"))
+res["entry_bad_pin"] = ob.entry_ok(dict(e, pinned="yes"))
+# an undelivered notice ages out with the history (the message itself never expires)
+now = time.time()
+hist = {"entries": [
+    {"id": "a" * 32, "state": "delivered", "to": "bob", "body": "x", "queued_at": 1,
+     "done_at": now - ob.HISTORY_KEEP - 10, "notice_pending": True},
+    {"id": "b" * 32, "state": "delivered", "to": "bob", "body": "x", "queued_at": 1,
+     "done_at": now - 60, "notice_pending": True},
+    {"id": "c" * 32, "state": "sent", "to": "bob", "body": "x", "queued_at": 1}]}
+ob.OutboxStore.prune_history(hist, now)
+res["notice_aged"] = "".join(sorted(x["id"][0] for x in hist["entries"]))
+# the notice flag lists the sessions a notice waits for; removed per session, gone when empty
+prof = os.path.join(d, "prof")
+os.makedirs(prof)
+fp = os.path.join(prof, "credo", ob.NOTICE_FLAG)
+ob.write_notice_flag(prof, ["sid-b", "sid-a", "sid-a"])
+res["flag_lines"] = " ".join(open(fp).read().split())
+res["flag_mode"] = oct(stat.S_IMODE(os.stat(fp).st_mode))
+ob.flag_remove_sid(prof, "sid-a")
+res["flag_after_remove"] = " ".join(open(fp).read().split())
+ob.flag_remove_sid(prof, "sid-b")
+res["flag_gone"] = os.path.exists(fp)
+ob.write_notice_flag(prof, ["sid-c"])
+ob.write_notice_flag(prof, [])
+res["flag_empty_gone"] = os.path.exists(fp)
 print(json.dumps(res, sort_keys=True))
 PYEOF
 mkdir -p "$TMP/unit"
@@ -190,6 +236,23 @@ check "U11 a new message works after a corrupt file" "1" "$(uget after_corrupt)"
 check "U12 a malformed entry is dropped, the good one kept" "1" "$(uget malformed)"
 check "U13 seen store records an injected id" "injected" "$(uget seen)"
 check "U14 seen store forgets a dropped id" "None" "$(uget seen_drop)"
+check "U15 delivered is accepted from an earlier target address" "True" "$(uget ack_old_delivered)"
+check "U16 any other answer from an earlier target is ignored" "False" "$(uget ack_old_pending)"
+check "U17 answers from the current target count" "True" "$(uget ack_cur_absent)"
+check "U18 delivered from an address it never went to is ignored" "False" "$(uget ack_stranger)"
+check "U19 the pin matches its address" "True" "$(uget pin_addr)"
+check "U20 the pin matches its machine at a new address" "True" "$(uget pin_machine)"
+check "U21 the pin refuses another machine" "False" "$(uget pin_other)"
+check "U22 an unpinned message may go anywhere" "True" "$(uget unpinned_any)"
+check "U23 an entry with pin and address list is well-formed" "True" "$(uget entry_pin_ok)"
+check "U24 a malformed address list is refused" "False" "$(uget entry_bad_addrs)"
+check "U25 a malformed pin is refused" "False" "$(uget entry_bad_pin)"
+check "U26 an undelivered notice ages out after the history time, open messages stay" "bc" "$(uget notice_aged)"
+check "U27 the notice flag lists each waiting session once" "sid-a sid-b" "$(uget flag_lines)"
+check "U28 the notice flag is 0600" "0o600" "$(uget flag_mode)"
+check "U29 a shown session is removed from the flag" "sid-b" "$(uget flag_after_remove)"
+check "U30 the flag goes with its last session" "False" "$(uget flag_gone)"
+check "U31 an empty session list removes the flag" "False" "$(uget flag_empty_gone)"
 
 # =========================================================================
 # R: what counts as a receipt in a transcript
@@ -255,26 +318,31 @@ check "R10 a record larger than the scan window does not block the receipt" "Tru
 # =========================================================================
 # E: end to end over two relays on loopback
 # =========================================================================
-read PA PB < <("$PY" - <<'PYEOF'
+read PA PB PC < <("$PY" - <<'PYEOF'
 import socket
 ps = []
-for _ in range(2):
+for _ in range(3):
     s = socket.socket(); s.bind(("127.0.0.1", 0)); ps.append(s.getsockname()[1]); s.close()
-print(ps[0], ps[1])
+print(ps[0], ps[1], ps[2])
 PYEOF
 )
 TOKEN="shared-secret-outbox"
-for M in A B; do
+for M in A B C; do
     mkdir -p "$TMP/$M/cfg/sessions" "$TMP/$M/cfg/credo" "$TMP/$M/sock" "$TMP/$M/cfg/projects/-tmp"
 done
 cat > "$TMP/A/cfg/credo/peer-lan.json" <<EOF
 {"this_machine":"box-1","listen_host":"127.0.0.1","listen_port":$PA,"token":"$TOKEN",
  "roster_interval":0.3,"machine_timeout":3,"bind_retry_total":1.0,
  "outbox_ack_timeout":2,"outbox_retry":0.5,"outbox_resend":1.5,
- "peers":["127.0.0.1:$PB"]}
+ "peers":["127.0.0.1:$PB","127.0.0.1:$PC"]}
 EOF
 cat > "$TMP/B/cfg/credo/peer-lan.json" <<EOF
 {"this_machine":"box-2","listen_host":"127.0.0.1","listen_port":$PB,"token":"$TOKEN",
+ "roster_interval":0.3,"machine_timeout":3,"bind_retry_total":1.0,
+ "peers":["127.0.0.1:$PA"]}
+EOF
+cat > "$TMP/C/cfg/credo/peer-lan.json" <<EOF
+{"this_machine":"box-3","listen_host":"127.0.0.1","listen_port":$PC,"token":"$TOKEN",
  "roster_interval":0.3,"machine_timeout":3,"bind_retry_total":1.0,
  "peers":["127.0.0.1:$PA"]}
 EOF
@@ -297,6 +365,12 @@ start_b() {
     CLAUDE_CONFIG_DIR="$TMP/B/cfg" CREDO_PEER_LAN_CONFIG="$TMP/B/cfg/credo/peer-lan.json" \
         CREDO_PEER_LAN_SOCKDIR="$TMP/B/sock" "$PY" "$DAEMON" daemon >>"$TMP/B/daemon.log" 2>&1 &
     DB=$!; PIDS="$PIDS $DB"
+}
+DC=""
+start_c() {
+    CLAUDE_CONFIG_DIR="$TMP/C/cfg" CREDO_PEER_LAN_CONFIG="$TMP/C/cfg/credo/peer-lan.json" \
+        CREDO_PEER_LAN_SOCKDIR="$TMP/C/sock" "$PY" "$DAEMON" daemon >>"$TMP/C/daemon.log" 2>&1 &
+    DC=$!; PIDS="$PIDS $DC"
 }
 stop_pid() { kill -TERM "$1" 2>/dev/null; for _ in $(seq 1 40); do kill -0 "$1" 2>/dev/null || return 0; sleep 0.1; done; kill -KILL "$1" 2>/dev/null; }
 cli_a() { # as session sid-alice on box-1
@@ -379,6 +453,7 @@ wait_state "$ID1" delivered 10
 check "E19 the transcript receipt makes it delivered" "delivered" "$(state_of "$ID1")"
 ok "E20 the receiver recorded the receipt" "$(grep -q "receipt for ${FULLQ:0:8}" "$TMP/B/daemon.log" && echo 0 || echo 1)"
 ok "E21 the sender profile got the notice flag" "$([ -e "$TMP/A/cfg/credo/peer-lan-outbox.notice" ] && echo 0 || echo 1)"
+ok "E21b the notice flag names the sending session (other sessions skip Python)" "$(grep -qxF sid-alice "$TMP/A/cfg/credo/peer-lan-outbox.notice" 2>/dev/null && echo 0 || echo 1)"
 N1="$(cli_a outbox notices --session sid-alice 2>/dev/null)"
 case "$N1" in *"$ID1"*"was delivered"*) PASS=$((PASS + 1)) ;; *) FAIL=$((FAIL + 1)); printf 'FAIL E22 delivered notice for the sender\n  %s\n' "$N1" ;; esac
 check "E23 the notice is shown once" "" "$(cli_a outbox notices --session sid-alice 2>/dev/null)"
@@ -434,7 +509,71 @@ check "E31 a receipt in the ended session's transcript makes it delivered" "deli
 sleep 2
 check "E32 the new session of that name never gets a second copy" "0" "$(count_in "third note" "$TMP/B/inbox3.log")"
 
+# E33: at most once across machines. A message awaiting its receipt stays bound to the
+# machine that injected it: a session of the same name on another machine never gets it
+# while the first machine could still confirm it.
+OUT4="$(cli_a send --to bob-task "[info] fourth note" 2>&1)"
+ID4="$(id_of "$OUT4")"
+wait_state "$ID4" sent 15
+check "E33 fourth message injected into the session on box-2" "1" "$(count_in "fourth note" "$TMP/B/inbox3.log")"
+stop_pid "$DB"
+sleep 600 & SLEEP_C1=$!; PIDS="$PIDS $SLEEP_C1"
+INBOX_C1="$TMP/C/inbox1.sock"
+: > "$TMP/C/inbox1.log"
+"$PY" "$TMP/inbox.py" "$INBOX_C1" "$TMP/C/inbox1.log" & PIDS="$PIDS $!"
+write_descriptor "$TMP/C/cfg/sessions/$SLEEP_C1.json" "$SLEEP_C1" "sid-bob-c" "$INBOX_C1" "bob-task"
+start_c
+# control: box-3's bob-task is reachable (a new message goes there once box-2 timed out)
+sleep 4
+OUTK="$(cli_a send --to bob-task "[info] control note" 2>&1)"
+IDK="$(id_of "$OUTK")"
+for _ in $(seq 1 50); do grep -q "control note" "$TMP/C/inbox1.log" && break; sleep 0.2; done
+check "E34 control: a new message reaches the session of that name on box-3" "1" "$(count_in "control note" "$TMP/C/inbox1.log")"
+sleep 3
+check "E35 the message awaiting its receipt from box-2 never goes to box-3" "0" "$(count_in "fourth note" "$TMP/C/inbox1.log")"
+check "E36 it stays sent, awaiting the receipt" "sent" "$(state_of "$ID4")"
+cli_a outbox 2>/dev/null | grep -A1 "^${ID4}" | grep -q "bound to box-2"
+ok "E37 the listing says it is bound to box-2" "$?"
+# box-2 comes back with the receipt in the session's transcript: delivered (from box-2)
+line4="$(grep "fourth note" "$TMP/B/inbox3.log" | tail -n1)"
+content4="$("$PY" -c 'import json,sys;print(json.loads(sys.argv[1])["message"]["content"])' "$line4" 2>/dev/null)"
+"$PY" -c 'import json,sys;print(json.dumps({"type":"user","message":{"role":"user","content":"Another Claude session sent a message:\n"+sys.argv[1]}}))' "$content4" >> "$TMP/B/cfg/projects/-tmp/sid-bob-3.jsonl"
+start_b
+wait_state "$ID4" delivered 15
+check "E38 the receipt from box-2 makes it delivered" "delivered" "$(state_of "$ID4")"
+check "E39 box-3 never got a copy" "0" "$(count_in "fourth note" "$TMP/C/inbox1.log")"
+
+# E40: a restarted sender session (new id, same name, same profile) is put on the flag
+sleep 600 & SLEEP_A2=$!; PIDS="$PIDS $SLEEP_A2"
+write_descriptor "$TMP/A/cfg/sessions/$SLEEP_A2.json" "$SLEEP_A2" "sid-alice-2" "$TMP/A/alice2.sock" "alice-plan"
+for _ in $(seq 1 30); do grep -qxF sid-alice-2 "$TMP/A/cfg/credo/peer-lan-outbox.notice" 2>/dev/null && break; sleep 0.2; done
+ok "E40 a live session with the sender's name is put on the notice flag" "$(grep -qxF sid-alice-2 "$TMP/A/cfg/credo/peer-lan-outbox.notice" 2>/dev/null && echo 0 || echo 1)"
+N4="$(CLAUDE_CODE_SESSION_ID=sid-alice-2 CLAUDE_CONFIG_DIR="$TMP/A/cfg" CREDO_PEER_LAN_CONFIG="$TMP/A/cfg/credo/peer-lan.json" "$PY" "$DAEMON" outbox notices --session sid-alice-2 2>/dev/null)"
+case "$N4" in *"$ID4"*"was delivered"*) PASS=$((PASS + 1)) ;; *) FAIL=$((FAIL + 1)); printf 'FAIL E41 the restarted sender session gets the notice\n  %s\n' "$N4" ;; esac
+sleep 1
+ok "E42 the flag is gone once every notice was shown" "$([ -e "$TMP/A/cfg/credo/peer-lan-outbox.notice" ] && echo 1 || echo 0)"
+kill "$SLEEP_A2" 2>/dev/null; wait "$SLEEP_A2" 2>/dev/null
+rm -f "$TMP/A/cfg/sessions/$SLEEP_A2.json"
+
+# E43: only when the machine holding it answers that the session ended without it may a
+# session of that name on another machine get it
+stop_pid "$DC"
+sleep 4
+OUT5="$(cli_a send --to bob-task "[info] fifth note" 2>&1)"
+ID5="$(id_of "$OUT5")"
+wait_state "$ID5" sent 15
+check "E43 fifth message injected on box-2" "1" "$(count_in "fifth note" "$TMP/B/inbox3.log")"
+kill "$SLEEP_B3" 2>/dev/null; wait "$SLEEP_B3" 2>/dev/null
+rm -f "$TMP/B/cfg/sessions/$SLEEP_B3.json"
+wait_state "$ID5" queued 15
+check "E44 box-2 answers the session ended without it: queued again, no longer bound" "queued" "$(state_of "$ID5")"
+start_c
+wait_state "$ID5" sent 20
+check "E45 then the session of that name on box-3 gets it" "1" "$(count_in "fifth note" "$TMP/C/inbox1.log")"
+check "E46 and box-2 had it only once" "1" "$(count_in "fifth note" "$TMP/B/inbox3.log")"
+
 stop_pid "$DA"
 stop_pid "$DB"
+stop_pid "$DC"
 echo "outbox: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

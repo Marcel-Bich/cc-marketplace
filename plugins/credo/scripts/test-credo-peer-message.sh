@@ -361,14 +361,20 @@ OUT="$(pre SendMessage "")"
 has "SendMessage reminder names the offline outbox" "$OUT" "send --to <session name>"
 has "SendMessage reminder says delivered means received" "$OUT" "only after the session received it"
 OB_ID="0123456789abcdef0123456789abcdef"
+OB_NOW="$(date +%s)"
 cat > "$TMP/cfg/credo/peer-lan-outbox.json" <<EOF
 {"version": 1, "entries": [{"id": "$OB_ID", "state": "delivered", "to": "bob-task",
- "body": "hi", "queued_at": 1000, "done_at": 2000, "receipt_at": 2000, "from_sid": "sid-r",
+ "body": "hi", "queued_at": $((OB_NOW - 120)), "done_at": $((OB_NOW - 60)), "receipt_at": $((OB_NOW - 60)), "from_sid": "sid-r",
  "from_name": "alice", "from_cfg": "$TMP/cfg", "sent_machine": "box-2", "notice_pending": true}]}
 EOF
 OUT="$(ups "hello, just a normal prompt")"
 hasnt "no notice flag: no notice" "$OUT" "[credo-peer-lan outbox]"
-: > "$TMP/cfg/credo/peer-lan-outbox.notice"
+# the flag names the sessions a notice waits for; any other session runs no Python
+printf 'sid-other\n' > "$TMP/cfg/credo/peer-lan-outbox.notice"
+OUT="$(ups "hello, just a normal prompt")"
+hasnt "flag for another session: this session runs no notice check" "$OUT" "[credo-peer-lan outbox]"
+grep -q '"notice_pending": true' "$TMP/cfg/credo/peer-lan-outbox.json" && PASS=$((PASS + 1)) || { FAIL=$((FAIL + 1)); echo "FAIL notice consumed by a session not on the flag"; }
+printf 'sid-other\nsid-r\n' > "$TMP/cfg/credo/peer-lan-outbox.notice"
 OUT="$(ups "hello, just a normal prompt")"
 has "delivered notice on the next prompt" "$OUT" "[credo-peer-lan outbox] Your queued message 01234567 to 'bob-task' on box-2 was delivered"
 OUT="$(ups "hello, just a normal prompt")"

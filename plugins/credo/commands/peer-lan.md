@@ -753,8 +753,9 @@ leave the message in this machine's offline outbox instead:
   consent gate as a live message, plus a last line "Queued at <local time> in the
   sender's offline outbox, delivered after <age>". A queued message never carries a
   trust marker: it is an ordinary peer message even from a trusted session. The receiving
-  relay must know the offline outbox (its roster announces the `outbox-v1` feature); an
-  older one is waited for ("update credo there").
+  relay must know the offline outbox (its roster announces the `outbox-v1` feature);
+  a relay without it is waited for, never sent to unconfirmed (an older credo relay needs
+  an update; the native Windows relay has no offline-outbox support).
 - **Delivered means received.** The receiving relay writes the message id into the
   opening tag (`credo-queued-id`, relay-made; the body can never reach it) and reports
   the message as delivered only when that tag shows up in the target session's own
@@ -767,6 +768,14 @@ leave the message in this machine's offline outbox instead:
   twice; it is injected again only when the session it went into ended without having
   received it (then into the live session with that name). A message the session holds,
   refuses or never reads simply stays in the outbox.
+- **At most once across machines.** Once a message is handed to a relay, it stays bound
+  to that relay (its address, or its machine name after an address change) while that
+  relay could still confirm it: a session of the same name on another machine never gets
+  a second copy, even when the first machine is offline for days. A receipt counts from
+  every address the message was sent to. Only when the bound relay answers that the
+  message is in no session there (the session ended without receiving it, checked in its
+  transcript first) is the message free again for a session of that name anywhere; the
+  outbox lists the bound machine while it waits.
 - **Never expires.** A message stays until it is delivered or the sender withdraws it:
   ```bash
   "${CLAUDE_PLUGIN_ROOT}/scripts/credo-peer-lan.py" outbox            # open messages and their state
@@ -776,10 +785,13 @@ leave the message in this machine's offline outbox instead:
   States: `queued` (waiting, with the reason), `sending`, `sent, awaiting receipt`,
   `delivered (receipt at <time>)`, `cancelled`. A message cancelled after it was handed
   over may still reach the session; if its receipt comes in, it is listed as delivered.
-- **Sender notice.** When the receipt arrives, the relay touches
-  `<profile>/credo/peer-lan-outbox.notice`; the next prompt of the sending session (or of
-  a later session with the same name in that profile) gets one silent line "[credo-peer-lan
-  outbox] Your queued message <id> to '<name>' ... was delivered" (once).
+- **Sender notice.** When the receipt arrives, the relay writes
+  `<profile>/credo/peer-lan-outbox.notice` with the session ids the notice waits for: the
+  sending session and every live session with its name in that profile (it restarted
+  with a new id). The next prompt of such a session gets one silent line "[credo-peer-lan
+  outbox] Your queued message <id> to '<name>' ... was delivered" (once); every other
+  prompt only tests the flag and runs no Python. A notice nobody picks up ages out after
+  7 days (the message itself never expires).
 - **Bounded.** At most `outbox_max_per_target` (default 20) open messages per target name
   and `outbox_max_total` (default 200) in all, a message at most 64 KiB. A full outbox
   refuses the NEW message with an error; nothing old is dropped.

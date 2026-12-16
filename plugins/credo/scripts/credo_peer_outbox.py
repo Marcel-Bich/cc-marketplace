@@ -14,15 +14,17 @@ mid-turn queued_command attachment; an enqueue record, a tool result or the sess
 own output never counts). Until then the sender lists the message as "sent, awaiting
 receipt" and keeps sending it again from time to time; the receiving relay never shows
 an id twice to a live session (it re-acks instead) and injects it again only when the
-session it went into is gone without having received it.
+session it went into is gone without having received it. Across machines a handed-over
+message stays bound to the relay that may have injected it (pin_matches) until that relay
+confirms the receipt or answers that it is in no session there; a receipt counts from
+every address the message went to (ack_accepted).
 
 Files (all next to the machine config, i.e. in the relay's state dir, 0600, written
 atomically under a sidecar flock):
     peer-lan-outbox.json        the sender side: queued, sent, finished entries
     peer-lan-outbox-seen.json   the receiver side: ids injected here and their receipts
-A per-profile flag file <profile>/credo/peer-lan-outbox.notice tells the prompt hook
-that a delivery notice waits for a session of that profile (a cheap existence test,
-no Python on ordinary prompts).
+A per-profile flag file <profile>/credo/peer-lan-outbox.notice lists the sessionIds a
+delivery notice waits for (the prompt hook runs Python only for a listed session).
 
 Fail-safe: a file that cannot be parsed is moved aside (<name>.corrupt-<time>, never
 deleted) and the store starts empty; single malformed entries are dropped. Nothing here
@@ -55,6 +57,7 @@ HISTORY_MAX = 100              # and at most this many
 SEEN_KEEP = 365 * 24 * 3600    # receiver: received ids remembered this long
 SEEN_MAX = 10000               # and at most this many
 SCAN_MAX = 8 * 1024 * 1024     # transcript bytes read per id and scan
+SENT_ADDRS_MAX = 16            # relay addresses one message was sent to, remembered
 
 ID_RE = re.compile(r"[0-9a-f]{32}")
 # queued: waiting for the target; inflight: handed to the link, no answer yet;
@@ -141,7 +144,47 @@ def entry_ok(e):
     for k in ("attempts", "next_try", "sent_at", "done_at", "receipt_at", "acked_at"):
         if e.get(k) is not None and not _num(e.get(k)):
             return False
+    if e.get("pinned") is not None and not isinstance(e.get("pinned"), bool):
+        return False
+    addrs = e.get("sent_addrs")
+    if addrs is not None and not (isinstance(addrs, list) and len(addrs) <= SENT_ADDRS_MAX
+                                  and all(_str(a, 200) for a in addrs)):
+        return False
     return True
+
+
+# ---------------------------------------------------------------------------
+# at most once across machines: where a handed-over message may go and whose answer counts
+# ---------------------------------------------------------------------------
+def pin_matches(e, addr, machine):
+    """May entry e go to the relay at addr (announcing machine)? A message handed to a
+    relay is pinned to it (its address or, after an address change, its machine name)
+    until that relay answers authoritatively that the message is in no session there
+    (absent / failed / refused): that relay may have injected it, so a session of the
+    same name on another machine must not get a second copy. Unpinned: anywhere."""
+    if not e.get("pinned") or not e.get("sent_addr"):
+        return True
+    if addr == e["sent_addr"]:
+        return True
+    pm = name_key(e.get("sent_machine") or "")
+    return bool(pm) and name_key(machine or "") == pm
+
+
+def ack_accepted(e, addr, status):
+    """Does an answer from the relay at addr count for entry e? "delivered" (a receipt)
+    from every address the message was ever sent to; any other answer only from the
+    current target (a stale answer from an earlier one must not move the message)."""
+    if status == "delivered":
+        return addr == e.get("sent_addr") or addr in (e.get("sent_addrs") or [])
+    return addr == e.get("sent_addr")
+
+
+def note_sent(e, addr, sid, machine):
+    """Record a send to addr on entry e: current target, address list, pin."""
+    e["sent_addr"], e["sent_sid"], e["sent_machine"] = addr, sid, machine
+    addrs = [a for a in (e.get("sent_addrs") or []) if a != addr] + [addr]
+    e["sent_addrs"] = addrs[-SENT_ADDRS_MAX:]
+    e["pinned"] = True
 
 
 class _JsonStore(object):
@@ -260,13 +303,15 @@ class OutboxStore(_JsonStore):
 
     @staticmethod
     def prune_history(data, now):
-        """Finished entries older than HISTORY_KEEP (and beyond HISTORY_MAX) whose notice
-        was shown go; open entries are never touched (no expiry)."""
+        """Finished entries older than HISTORY_KEEP go, and beyond HISTORY_MAX those whose
+        notice was shown; a delivered notice nobody picked up ages out with the history
+        (the sending session never prompted again). Open entries are never touched (no
+        expiry for messages)."""
         done = [e for e in data["entries"] if e["state"] in DONE_STATES]
         keep_done = set()
         for e in sorted(done, key=lambda x: x.get("done_at") or 0, reverse=True):
-            if e.get("notice_pending") or (now - (e.get("done_at") or now) < HISTORY_KEEP
-                                           and len(keep_done) < HISTORY_MAX):
+            if now - (e.get("done_at") or now) < HISTORY_KEEP and (
+                    e.get("notice_pending") or len(keep_done) < HISTORY_MAX):
                 keep_done.add(e["id"])
         before = len(data["entries"])
         data["entries"] = [e for e in data["entries"]
@@ -469,6 +514,57 @@ def scan_transcript(path, offset, qid, max_bytes=SCAN_MAX):
         if any(rx.search(t) for t in context_texts(d)):
             return True, offset + end + 1
     return False, offset + end + 1
+
+
+# ---------------------------------------------------------------------------
+# the per-profile notice flag: the sessionIds a delivered notice waits for
+# ---------------------------------------------------------------------------
+SID_RE = re.compile(r"[A-Za-z0-9._-]{1,128}")
+
+
+def notice_flag_path(cfg_dir):
+    return os.path.join(cfg_dir, "credo", NOTICE_FLAG)
+
+
+def read_notice_flag(cfg_dir):
+    try:
+        with open(notice_flag_path(cfg_dir), "r", encoding="utf-8") as fh:
+            return [s for s in fh.read(65536).split() if SID_RE.fullmatch(s)]
+    except (OSError, ValueError):
+        return []
+
+
+def write_notice_flag(cfg_dir, sids):
+    """Write the flag of profile cfg_dir: one sessionId per line (the prompt hook runs
+    Python only for a session listed there); no sessions -> the flag is removed."""
+    sids = sorted(set(s for s in sids if isinstance(s, str) and SID_RE.fullmatch(s)))
+    path = notice_flag_path(cfg_dir)
+    if not sids:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+        return
+    d = os.path.dirname(path)
+    os.makedirs(d, exist_ok=True)
+    tmp = os.path.join(d, ".%s.tmp-%d-%s" % (NOTICE_FLAG, os.getpid(), secrets.token_hex(4)))
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write("\n".join(sids) + "\n")
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def flag_remove_sid(cfg_dir, sid):
+    """Take session sid off the flag of profile cfg_dir (its notices were shown)."""
+    left = [s for s in read_notice_flag(cfg_dir) if s != sid]
+    write_notice_flag(cfg_dir, left)
 
 
 def notice_text(e, now=None):
