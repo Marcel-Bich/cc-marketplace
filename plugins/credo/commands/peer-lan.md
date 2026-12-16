@@ -2,7 +2,7 @@
 description: credo - Start, stop, or check the LAN peer relay (cross-machine peer messaging, no cloud)
 arguments:
   - name: action
-    description: setup | win-bridge | init | bind | unbind | networks | netinfo | token | whoami | check | pairs | pair-reset | disconnect-all | start | restart | stop | trust | trust-router | network-hint | profiles | linger | status (default status). init takes peer IPs, bind takes --name/--group/--label/--allow/--adapter/--subnet, trust-router takes --profile <name> [--refuse], pair-reset takes a peer (slot host:port, id or machine), disconnect-all takes --dry-run | --yes | --full, trust takes list | add <peer> <caption> | remove <peer> [<caption>], profiles takes list (default) | set <name>... | add <name> | all. win-bridge takes status (default) | start | stop | install-elevated | uninstall-elevated (WSL <-> Windows bridge and its elevated sender helper, see Windows sessions).
+    description: setup | win-bridge | init | bind | unbind | networks | netinfo | token | whoami | check | pairs | pair-reset | disconnect-all | start | restart | stop | trust | trust-router | network-hint | profiles | linger | send | outbox | status (default status). send takes --to <session name> [--machine <machine>] "<text>", outbox takes list (default) | cancel <id> | cancel --to <name>. init takes peer IPs, bind takes --name/--group/--label/--allow/--adapter/--subnet, trust-router takes --profile <name> [--refuse], pair-reset takes a peer (slot host:port, id or machine), disconnect-all takes --dry-run | --yes | --full, trust takes list | add <peer> <caption> | remove <peer> [<caption>], profiles takes list (default) | set <name>... | add <name> | all. win-bridge takes status (default) | start | stop | install-elevated | uninstall-elevated (WSL <-> Windows bridge and its elevated sender helper, see Windows sessions).
     required: false
 allowed-tools:
   - Bash(${CLAUDE_PLUGIN_ROOT}/scripts/credo-peer-lan.py:*)
@@ -731,6 +731,79 @@ the user's own tasks.
   changing nothing, when the file exists but is unsafe or cannot be parsed; `trust list`
   reports the same. Fix or move such a file by hand.
 
+## Offline outbox (a peer on another machine is offline)
+
+A LAN peer is reachable only while both relays are linked and its session is live. When
+it is not (its row is gone from ListAgents, or SendMessage says it is not reachable),
+leave the message in this machine's offline outbox instead:
+
+```bash
+"${CLAUDE_PLUGIN_ROOT}/scripts/credo-peer-lan.py" send --to <session name> "[info] <text>"
+"${CLAUDE_PLUGIN_ROOT}/scripts/credo-peer-lan.py" send --to <session name> --machine <machine> "<text>"
+```
+
+- **Addressed by session name**, the name the peer announces (its caption, else kitty /
+  tmux label, else short id; case-insensitive), so it survives a restart of that session
+  with a new session id. `--machine` narrows it to one machine when two live sessions
+  share the name (the relay waits instead of guessing). Run it from a Claude Code
+  session: the sender is that session (`CLAUDE_CODE_SESSION_ID`).
+- **Delivery.** The relay checks the outbox on every roster tick. As soon as a linked relay
+  announces a live session with that name, the message goes out over the link (never over
+  a fresh connection) as a normal deliver: same envelope, from-name, reply route and
+  consent gate as a live message, plus a last line "Queued at <local time> in the
+  sender's offline outbox, delivered after <age>". A queued message never carries a
+  trust marker: it is an ordinary peer message even from a trusted session. The receiving
+  relay must know the offline outbox (its roster announces the `outbox-v1` feature);
+  a relay without it is waited for, never sent to unconfirmed (an older credo relay needs
+  an update; the native Windows relay has no offline-outbox support).
+- **Delivered means received.** The receiving relay writes the message id into the
+  opening tag (`credo-queued-id`, relay-made; the body can never reach it) and reports
+  the message as delivered only when that tag shows up in the target session's own
+  transcript as input the session took into its context (a user turn or a mid-turn
+  queued command). An inbox write, a queued-but-unread entry, a tool result or the
+  session's own output never counts. Until then the outbox lists it as "sent, awaiting
+  receipt" and sends it again every `outbox_resend` seconds (default 120). The receiving
+  relay keeps every id it injected (`peer-lan-outbox-seen.json`): a resend of an id that
+  is already in a live session or was received is only answered again, never shown
+  twice; it is injected again only when the session it went into ended without having
+  received it (then into the live session with that name). A message the session holds,
+  refuses or never reads simply stays in the outbox.
+- **At most once across machines.** Once a message is handed to a relay, it stays bound
+  to that relay (its address; after an address change its paired peer id, or for a
+  token-only link its announced machine name) while that
+  relay could still confirm it: a session of the same name on another machine never gets
+  a second copy, even when the first machine is offline for days. A receipt counts from
+  every address the message was sent to. Only when the bound relay answers that the
+  message is in no session there (the session ended without receiving it, checked in its
+  transcript first) is the message free again for a session of that name anywhere; the
+  outbox lists the bound machine while it waits.
+- **Never expires.** A message stays until it is delivered or the sender withdraws it:
+  ```bash
+  "${CLAUDE_PLUGIN_ROOT}/scripts/credo-peer-lan.py" outbox            # open messages and their state
+  "${CLAUDE_PLUGIN_ROOT}/scripts/credo-peer-lan.py" outbox --all      # also finished ones
+  "${CLAUDE_PLUGIN_ROOT}/scripts/credo-peer-lan.py" outbox cancel <id>        # or --to <name>
+  ```
+  States: `queued` (waiting, with the reason), `sending`, `sent, awaiting receipt`,
+  `delivered (receipt at <time>)`, `cancelled`. A message cancelled after it was handed
+  over may still reach the session; if its receipt comes in, it is listed as delivered.
+- **Sender notice.** When the receipt arrives, the relay writes
+  `<profile>/credo/peer-lan-outbox.notice` with the session ids the notice waits for: the
+  sending session and every live session with its name in that profile (it restarted
+  with a new id). The next prompt of such a session gets one silent line "[credo-peer-lan
+  outbox] Your queued message <id> to '<name>' ... was delivered" (once); every other
+  prompt only tests the flag and runs no Python. A notice nobody picks up ages out after
+  7 days (the message itself never expires).
+- **Bounded.** At most `outbox_max_per_target` (default 20) open messages per target name
+  and `outbox_max_total` (default 200) in all, a message at most 64 KiB. A full outbox
+  refuses the NEW message with an error; nothing old is dropped.
+- **Persistent and fail-safe.** `peer-lan-outbox.json` next to the machine config, 0600,
+  atomic writes under a lock (`.lock` sidecar), survives relay and machine restarts. A
+  file that cannot be parsed is moved aside to `peer-lan-outbox.json.corrupt-<time>`
+  (never deleted) and the relay goes on with an empty outbox; single malformed entries
+  are dropped. Config keys (machine config): `outbox_max_per_target`, `outbox_max_total`,
+  `outbox_resend`, `outbox_ack_timeout` (default 60: a handed-over message without any
+  answer is queued again), `outbox_retry` (default 30).
+
 ## Security model
 
 - **Whitelist mandatory, fail-closed.** The LAN side is enabled only while the current
@@ -1201,6 +1274,16 @@ reported as FAILED, never as a silent exit 0.
   ```
   `remove` without a caption drops every entry of that peer (legacy entries included); exits 1 when nothing
   matches. A running daemon applies changes at once; no restart.
+
+- **send `--to <session name> [--machine <machine>] "<text>"`** - queue a message for a
+  peer session on another machine that is offline (see Offline outbox). `"-"` as the
+  text reads it from stdin. Exit 1 with a message when the outbox is full, the text is
+  empty, too long or holds an envelope tag, or it does not run inside a session.
+
+- **outbox `[list | cancel <id> | cancel --to <name>] [--all] [--json]`** - list the
+  offline outbox (default: open messages and delivered ones whose notice is still
+  pending) or withdraw open messages. `outbox notices --session <id>` is the prompt
+  hook's internal call (prints each delivered notice once).
 
 - **check** - print this machine's address, the detected network, the matched profile
   and group, ENABLED/DISABLED with the reason, the effective allowlist, (WSL) the

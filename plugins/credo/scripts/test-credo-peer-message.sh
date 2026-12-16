@@ -22,6 +22,8 @@
 #   - a peer message whose opening tag has from="uds:..." of a live local peer gets
 #     one informational [credo-peer-sender] line with that peer's credo metadata
 #   - SendMessage still gets the sender reminder; CREDO_PEER_ETIQUETTE=0 disables all
+#   - offline outbox: the SendMessage reminder names `credo-peer-lan.py send --to`, and
+#     a delivered notice (profile flag set) is shown once on the next prompt
 # Uses a throwaway config dir only (never the real ~/.claude).
 #
 # Usage: bash test-credo-peer-message.sh
@@ -353,6 +355,31 @@ has "LAN send, Public-category hint: says where to switch to Private" "$OUT" "Pr
 rm -f -- "$HINT_FILE"
 OUT="$(pre_to SendMessage "$LAN_ROW")"
 hasnt "LAN send, hint resolved: no loud warning" "$OUT" "$LOUD"
+
+# --- offline outbox (credo-peer-lan.py send): etiquette line + delivered notice ---------
+OUT="$(pre SendMessage "")"
+has "SendMessage reminder names the offline outbox" "$OUT" "send --to <session name>"
+has "SendMessage reminder says delivered means received" "$OUT" "only after the session received it"
+OB_ID="0123456789abcdef0123456789abcdef"
+OB_NOW="$(date +%s)"
+cat > "$TMP/cfg/credo/peer-lan-outbox.json" <<EOF
+{"version": 1, "entries": [{"id": "$OB_ID", "state": "delivered", "to": "bob-task",
+ "body": "hi", "queued_at": $((OB_NOW - 120)), "done_at": $((OB_NOW - 60)), "receipt_at": $((OB_NOW - 60)), "from_sid": "sid-r",
+ "from_name": "alice", "from_cfg": "$TMP/cfg", "sent_machine": "box-2", "notice_pending": true}]}
+EOF
+OUT="$(ups "hello, just a normal prompt")"
+hasnt "no notice flag: no notice" "$OUT" "[credo-peer-lan outbox]"
+# the flag names the sessions a notice waits for; any other session runs no Python
+printf 'sid-other\n' > "$TMP/cfg/credo/peer-lan-outbox.notice"
+OUT="$(ups "hello, just a normal prompt")"
+hasnt "flag for another session: this session runs no notice check" "$OUT" "[credo-peer-lan outbox]"
+grep -q '"notice_pending": true' "$TMP/cfg/credo/peer-lan-outbox.json" && PASS=$((PASS + 1)) || { FAIL=$((FAIL + 1)); echo "FAIL notice consumed by a session not on the flag"; }
+printf 'sid-other\nsid-r\n' > "$TMP/cfg/credo/peer-lan-outbox.notice"
+OUT="$(ups "hello, just a normal prompt")"
+has "delivered notice on the next prompt" "$OUT" "[credo-peer-lan outbox] Your queued message 01234567 to 'bob-task' on box-2 was delivered"
+OUT="$(ups "hello, just a normal prompt")"
+[ -z "$OUT" ] && PASS=$((PASS + 1)) || { FAIL=$((FAIL + 1)); printf 'FAIL notice shown twice: %s\n' "$OUT"; }
+[ ! -e "$TMP/cfg/credo/peer-lan-outbox.notice" ] && PASS=$((PASS + 1)) || { FAIL=$((FAIL + 1)); echo "FAIL notice flag left behind"; }
 
 [ ! -e "$TMP/cfg/credo/peer-lan-trust.json" ] && PASS=$((PASS + 1)) || { FAIL=$((FAIL + 1)); echo "FAIL hook wrote a trust file"; }
 
