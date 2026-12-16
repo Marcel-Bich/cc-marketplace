@@ -4,6 +4,45 @@ Changelog of the credo plugin. Newest first. Months group releases; no day dates
 
 ## v0
 
+### v0.106
+
+#### v0.106.0
+
+##### Added
+
+- Optional item sections in the template and the items skill. `## Abstract` (at most 3
+  sentences, directly after the frontmatter), `## Current state` (the baseline, mainly for
+  bugs and optimizations) and `## Risks and trade-offs` (trade-offs, risks and a
+  `Manual steps after deploy` list), the last two between Requirement (verbatim) and
+  Success Criteria (= DoD). They are agent summaries and never binding; the verbatim
+  requirement stays authoritative and the success criteria are the only target. There is no
+  target-state section.
+- Only the main agent decides per item which optional sections make sense and fills them.
+  Subagents (builders, auditors, clarify agents) never add them and at most report a strong
+  need; the subagent priming and the orchestration brief rules say so. The full-body
+  reconciliation sweep covers the optional sections.
+- The audit checks that every listed manual step after deploy is documented (README,
+  CHANGELOG, release note or the done report; an undocumented one is MAJOR). It never judges
+  against Abstract or Current state, and an empty or missing optional section is no finding.
+
+##### Fixed
+
+- Peer messages reach the newest instance of a session name: the LAN relay roster announces only live sessions (newest first), so the mirror row of a restarted session's old instance disappears on every peer, and a message that still reaches the old instance is delivered to its newer instance (same profile and caption, exactly one candidate)
+- The cross-profile peer bridge no longer mirrors (and prunes its mirror of) a descriptor whose pid was reused by another process after that session ended or restarted
+- A new `[credo-peer]` PostToolUse hint on `SendMessage`: when Claude Code reports a new session under a previously used name, the agent re-sends what went to the old instance since the restart to the new one without asking the user (same name only); the peer etiquette states the newest-instance rule
+- SessionStart puts a `[credo-rules]` reminder with the absolute path and line count of the
+  target repo's `.credo/RULES.md` right after the Ask-tool rules while credo is active, so it
+  stays in the visible part of a long context (it was only named deep in the skill list)
+- An untagged non-read-only Agent spawn now passes with a visible warning that names
+  `credo-preset.sh stage <role> <attempt>` and asks for the `[credo-role: ...]` tag, instead
+  of a quiet ok line
+- The spawn hook warns (never denies) when a build, review or hard brief in a repo with
+  `.credo/items/` names no item (`#<id>` or an item path)
+- The typed-code reconcile note is a warning with the exact `credo-code-next.sh` command to
+  run next time
+- pr-vetting Step 0.5 is a hard gate: no further step for a known contributor before the
+  maintainer's depth answer; autonomous runs stop the vetting there
+
 ### v0.105
 
 #### v0.105.0
