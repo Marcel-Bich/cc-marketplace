@@ -127,10 +127,11 @@ credo is limit-aware. In autonomous mode it reads the 5-hour and weekly usage ca
 
 ### Topic: PR Vetting and Issue Triage
 
-Three orchestration skills for maintaining a public repo. They trigger on their own, but you can also ask for them by name.
+Four orchestration skills for maintaining a repo. They trigger on their own, but you can also ask for them by name.
 
 - **pr-vetting** - rigorous multi-subagent vetting of external pull requests across technical, security, value/fit, contributor reputation, and license/compliance dimensions, with automated mass-PR / product-injection detection. Merges the findings into one decision-ready report; the merge/close decision stays with the maintainer.
 - **pr-review** - opinionated review of a pull request (`/credo:pr-review`): offers pr-vetting first, reviews workflow PRs against principles from the public marketplace and dogma repositories and product code for real bugs and risks; options, a recommendation and a ready-to-paste review text. Posts nothing without the owner confirming that exact action.
+- **issue-prep** - prepare an issue, idea or bug report locally (`/credo:issue-prep`): duplicate search with the project's read tools, a draft in the project's format (implementable without questions for cloud agents), a trace and personal-data check, an audit by a non-builder; created only at the item's go-live through the project's GO-LIVE guide. Creates nothing without the owner confirming that exact action.
 - **issue-triage** - selection-first GitHub issue triage: shortlist and prioritize before deep-triaging chosen issues via parallel subagents, then recommend close/fix/keep/needs-info for the owner to approve before any action.
 
 ### Topic: Capturing Recurring Workflows (skill-capture)
@@ -164,6 +165,7 @@ You can type a few short shorthands in chat; credo's SessionStart hook teaches t
 | `/credo:project`            | Pin the active repo credo targets (hub-aware) or show it       |
 | `/credo:optimize`           | Opt-in optimisation audit: read-only scan, findings one by one |
 | `/credo:pr-review`          | Opinionated PR review: principles, real bugs, real risks       |
+| `/credo:issue-prep`         | Prepare an issue locally, publish it at go-live via the guide  |
 | `/credo:psalm`              | This guide - credo topics first, then the wider marketplace    |
 | `/credo:session-init`       | Load the main-agent delegation-first workflow                  |
 | `/credo:session-active`     | Set the session to active (live collaboration)                 |
@@ -183,7 +185,7 @@ You can type a few short shorthands in chat; credo's SessionStart hook teaches t
 | `/credo:peer-lan`           | Start, stop, or check the LAN peer relay (no cloud)            |
 | `/credo:peer-remote`        | Connect a cloud agent to your sessions as a peer (remote bridge) |
 
-credo also ships auto-discovered skills that trigger on their own (including audit, diag, verify, items, rules, requirements-verbatim, optimize, budget, compact-plus, orchestration, safety, cross-cutting-checklist-generator, skill-capture, wsl-env, pr-vetting, pr-review, issue-triage, and the session-mode skills). You do not call them by hand; they apply when they apply, including inside subagents.
+credo also ships auto-discovered skills that trigger on their own (including audit, diag, verify, items, rules, requirements-verbatim, optimize, budget, compact-plus, orchestration, safety, cross-cutting-checklist-generator, skill-capture, wsl-env, pr-vetting, pr-review, issue-prep, issue-triage, and the session-mode skills). You do not call them by hand; they apply when they apply, including inside subagents.
 
 ---
 

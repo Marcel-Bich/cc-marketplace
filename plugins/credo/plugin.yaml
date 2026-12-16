@@ -53,6 +53,9 @@ commands:
   pr-review:
     description: Opinionated review of a pull request (core principles, real bugs, real risks; no nitpicking)
     source: commands/pr-review.md
+  issue-prep:
+    description: Prepare an issue, idea or bug report locally (duplicate search, clean draft, audit) and publish it only at the item's GO-LIVE through the project's guide
+    source: commands/issue-prep.md
   disable:
     description: Switch the credo items workflow off for this directory and this session (silence onboarding and the workflow text here; model presets and shorthands stay on, reversible)
     source: commands/disable.md

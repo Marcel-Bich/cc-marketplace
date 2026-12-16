@@ -173,7 +173,7 @@ Merge into `review-00-REPORT.md` (raw notes) and the clean draft:
 ## GO-LIVE: work through the guide step by step
 
 This section is the shared hook point for every credo skill that writes outward (this one,
-`pr-vetting`, and issue preparation): they follow it at go-live instead of repeating it.
+`pr-vetting`, and `issue-prep`): they follow it at go-live instead of repeating it.
 
 When the owner gives the go-live for the outward action (posting the review, a comment, an
 issue, idea or bug, the hand-over), and the project is in extern mode

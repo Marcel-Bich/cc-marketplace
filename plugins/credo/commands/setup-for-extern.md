@@ -145,11 +145,11 @@ Then ask about the **local-dev guard** (default `extern_setup.local_dev_guard`, 
 
 ## Step 7: GO-LIVE guide (how this project writes to the outside)
 
-The guide is the local file `.credo/go-live-guide.md` (inside the excluded `.credo/`, never versioned). It says, per outward action, through which write path and with which steps the project wants it done: post a review (write path, decision kinds), comment, create an issue, idea or bug (write path, template or format source, mandatory fields, labels), hand-over after a decision (set or remove a label, board field, trigger rework), marking or footer, and the fallback when the write path is unavailable. Template and format: `${CLAUDE_PLUGIN_ROOT}/templates/extern/go-live-guide.md`.
+The guide is the local file `.credo/go-live-guide.md` (inside the excluded `.credo/`, never versioned). It says, per outward action, through which write path and with which steps the project wants it done: post a review (write path, decision kinds), comment, create an issue, idea or bug (write path, template or format source, mandatory fields, labels, the read tool that searches for duplicates), hand-over after a decision (set or remove a label, board field, trigger rework), marking or footer, and the fallback when the write path is unavailable. Template and format: `${CLAUDE_PLUGIN_ROOT}/templates/extern/go-live-guide.md`.
 
 1. **Gather (reads only, no network):**
    - `X guide-sources <repo>` lists the tracked team docs (CLAUDE.md, AGENTS.md, contributing, issue and PR templates, agent skills and commands, `.mcp.json`). Read them for rules on reviews, issues, labels, boards, markings and hand-overs.
-   - List the tool names of the MCP servers connected in this session (your own tool list, `mcp__<server>__<tool>`), and pick the ones that belong to the project (a server the team docs or `.mcp.json` name). Only names, no calls.
+   - List the tool names of the MCP servers connected in this session (your own tool list, `mcp__<server>__<tool>`), and pick the ones that belong to the project (a server the team docs or `.mcp.json` name), including a read tool that searches issues (the `search` key, used by `/credo:issue-prep` for the duplicate check). Only names, no calls.
 2. **Propose** one entry per field, with its source (doc file and line, or the MCP tool name). A field without a source keeps the default (`gh`/`git`, `none`, no step). A step the person may lack the rights for (for example a board write) gets `(optional, if allowed)`; a step that applies only to one decision kind gets `step [<kind>]`.
 3. **Ask** the owner to confirm or change the proposal (one AskUserQuestion: take it, change single fields, or no guide). Then write it:
    ```bash
