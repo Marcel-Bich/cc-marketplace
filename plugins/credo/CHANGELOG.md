@@ -6,6 +6,14 @@ Changelog of the credo plugin. Newest first. Months group releases; no day dates
 
 ### v0.102
 
+#### v0.102.1
+
+##### Fixed
+
+- `credo-worktree-setup.sh` links `CLAUDE.local.md` into a new worktree by default (built-in
+  list and dogma's default list), only when it exists in the main checkout and is ignored;
+  absent or versioned, nothing is linked
+
 #### v0.102.0
 
 ##### Added
