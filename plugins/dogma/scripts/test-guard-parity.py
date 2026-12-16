@@ -133,6 +133,14 @@ def fill(root):
     (worktree / ".git").write_text("gitdir: /nonexistent/.git/worktrees/cx-d1\n", encoding="utf-8")
     plugin = home / ".claude" / "plugins" / "cache" / "test-market" / "dogma" / "0.0.0"
     shutil.copytree(HERE.parent, plugin, ignore=shutil.ignore_patterns("__pycache__", "guard-cases", "TO-DELETE.md"))
+    # a second installed plugin with several versions (the plugin version resolver picks 0.10.0 by sort -V)
+    # and one with a directory name that is no plain version (the resolver fails closed there)
+    for version in ("0.9.0", "0.10.0"):
+        for folder in ("scripts", "hooks"):
+            (plugin.parent.parent / "kit" / version / folder).mkdir(parents=True)
+            (plugin.parent.parent / "kit" / version / folder / "run.py").write_text("", encoding="utf-8")
+    for version in ("1.0.0", "main"):
+        (plugin.parent.parent / "odd" / version / "scripts").mkdir(parents=True)
     # the installed plugin under a name that does not mention the config home (a path with ".claude" is
     # refused as agent configuration before the own-file rule applies)
     (home / "dogma-link").symlink_to(plugin)
@@ -626,6 +634,43 @@ def unit_mounts(runner):
     return results
 
 
+def unit_plugin_dir(runner):
+    """[(ok, line)]: plugin_dir() resolves credo's plugin version resolver like the shell (sort -V picks
+    0.10.0 over 0.9.0, ${CLAUDE_CONFIG_DIR:-$HOME/.claude} falls back to the home) and fails closed."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("dogma_bash_guard_plugin_dir", HERE / "bash-guard.py")
+    guard = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(guard)
+    config = str(runner.home / ".claude")
+    newest = config + "/plugins/cache/test-market/kit/0.10.0/"
+    resolver = '$(ls -d "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/plugins/cache/test-market/%s/*/ | sort -V | tail -1)'
+    cases = (  # (CLAUDE_CONFIG_DIR, command, expected scan word)
+        (config, 'python3 "%sscripts/run.py" x' % (resolver % "kit"), newest + "scripts/run.py"),
+        ("", 'python3 "%shooks/run.py"' % (resolver % "kit"), newest + "hooks/run.py"),
+        (config + "/../.claude", 'python3 "%sscripts/run.py"' % (resolver % "kit"), None),
+        ("relative/dir", 'python3 "%sscripts/run.py"' % (resolver % "kit"), None),
+        (config, 'python3 "%sscripts/run.py"' % (resolver % "odd"), None),
+        (config, 'python3 "%sscripts/a/../run.py"' % (resolver % "kit"), None),
+    )
+    saved = {key: os.environ.get(key) for key in ("HOME", "CLAUDE_CONFIG_DIR")}
+    results = []
+    try:
+        os.environ["HOME"] = str(runner.home)
+        for value, command, expected in cases:
+            os.environ["CLAUDE_CONFIG_DIR"] = value
+            words = guard.tokenize(guard.scan(command).segments[0].text)[0]
+            got = words[1] if len(words) > 1 and not guard.SUB_RE.search(words[1]) else None
+            results.append((got == expected, "unit plugin_dir (CLAUDE_CONFIG_DIR=%r, want %s got %s): %s" % (
+                value, expected, got, command)))
+    finally:
+        for key, value in saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+    return results
+
+
 def main():
     verbose = "-v" in sys.argv
     only = sys.argv[sys.argv.index("--only") + 1] if "--only" in sys.argv else None
@@ -670,7 +715,7 @@ def main():
         if only in (None, "unit"):
             for ok, line in (unit_legacy_cwd() + unit_perf() + unit_scope_hint(runner) + unit_read_content(runner)
                              + unit_mounts(runner) + unit_discard_reason(runner) + unit_todelete_entry(runner)
-                             + unit_setting_text(runner)):
+                             + unit_setting_text(runner) + unit_plugin_dir(runner)):
                 passed, total = counts.get("unit", (0, 0))
                 counts["unit"] = (passed + ok, total + 1)
                 if not ok:

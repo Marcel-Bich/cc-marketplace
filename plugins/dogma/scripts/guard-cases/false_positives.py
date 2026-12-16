@@ -8,6 +8,9 @@ EDITS: Edit/Write tool inputs (tool, tool_input) that must pass every Edit/Write
 """
 
 HD = "<<'EOF'"
+# credo's plugin version resolver for the fixture plugin test-market/kit ({{ and }} survive the placeholder fill)
+RES = '$(ls -d "${{CLAUDE_CONFIG_DIR:-$HOME/.claude}}"/plugins/cache/test-market/kit/*/ | sort -V | tail -1)'
+RES_BARE = RES.replace('"', "")
 
 # PEM private-key fixtures: invented base64 (no key), built from parts so that no literal key
 # header sits in this file. A key counts when the header is followed by base64 body (see bash-guard.py).
@@ -1067,6 +1070,40 @@ CASES = (
     ("deny", "N", "bash {DS}/../../../../../../../.codex/x.sh"),
     ("deny", "N", "bash {H}/.codex/x.sh"),
     ("deny", "N", "bash DOGMA-PERMISSIONS.md"),
+    # 13. the plugin version resolver of credo's plugin-freshness hint (fixture: test-market/kit 0.9.0 and 0.10.0)
+    # is resolved to its literal directory when a literal file below scripts/ or hooks/ follows; any other
+    # substitution, an extra command or pipe, a glob or path outside plugins/cache, ".." and a missing or odd
+    # plugin stay opaque
+    ("allow", "N", 'python3 "' + RES + 'scripts/run.py" run --auto'),
+    ("allow", "N", "python3 " + RES_BARE + "scripts/run.py run"),
+    ("allow", "N", '"' + RES + 'scripts/run.py" stage build 1'),
+    ("allow", "N", RES + "scripts/run.py stage build 1"),
+    ("allow", "N", 'bash "' + RES + 'hooks/run.py"'),
+    ("allow", "N", 'python3 "$(ls -d {H}/.claude/plugins/cache/test-market/kit/*/ | sort -V | tail -1)scripts/run.py"'),
+    ("allow", "N", 'python3 "$(ls -d "{H}/.claude"/plugins/cache/test-market/kit/*/ | sort -V | tail -1)scripts/run.py"'),
+    ("allow", "N", 'python3 "' + RES + 'scripts/run.py" move {N}/.credo/items/1_todo/a.md {N}/.credo/items/2_done/'),
+    ("allow", "N", '"' + RES + 'scripts/run.py" list {N}'),
+    ("allow", "N", 'cd {N} && "' + RES + 'scripts/run.py" list .'),
+    ("allow", "N", 'python3 "' + RES.replace("kit", "dogma") + 'scripts/test-guard-parity.py"'),
+    ("deny", "N", 'python3 "$(ls -d {H}/.claude/plugins/cache/test-market/kit/*/ | sort -V | tail -1; rm -rf ~)scripts/run.py"'),
+    ("deny", "N", 'python3 "$(cat /tmp/x)scripts/run.py"'),
+    ("deny", "N", 'python3 "$(ls -d {H}/.claude/plugins/cache/test-market/kit/*/ | sort -V | tail -1 | sed s/a/b/)scripts/run.py"'),
+    ("deny", "N", 'python3 "$(ls -d {H}/.claude/plugins/cache/test-market/kit/*/ | sort -V | tail -2)scripts/run.py"'),
+    ("deny", "N", 'python3 "$(ls -d {H}/.claude/plugins/cache/test-market/kit/*/ | sort | tail -1)scripts/run.py"'),
+    ("deny", "N", 'python3 "$(ls -d {R}/scratch/*/ | sort -V | tail -1)scripts/run.py"'),
+    ("deny", "N", 'python3 "$(ls -d {H}/*/ | sort -V | tail -1)scripts/run.py"'),
+    ("deny", "N", 'python3 "$(ls -d {H}/.claude/plugins/cache/*/kit/*/ | sort -V | tail -1)scripts/run.py"'),
+    ("deny", "N", 'python3 "$(ls -d {H}/.claude/../.claude/plugins/cache/test-market/kit/*/ | sort -V | tail -1)scripts/run.py"'),
+    ("deny", "N", 'python3 "$(ls -d {H}/.claude/plugins/cache/test-market/../kit/*/ | sort -V | tail -1)scripts/run.py"'),
+    ("deny", "N", 'python3 "' + RES + 'scripts/../../../../x.py"'),
+    ("deny", "N", 'python3 "' + RES + 'run.py"'),
+    ("deny", "N", 'python3 "' + RES + 'scripts/$X"'),
+    ("deny", "N", "python3 " + RES + "scripts/*.py"),
+    ("deny", "N", 'python3 "`ls -d {H}/.claude/plugins/cache/test-market/kit/*/ | sort -V | tail -1`scripts/run.py"'),
+    ("deny", "N", 'python3 "' + RES.replace("kit", "odd") + 'scripts/run.py"'),
+    ("deny", "N", 'python3 "' + RES.replace("kit", "nothere") + 'scripts/run.py"'),
+    ("deny", "N", 'python3 "' + RES + 'scripts/run.py" > {H}/.bashrc'),
+    ("deny", "N", '"' + RES + 'scripts/run.py" && rm -rf ~'),
 )
 
 # Read tool input (file name, content) through token-protection.sh: a key block is denied, a lone
