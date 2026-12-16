@@ -6400,6 +6400,14 @@ class Daemon(object):
                 out.append((addr, sid, rec.get("machine") or ""))
         return out
 
+    def _outbox_pair(self, addr):
+        """The paired peer id bound to addr: "" for an unpaired address, None while the
+        pairing key store cannot be read (see outbox.pin_matches)."""
+        rec = self._bound(addr)
+        if rec is None:
+            return ""
+        return None if rec.get("unknown") else (rec.get("id") or "")
+
     def outbox_tick(self, now=None):
         """One outbox pass (roster loop): queued messages whose target is live on a
         linked relay go out, sent ones awaiting their receipt are sent again every
@@ -6436,7 +6444,8 @@ class Daemon(object):
                         continue
                 elif st != "queued" or (e.get("next_try") or 0) > now:
                     continue
-                hits = [h for h in self._outbox_targets(e) if outbox.pin_matches(e, h[0], h[2])]
+                hits = [h for h in self._outbox_targets(e)
+                        if outbox.pin_matches(e, h[0], h[2], self._outbox_pair(h[0]))]
                 if not hits and e.get("pinned") and e.get("sent_addr"):
                     # bound to the relay that may have injected it (at most once across
                     # machines): ask that relay again even without a live session of the
@@ -6476,7 +6485,7 @@ class Daemon(object):
                 was_pinned = bool(e.get("pinned"))
                 e["attempts"] = (e.get("attempts") or 0) + 1
                 e["sent_at"] = e["acked_at"] = now
-                outbox.note_sent(e, addr, sid, mach)
+                outbox.note_sent(e, addr, sid, mach, self._outbox_pair(addr) or "")
                 dirty = True
                 plan.append((dict(e), addr, sid, was_pinned))
             notices.extend((e.get("from_cfg"), e.get("from_sid"), e.get("from_name"))

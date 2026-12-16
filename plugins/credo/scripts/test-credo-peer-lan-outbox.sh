@@ -190,6 +190,18 @@ res["pin_addr"] = ob.pin_matches(e, "192.168.1.42:7000", "other")
 res["pin_machine"] = ob.pin_matches(e, "192.168.1.47:7000", "BOX-2")
 res["pin_other"] = ob.pin_matches(e, "192.168.1.43:7000", "box-3")
 res["unpinned_any"] = ob.pin_matches(dict(e, pinned=False), "192.168.1.43:7000", "box-3")
+# sent over a paired link: after an address change only the same paired peer id counts,
+# a relay merely announcing the same machine name does not
+ep = dict(e, sent_pair="peer-aaaa")
+res["pair_same"] = ob.pin_matches(ep, "192.168.1.47:7000", "box-2", "peer-aaaa")
+res["pair_claim"] = ob.pin_matches(ep, "192.168.1.47:7000", "box-2", "")
+res["pair_other"] = ob.pin_matches(ep, "192.168.1.47:7000", "box-2", "peer-bbbb")
+res["unpaired_vs_paired"] = ob.pin_matches(e, "192.168.1.47:7000", "box-2", "peer-bbbb")
+res["pair_unknown"] = ob.pin_matches(e, "192.168.1.47:7000", "box-2", None)
+ns = {"id": ob.new_id()}
+ob.note_sent(ns, "192.168.1.42:7000", "s1", "box-2", "peer-aaaa")
+res["note_pair"] = ns.get("sent_pair")
+res["entry_bad_pair"] = ob.entry_ok(dict(e, sent_pair=5))
 res["entry_pin_ok"] = ob.entry_ok(e)
 res["entry_bad_addrs"] = ob.entry_ok(dict(e, sent_addrs="192.168.1.41:7000"))
 res["entry_bad_pin"] = ob.entry_ok(dict(e, pinned="yes"))
@@ -253,6 +265,13 @@ check "U28 the notice flag is 0600" "0o600" "$(uget flag_mode)"
 check "U29 a shown session is removed from the flag" "sid-b" "$(uget flag_after_remove)"
 check "U30 the flag goes with its last session" "False" "$(uget flag_gone)"
 check "U31 an empty session list removes the flag" "False" "$(uget flag_empty_gone)"
+check "U32 a paired pin follows its peer id to a new address" "True" "$(uget pair_same)"
+check "U33 a paired pin refuses an unpaired relay claiming its machine name" "False" "$(uget pair_claim)"
+check "U34 a paired pin refuses another paired peer with its machine name" "False" "$(uget pair_other)"
+check "U35 an unpaired pin refuses a paired relay claiming its machine name" "False" "$(uget unpaired_vs_paired)"
+check "U36 an unreadable pairing store allows only the pinned address" "False" "$(uget pair_unknown)"
+check "U37 note_sent records the paired peer id" "peer-aaaa" "$(uget note_pair)"
+check "U38 a malformed paired peer id is refused" "False" "$(uget entry_bad_pair)"
 
 # =========================================================================
 # R: what counts as a receipt in a transcript

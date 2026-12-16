@@ -16,7 +16,9 @@ bump: minor
   session of that name when the first one ended without receiving it
 - At most once across machines: a handed-over message stays bound to the relay that may
   have injected it until that relay confirms the receipt or answers that the session ended
-  without it; a receipt counts from every address the message was sent to
+  without it (after an address change it follows the paired peer id, never a relay that
+  only announces the same machine name); a receipt counts from every address the message
+  was sent to
 - `outbox` lists queued / sent / delivered messages, `outbox cancel <id>|--to <name>`
   withdraws them; messages never expire; caps per target (20) and in total (200) refuse the
   new message; the sending session gets a one-time delivered notice on its next prompt

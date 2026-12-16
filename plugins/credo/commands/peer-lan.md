@@ -769,7 +769,8 @@ leave the message in this machine's offline outbox instead:
   received it (then into the live session with that name). A message the session holds,
   refuses or never reads simply stays in the outbox.
 - **At most once across machines.** Once a message is handed to a relay, it stays bound
-  to that relay (its address, or its machine name after an address change) while that
+  to that relay (its address; after an address change its paired peer id, or for a
+  token-only link its announced machine name) while that
   relay could still confirm it: a session of the same name on another machine never gets
   a second copy, even when the first machine is offline for days. A receipt counts from
   every address the message was sent to. Only when the bound relay answers that the

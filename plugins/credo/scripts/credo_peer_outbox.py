@@ -146,6 +146,8 @@ def entry_ok(e):
             return False
     if e.get("pinned") is not None and not isinstance(e.get("pinned"), bool):
         return False
+    if e.get("sent_pair") is not None and not _str(e.get("sent_pair"), 200):
+        return False
     addrs = e.get("sent_addrs")
     if addrs is not None and not (isinstance(addrs, list) and len(addrs) <= SENT_ADDRS_MAX
                                   and all(_str(a, 200) for a in addrs)):
@@ -156,18 +158,27 @@ def entry_ok(e):
 # ---------------------------------------------------------------------------
 # at most once across machines: where a handed-over message may go and whose answer counts
 # ---------------------------------------------------------------------------
-def pin_matches(e, addr, machine):
-    """May entry e go to the relay at addr (announcing machine)? A message handed to a
-    relay is pinned to it (its address or, after an address change, its machine name)
+def pin_matches(e, addr, machine, pair=""):
+    """May entry e go to the relay at addr (announcing machine, linked as paired peer id
+    pair or "" when the link is not paired)? A message handed to a relay is pinned to it
     until that relay answers authoritatively that the message is in no session there
     (absent / failed / refused): that relay may have injected it, so a session of the
-    same name on another machine must not get a second copy. Unpinned: anywhere."""
+    same name on another machine must not get a second copy. After an address change
+    the pin follows the paired peer id when the message went over a paired link (a
+    machine name is only announced, another relay could claim the same one), else the
+    announced machine name (an unpaired link has no stronger identity). pair None = the
+    pairing of addr cannot be told right now: only the address counts. Unpinned:
+    anywhere."""
     if not e.get("pinned") or not e.get("sent_addr"):
         return True
     if addr == e["sent_addr"]:
         return True
+    if pair is None:
+        return False
+    if e.get("sent_pair"):
+        return pair == e["sent_pair"]
     pm = name_key(e.get("sent_machine") or "")
-    return bool(pm) and name_key(machine or "") == pm
+    return bool(pm) and not pair and name_key(machine or "") == pm
 
 
 def ack_accepted(e, addr, status):
@@ -179,9 +190,11 @@ def ack_accepted(e, addr, status):
     return addr == e.get("sent_addr")
 
 
-def note_sent(e, addr, sid, machine):
-    """Record a send to addr on entry e: current target, address list, pin."""
+def note_sent(e, addr, sid, machine, pair=""):
+    """Record a send to addr on entry e: current target, its paired peer id ("" for an
+    unpaired link), address list, pin."""
     e["sent_addr"], e["sent_sid"], e["sent_machine"] = addr, sid, machine
+    e["sent_pair"] = pair if isinstance(pair, str) else ""
     addrs = [a for a in (e.get("sent_addrs") or []) if a != addr] + [addr]
     e["sent_addrs"] = addrs[-SENT_ADDRS_MAX:]
     e["pinned"] = True
