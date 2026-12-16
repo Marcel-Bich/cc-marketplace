@@ -27,8 +27,12 @@
 #     the parent chain to a fake claude, prints the peer template with the 1-minute wait
 #   - end-to-end run against a fake target: stop via fake tmux C-c, fake updates,
 #     relaunch via fake tmux, dialog answered with Escape, marker written
+#   - interactive --auto (item #270): no Ask; refused without tmux, below the 20 s window
+#     or without --no-background-work; cancellable window without ntfy; waits while text
+#     is typed, restarts once the input field is empty (window scaled down via the
+#     TEST-ONLY CREDO_SELF_RESTART_INTERACTIVE_ANNOUNCE)
 #   - owner-rule guard: run refuses (exit 3, target untouched) in interactive mode
-#     without --user-confirmed, with a missing/unreadable mode, and in autonomous mode
+#     without --auto / --user-confirmed, with a missing/unreadable mode, and in autonomous mode
 #     with --announce below the minimum; allowed with --user-confirmed or autonomous +
 #     announce; the announcement line and ntfy push (local stub server) carry the
 #     reason and the cancel command; cancel (kill path and marker-only path) keeps the
@@ -336,7 +340,26 @@ a, e = m.owner_guard(A, False, 299)
 t("guard autonomous 299 refused", a is None and "at least 5 minutes" in e)
 for mode in ("active", "passive", None):
     a, e = m.owner_guard({"session_id": SID, "credo_mode": mode}, False, 600)
-    t("guard %s refused" % mode, a is None and "Ask tool" in e and "--user-confirmed" in e)
+    t("guard %s plain run refused" % mode, a is None and "--auto" in e and "Ask" not in e)
+# --auto (item #270): no question in any mode
+os.environ.pop("CREDO_SELF_RESTART_INTERACTIVE_ANNOUNCE", None)
+t("interactive announce is 20", m.interactive_announce() == 20)
+t("guard autonomous --auto default announce 300", m.owner_guard(A, False, None, True) == (300, None))
+a, e = m.owner_guard(A, False, 20, True)
+t("guard autonomous --auto keeps the 300 s minimum", a is None and "at least 5 minutes" in e)
+TM = {"method": "tmux", "method_details": {"pane": "%1"}}
+for mode in ("active", "passive", None):
+    P = dict(TM, session_id=SID, credo_mode=mode)
+    t("guard %s --auto default announce 20" % mode, m.owner_guard(P, False, None, True) == (20, None))
+    t("guard %s --auto longer announce ok" % mode, m.owner_guard(P, False, 60, True) == (60, None))
+    a, e = m.owner_guard(P, False, 19, True)
+    t("guard %s --auto announce < 20 refused" % mode, a is None and "at least 20 seconds" in e)
+    for meth in ("wt", "x11", None):
+        a, e = m.owner_guard({"session_id": SID, "credo_mode": mode, "method": meth}, False, None, True)
+        t("guard %s --auto without tmux (%s) refused" % (mode, meth),
+          a is None and "tmux" in e and "input field" in e)
+t("guard --auto negative announce refused", m.owner_guard(dict(TM, credo_mode=None), False, -1, True)[1] is not None)
+t("guard --auto + --user-confirmed: confirmed wins", m.owner_guard({"credo_mode": None}, True, None, True) == (0, None))
 t("guard user-confirmed default announce 0", m.owner_guard({"credo_mode": None}, True, None) == (0, None))
 t("guard user-confirmed keeps announce", m.owner_guard({"credo_mode": "active"}, True, 30) == (30, None))
 t("guard negative announce refused", m.owner_guard(A, True, -1)[1] is not None)
@@ -641,12 +664,12 @@ rm -f "$MARK" "$MODES/$SID"
 # missing mode -> refused
 out="$("${G[@]}" "$PY" "$HELPER" run --delay 0.2 2>&1)"; rc=$?
 check "guard: missing mode -> rc 3" "3" "$rc"
-case "$out" in *"REFUSED: refused by the owner rule"*"is not set, not autonomous"*"Ask tool"*"Nothing was started."*) ok "guard: missing mode message" 0 ;; *) ok "guard: missing mode message ($out)" 1 ;; esac
-# interactive (active) mode without --user-confirmed -> refused, even with a long announce
+case "$out" in *"REFUSED: refused by the owner rule"*"is not set, not autonomous"*"--auto"*"Nothing was started."*) ok "guard: missing mode message" 0 ;; *) ok "guard: missing mode message ($out)" 1 ;; esac
+# interactive (active) mode, plain run (no --auto / --user-confirmed) -> refused, even with a long announce
 echo active > "$MODES/$SID"
 out="$("${G[@]}" "$PY" "$HELPER" run --announce 600 --delay 0.2 2>&1)"; rc=$?
-check "guard: active mode without --user-confirmed -> rc 3" "3" "$rc"
-case "$out" in *"is 'active', not autonomous"*"--user-confirmed"*) ok "guard: active mode message" 0 ;; *) ok "guard: active mode message ($out)" 1 ;; esac
+check "guard: active mode plain run -> rc 3" "3" "$rc"
+case "$out" in *"is 'active', not autonomous"*"--auto"*) ok "guard: active mode message" 0 ;; *) ok "guard: active mode message ($out)" 1 ;; esac
 # unreadable mode (a directory instead of a file) -> not autonomous
 rm -f "$MODES/$SID"; mkdir -p "$MODES/$SID"
 out="$("${G[@]}" "$PY" "$HELPER" run --delay 0.2 2>&1)"; rc=$?
@@ -793,6 +816,49 @@ grep -q '"status": "failed: target gone"' "$MARK"; ok "target gone: marker faile
 check "target gone: no C-c sent" "0" "$(grep -c 'C-c' "$FAKE_TMUX_LOG")"
 check "target gone: nothing relaunched" "0" "$(grep -c 'clear; bash' "$FAKE_TMUX_LOG")"
 grep -q "target gone while waiting for idle" "$LOGF"; ok "target gone: logged" "$?"
+
+# --- interactive --auto (item #270): no Ask; short cancellable window, then the pane guard
+# The 20 s window is scaled down via the TEST-ONLY CREDO_SELF_RESTART_INTERACTIVE_ANNOUNCE.
+cp "$TMP/pane-typed.txt" "$TMP/pane-t11.txt"; : > "$FAKE_TMUX_LOG"; : > "$NTFY_OUT"; rm -f "$MARK"
+echo active > "$MODES/$SID"
+start_target "$TMP/t11.pid" "$CFGA" TMUX=/tmp/t,1,2 TMUX_PANE=%25 -- --model opus
+T11="$(cat "$TMP/t11.pid")"
+GI=(env CREDO_SELF_RESTART_SESSION_ID=$SID CREDO_SELF_RESTART_TARGET_PID=$T11 FAKE_TARGET_PIDFILE="$TMP/t11.pid"
+    FAKE_IDLE_PANE="$TMP/pane-t11.txt" CREDO_SELF_RESTART_NTFY_URL="$NTFY_URL" CREDO_SELF_RESTART_SIGNAL_PAUSE=0.3
+    CREDO_SELF_RESTART_STOP_TIMEOUT=10 CREDO_SELF_RESTART_DIALOG_WATCH=1 PATH="$FT:$FC:$BASE")
+# --auto still needs --no-background-work
+out="$("${GI[@]}" CREDO_SELF_RESTART_INTERACTIVE_ANNOUNCE=1 "$PY" "$HELPER" run --auto --delay 0.2 2>&1)"; rc=$?
+check "interactive --auto without --no-background-work -> rc 3" "3" "$rc"
+case "$out" in *"refused by the background rule"*) ok "interactive --auto: background refusal" 0 ;; *) ok "interactive --auto: background refusal ($out)" 1 ;; esac
+# below the 20 s (scaled) window -> refused
+out="$("${GI[@]}" CREDO_SELF_RESTART_INTERACTIVE_ANNOUNCE=5 "$PY" "$HELPER" run --auto --no-background-work --announce 2 --delay 0.2 2>&1)"; rc=$?
+check "interactive --auto announce < window -> rc 3" "3" "$rc"
+ok "interactive --auto refusals: no marker" "$([ ! -e "$MARK" ] && echo 0 || echo 1)"
+# cancel inside the window: nothing stopped
+out="$("${GI[@]}" CREDO_SELF_RESTART_INTERACTIVE_ANNOUNCE=3 "$PY" "$HELPER" run --auto --no-background-work --reason "cc-up test" --delay 0.2 2>&1)"; rc=$?
+check "interactive --auto -> rc 0" "0" "$rc"
+case "$out" in *"Self-restart scheduled in 3 seconds (reason: cc-up test). Cancel: python3 "*"credo-self-restart.py cancel"*) ok "interactive --auto: window + cancel command printed" 0 ;; *) ok "interactive --auto: window + cancel command printed ($out)" 1 ;; esac
+case "$out" in *"Tell the user in chat"*) ok "interactive --auto: chat announce hint" 0 ;; *) ok "interactive --auto: chat announce hint ($out)" 1 ;; esac
+grep -q '"run_mode": "auto"' "$MARK"; ok "interactive --auto: run_mode recorded in marker" "$?"
+check "interactive --auto: no announce ntfy (user present)" "0" "$(wc -l < "$NTFY_OUT" | tr -d ' ')"
+out="$(CREDO_SELF_RESTART_TARGET_PID=$$ CLAUDE_CONFIG_DIR="$CFGA" CREDO_SELF_RESTART_NTFY_URL=off PATH="$FT:$BASE" "$PY" "$HELPER" cancel 2>&1)"; rc=$?
+check "interactive --auto: cancel -> rc 0" "0" "$rc"
+sleep 3.5
+ok "interactive --auto cancelled: target NOT stopped" "$(kill -0 "$T11" 2>/dev/null && ! gone "$T11" && echo 0 || echo 1)"
+check "interactive --auto cancelled: no C-c sent" "0" "$(grep -c 'C-c' "$FAKE_TMUX_LOG")"
+# window over, text typed in the input -> waits; empty input -> restarts
+: > "$FAKE_TMUX_LOG"
+out="$("${GI[@]}" CREDO_SELF_RESTART_INTERACTIVE_ANNOUNCE=1 "$PY" "$HELPER" run --auto --no-background-work --delay 0.2 2>&1)"; rc=$?
+check "interactive --auto (typed) -> rc 0" "0" "$rc"
+sleep 2.5
+check "interactive --auto (typed): no C-c while text is typed" "0" "$(grep -c 'C-c' "$FAKE_TMUX_LOG")"
+ok "interactive --auto (typed): target alive" "$(kill -0 "$T11" 2>/dev/null && ! gone "$T11" && echo 0 || echo 1)"
+cp "$TMP/pane-idle.txt" "$TMP/pane-t11.txt"
+for _ in $(seq 1 100); do grep -q '"dialog_guard"' "$MARK" 2>/dev/null && break; sleep 0.2; done
+gone "$T11"; ok "interactive --auto: target stopped once the input is empty" "$?"
+grep -q '"status": "relaunched"' "$MARK"; ok "interactive --auto: marker relaunched" "$?"
+grep -qxF -- "-S /tmp/t send-keys -t %25 clear; bash '$LAUNCHER' Enter" "$FAKE_TMUX_LOG"; ok "interactive --auto: relaunched into the same pane" "$?"
+rm -f "$MODES/$SID"
 
 echo "passed: $PASS, failed: $FAIL"
 [ "$FAIL" -eq 0 ]

@@ -115,9 +115,10 @@ reload) against the newest credo version in the plugin cache, and the instructio
   skill or hook expected from the update is listed;
 - enough -> continue where you left off;
 - not enough -> fall back to the full restart `/credo:self-restart --update` (cc-up) under
-  its owner rule (autonomous: `run --announce 300 --no-background-work --update`;
-  interactive: ask once via the Ask tool, then `run --user-confirmed --no-background-work
-  --update`).
+  its owner rule, without a question in any mode, once no own background work is left
+  (autonomous: `run --auto --announce 300 --no-background-work --update`; interactive:
+  announce it in chat, then `run --auto --no-background-work --update` - 20 s cancel
+  window, restart only once the input field is empty).
 
 ## Known limits
 

@@ -228,12 +228,13 @@ as described below.
 
 ### Self-restart: announced, never asked (owner rule)
 
-In autonomous mode `/credo:self-restart` runs WITHOUT the Ask tool, but always announced at
-least 5 minutes ahead: `run --announce 300 --no-background-work` (the default; less is refused) sends an ntfy push
-and prints the reason plus the cancel command, so the user can still react. Outside
-autonomous mode it is never run on the agent's own initiative - only after the user's
-explicit yes via the Ask tool (`run --user-confirmed --no-background-work`), because an unannounced restart could
-discard a prompt the user is typing. Never with running background subagents.
+In autonomous mode `/credo:self-restart` runs WITHOUT the Ask tool whenever it suits the
+work (e.g. once the subagents are done), but always announced at least 5 minutes ahead:
+`run --auto --announce 300 --no-background-work` (the default; less is refused) sends an
+ntfy push and prints the reason plus the cancel command, so the user can still react.
+Interactive modes need no Ask either: announce it in chat, then `run --auto
+--no-background-work` (20 s cancel window, then the restart waits for an idle pane with an
+empty input field and no dialog; tmux only). Never with running background subagents.
 
 ### Never interrupt an autonomous run for a mode change (hard rule)
 
