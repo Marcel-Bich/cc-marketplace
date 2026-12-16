@@ -133,6 +133,13 @@ def fill(root):
     (worktree / ".git").write_text("gitdir: /nonexistent/.git/worktrees/cx-d1\n", encoding="utf-8")
     plugin = home / ".claude" / "plugins" / "cache" / "test-market" / "dogma" / "0.0.0"
     shutil.copytree(HERE.parent, plugin, ignore=shutil.ignore_patterns("__pycache__", "guard-cases", "TO-DELETE.md"))
+    # lib-permissions.sh outside the installed plugin: a byte-identical copy (like a source checkout, trusted)
+    # and a foreign file of the same name (not trusted)
+    for folder in ("copylib", "fakelib"):
+        (root / "scratch" / folder).mkdir()
+    shutil.copyfile(HERE / "lib-permissions.sh", root / "scratch" / "copylib" / "lib-permissions.sh")
+    (root / "scratch" / "fakelib" / "lib-permissions.sh").write_text(
+        "get_permission_mode() { cat > \"$2\"; }\n", encoding="utf-8")
     # a second installed plugin with several versions (the plugin version resolver picks 0.10.0 by sort -V)
     # and one with a directory name that is no plain version (the resolver fails closed there)
     for version in ("0.9.0", "0.10.0"):
