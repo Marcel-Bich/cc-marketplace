@@ -26,7 +26,9 @@ path; a cross-file-system move is not own any more. What a well-known creating c
 call made (#252: mkdir, git clone, curl/wget downloads, venvs, pip --target, extracts, cmake -B) is
 own as a whole: own-rm removes it, or a path inside it, when nothing inside is older than its
 recorded birth, belongs to another user, is a mount, or is a repository the session did not clone
-(modification times are not compared there); on a Windows drive only a single downloaded file. What
+(modification times are not compared there); on a Windows drive (drvfs, no birth time) a single
+downloaded file, and a directory when one read-only PowerShell call proves every entry by its NTFS
+creation time (#257, credo-win-ctimes.ps1; unreachable Windows side = report only). What
 other python or shell code created outside the temp roots is not in the ledger and stays for the
 owner. report shows sizes and a leftovers line. The done-gate purge still only takes
 temp-root files. Removed entries leave the ledger (rewritten under its lock); a boyscout pass drops
@@ -271,18 +273,20 @@ def check_target(raw, sid, entries, cfg, keep_items, caller=""):
         return t
     ok, entry, why, since, moved_from = L.owned_entry(p, st, entries, sid, anywhere=True)
     session_bound = ok and entry is None
+    anchor = p  # #257: the created directory whose NTFS creation time a Windows-drive tree is proven against
     if not ok:
         wt_ok, wt_since, wt_why = own_worktree_output(p, st, entries, caller)
         if wt_ok:
             since = wt_since
         else:
             # #252: a path inside a directory a Bash command of this session created goes on its own too
+            # (#257: on a Windows drive without a birth time, proven with NTFS creation times below)
             anc, anc_path = L.created_ancestor(p, entries)
-            if anc is None or anc.get("btime") is None or \
+            if anc is None or (anc.get("btime") is None and not L.win_drive_path(anc_path)) or \
                     L.not_deletable_entry(anc_path, anc, sid, anywhere=True):
                 t.reason = wt_why or why
                 return t
-            entry, since = anc, anc.get("btime")
+            entry, since, anchor = anc, anc.get("btime"), anc_path
     elif entry is not None and entry.get("evidence") == "window" and entry.get("ambiguous"):
         t.reason = "report only: born while other sessions ran tool calls"
         return t
@@ -309,7 +313,8 @@ def check_target(raw, sid, entries, cfg, keep_items, caller=""):
         entries[p] = moved
         entry = moved
     created = entry is not None and entry.get("evidence") == "created"
-    if since is None and entry is not None and (L.win_temp_root_of(p) or (created and L.win_drive_path(p))) \
+    if since is None and entry is not None and anchor == p and entry.get("type") == "file" \
+            and (L.win_temp_root_of(p) or (created and L.win_drive_path(p))) \
             and stat.S_ISREG(st.st_mode) and entry.get("btime") is None and L.birth_time(p) is None:
         # a Write-created file in a Windows temp dir (#208), or a downloaded file on a Windows
         # drive (#252): drvfs has no birth time; the identity is the NTFS file id (dev+ino,
@@ -317,6 +322,17 @@ def check_target(raw, sid, entries, cfg, keep_items, caller=""):
         t.since = False
         t.info.count, t.info.newest = 1, max(st.st_mtime, st.st_ctime)
         if L.git_tracked(p):
+            t.reason = "tracked by git (use git rm, not the cleanup helper)"
+        return t
+    if created and since is None and L.win_drive_path(p):
+        # #257: a directory a Bash command created on a Windows drive (or a path inside it); drvfs
+        # has no birth time, so one read-only Windows call proves every entry by its NTFS creation
+        # time; the delete goes through drvfs and re-checks every inode against the proven set
+        t.since, t.mtime_check = False, False
+        reason, t.info, t.allowed = L.win_created_tree_refusal(p, st, entry, anchor, entries)
+        if reason:
+            t.reason = reason
+        elif L.git_tracked(p):
             t.reason = "tracked by git (use git rm, not the cleanup helper)"
         return t
     if created:

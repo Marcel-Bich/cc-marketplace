@@ -1667,8 +1667,9 @@ def not_deletable_entry(p, e, sid=None, anywhere=False):
     #252: an entry with "created" evidence (the topmost new path of a well-known creating command:
     mkdir, git clone, curl/wget downloads, venvs, pip --target, extracts, cmake -B) goes only by an
     explicit own-rm, never by the done-gate purge; a directory needs a recorded birth time (on a
-    Windows drive, drvfs, only a single downloaded file goes), and the transcript must hold the
-    successful Bash call that names it."""
+    Windows drive, drvfs, the recorded call window instead: the caller then proves the tree with
+    NTFS creation times, #257), and the transcript must hold the successful Bash call that names
+    it."""
     origin = e.get("origin") or e.get("path") or p
     if e.get("evidence") == "created":
         return created_refusal(p, e, origin, sid, anywhere)
@@ -1724,10 +1725,16 @@ def created_refusal(p, e, origin, sid=None, anywhere=False):
         return "report only: a created entry that is no directory and no regular file"
     if e.get("btime") is None:
         if e.get("type") == "dir":
-            return ("report only: a directory on a file system without birth times (Windows drive "
-                    "through drvfs): what is inside cannot be proven as this session's; own-rm "
-                    "single downloaded files, the owner decides on the directory")
-        if not win_drive_path(p):
+            if not win_drive_path(p):
+                return ("report only: a directory on a file system without birth times: what is "
+                        "inside cannot be proven as this session's; the owner decides")
+            if not valid_call_window(e.get("call")):
+                return ("report only: a directory on a Windows drive recorded without the creating "
+                        "call's window (recorded before #257): what is inside cannot be proven as "
+                        "this session's; own-rm single downloaded files, the owner decides on the "
+                        "directory")
+            # #257: the caller proves the tree with NTFS creation times (win_created_tree_refusal)
+        elif not win_drive_path(p):
             return "report only: a created file without a recorded birth time"
     if sid is not None and not transcript_created(sid, origin):
         return ("report only: no successful Bash call creating exactly this path in this session's "
@@ -1805,14 +1812,20 @@ def clone_local_work(repo, timeout=20):
     return None
 
 
-def created_tree_refusal(p, st, since, entries, limit_s=30.0):
+def created_tree_refusal(p, st, since, entries, limit_s=30.0, births=None, idents=None, links=None):
     """(reason, TreeInfo) for a directory or file of a "created" entry (#252): the whole tree (p
     included) must be born at or after since (the recorded birth of the created path), owned by
     this user, on one file system with no mount at or below p, hold no linked worktree, no
     repository with linked worktrees and no .git that is not part of a git clone this session
     recorded. Unlike inspect_tree the modification time is not checked: archives, wget and curl -R
     keep the server's or the archive's times. Anything older (data moved in on the same file
-    system) refuses the whole tree."""
+    system) refuses the whole tree.
+
+    #257, a tree on a Windows drive: births maps every path to its NTFS creation time read on the
+    Windows side (since is then the created path's NTFS creation time, same clock); a path the
+    Windows side did not list refuses, and a symbolic link only goes when it is in links (the
+    reparse points the Windows side listed as symlinks WSL made, see win_link_refusal) and the
+    other way round. idents (a dict) collects {path: (dev, ino)} of every walked entry."""
     info = TreeInfo()
     if since is None:
         return "no recorded birth time of the created path", info
@@ -1832,7 +1845,18 @@ def created_tree_refusal(p, st, since, entries, limit_s=30.0):
             info.special = info.special or path
         if not NT and pst.st_uid != os.getuid():
             return "%s is owned by another user (uid %d)" % (path, pst.st_uid), info
-        why = foreign_inode(pst, birth_time(path), since, mtime_check=False)
+        if idents is not None:
+            idents[path] = (pst.st_dev, pst.st_ino)
+        if births is not None:
+            if stat.S_ISLNK(pst.st_mode) and path not in (links or ()):
+                return "%s is a symbolic link the Windows side does not list as one" % path, info
+            if not stat.S_ISLNK(pst.st_mode) and path in (links or ()):
+                return ("%s is a reparse point WSL does not show as a symbolic link (a cloud "
+                        "placeholder, an app alias or similar)" % path), info
+            if path not in births:
+                return "%s was not listed by the Windows side (changed during the check)" % path, info
+        why = foreign_inode(pst, births.get(path) if births is not None else birth_time(path), since,
+                            mtime_check=False)
         if why:
             return "%s: %s" % (path, why.replace("the session's entry", "the created directory")), info
         if not stat.S_ISDIR(pst.st_mode):
@@ -1865,6 +1889,341 @@ def created_tree_refusal(p, st, since, entries, limit_s=30.0):
             except OSError as exc:
                 return "%s cannot be read (%s)" % (de.path, exc.strerror or exc), info
     return None, info
+
+
+# --------------------------------------------------------------------------- Windows drive trees (#257)
+#
+# On WSL a Windows drive (drvfs) reports no birth time, so a directory a Bash command created there
+# cannot be proven with statx. One bounded, read-only PowerShell call (credo-win-ctimes.ps1) lists
+# the NTFS creation time and attributes of every entry instead; the delete still goes through drvfs.
+
+WIN_CALL_TIMEOUT = 60.0  # seconds for the one PowerShell call per own-rm of a tree
+WIN_ENTRY_MAX = 200000  # more entries than this: refused (too large to prove in one call)
+WIN_SLACK = 10.0  # seconds the created path's NTFS creation time may lie outside the recorded call
+_FT_EPOCH = 116444736000000000  # FILETIME ticks (100 ns since 1601) at 1970-01-01 UTC
+_WIN_REPARSE = 0x400
+_WIN_DIRECTORY = 0x10
+# attributes a symlink WSL made may carry: read-only, hidden, system, directory, archive, normal,
+# reparse point, not content indexed. Anything else (offline, sparse, pinned, unpinned, recall on
+# open / data access: cloud placeholders and other unusual entries) refuses.
+_WIN_LINK_ATTRS = 0x1 | 0x2 | 0x4 | 0x10 | 0x20 | 0x80 | 0x400 | 0x2000
+_WIN_KINDS = ("-", "S", "J", "R")  # credo-win-ctimes.ps1: none, NT symlink, junction/mount point, other
+_WIN_BAD_CHARS = re.compile(r'[\\:*?"<>|\x00-\x1f]')
+WIN_CTIMES_PS1 = os.path.join(os.path.dirname(os.path.abspath(__file__)), "credo-win-ctimes.ps1")
+
+
+def win_path_of(p):
+    """C:\\x\\y for <drvfs root>/c/x/y, else None. None as well for a name drvfs would store
+    escaped on NTFS (\\ : * ? " < > | or a control character): its Windows name differs, so it
+    could never be matched (refused). A name ending in a dot or a space is refused too: Windows
+    PowerShell (.NET Framework) strips those from every path it opens, so it would read another
+    entry's creation time."""
+    if not win_drive_path(p):
+        return None
+    root = strip_sep(ov("drvfs_root") or "/mnt")
+    m = re.match(r"^/([A-Za-z])(/.*)?$", p[len(root):])
+    if not m:
+        return None
+    tail = m.group(2) or "/"
+    if _WIN_BAD_CHARS.search(tail) or any(_win_trailing(c) for c in tail.split("/")):
+        return None
+    return m.group(1).upper() + ":" + tail.replace("/", "\\")
+
+
+def _win_trailing(name):
+    """True for a name Win32 path normalization changes (a trailing dot or space, "." and ".."
+    included): .NET Framework would open another entry than the one listed."""
+    return bool(name) and name[-1] in ". "
+
+
+def valid_call_window(call):
+    """True for a recorded call window [t0, t1] (WSL clock) of a "created" entry (#257)."""
+    return (isinstance(call, list) and len(call) == 2
+            and all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in call)
+            and 0 < call[0] <= call[1])
+
+
+def win_interop_refusal():
+    """Reason when Windows programs cannot be started from this WSL (kernel facts only)."""
+    try:
+        with open("/proc/sys/fs/binfmt_misc/WSLInterop", encoding="utf-8") as fh:
+            first = fh.readline().strip()
+    except OSError:
+        return "Windows interop is not available (no WSLInterop entry)"
+    if first != "enabled":
+        return "Windows interop is disabled"
+    return None
+
+
+def win_powershell():
+    """Windows PowerShell on the C: drive (the system drive; never from PATH, which a command
+    prefix could point at a fake), or None."""
+    c = strip_sep(ov("drvfs_root") or "/mnt") + "/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
+    try:
+        return c if stat.S_ISREG(os.lstat(c).st_mode) else None
+    except OSError:
+        return None
+
+
+def _ft_epoch(ft):
+    return (ft - _FT_EPOCH) / 1e7
+
+
+def _win_times_stub(p, anchor, stub):
+    """Test-only stand-in for the PowerShell call (OVERRIDES["win_times"]): the real statx birth
+    times of the fixture tree as "creation times". stub keys: mode (ok | down | timeout |
+    garbage | toomany), older / reparse / hide (absolute paths: 1 day older, a junction, not
+    listed), attrs_or ({path: attribute bits added}), kinds ({path: link kind}), skew (seconds the
+    Windows clock runs ahead), anchor_shift (seconds added to the anchor's creation time). A real
+    symlink of the fixture is listed as WSL stores it on NTFS (see entry)."""
+    mode = stub.get("mode", "ok")
+    if mode == "down":
+        return None, "Windows side not reachable (powershell.exe failed: stub)"
+    if mode == "timeout":
+        return None, "Windows side did not answer within %.0fs" % WIN_CALL_TIMEOUT
+    if mode == "garbage":
+        return None, "Windows side gave an unreadable listing"
+    if mode == "toomany":
+        return None, "more than %d entries (too large to prove in one call)" % WIN_ENTRY_MAX
+    skew = float(stub.get("skew", 0.0))
+
+    def entry(q):
+        bt = _statx_birth(q)
+        if bt is None:
+            return None
+        if q in (stub.get("older") or ()):
+            bt -= 86400
+        st = os.lstat(q)
+        a, kind = (_WIN_DIRECTORY if stat.S_ISDIR(st.st_mode) else 0x20), "-"
+        if stat.S_ISLNK(st.st_mode):
+            # as WSL makes them: a relative link to an existing directory is an NT directory
+            # symlink (S + directory flag), any other one here an LX symlink (R, no directory flag)
+            a, kind = ((_WIN_DIRECTORY | _WIN_REPARSE, "S") if os.path.isdir(q) else (0x20 | _WIN_REPARSE, "R"))
+        if q in (stub.get("reparse") or ()):
+            a, kind = a | _WIN_DIRECTORY | _WIN_REPARSE, "J"
+        a |= int((stub.get("attrs_or") or {}).get(q, 0))
+        kind = (stub.get("kinds") or {}).get(q, kind)
+        return bt + skew, a, kind
+
+    t_a = now()
+    out = {"t_a": t_a, "now": t_a + skew + 0.05, "entries": {}}
+    an = entry(anchor)
+    if an is None:
+        return None, "Windows side gave an unreadable listing"
+    out["anchor"] = (an[0] + float(stub.get("anchor_shift", 0.0)), an[1] if an[2] == "-" else an[1] | _WIN_REPARSE)
+    stack = [p]
+    while stack:
+        q = stack.pop()
+        if q in (stub.get("hide") or ()):
+            continue
+        e = entry(q)
+        if e is None:
+            return None, "Windows side gave an unreadable listing"
+        out["entries"][q] = e
+        if e[1] & _WIN_DIRECTORY and not e[1] & _WIN_REPARSE:
+            stack.extend(de.path for de in os.scandir(q))
+    out["t_b"] = now()
+    return out, None
+
+
+def _statx_birth(path):
+    """statx birth time ignoring the no_btime test switch (only for the test stub above)."""
+    global _statx_ok
+    saved, saved_ok = OVERRIDES.pop("no_btime", None), _statx_ok
+    _statx_ok = None
+    try:
+        return birth_time(path)
+    finally:
+        _statx_ok = saved_ok
+        if saved is not None:
+            OVERRIDES["no_btime"] = saved
+
+
+def win_tree_times(p, anchor):
+    """(listing, reason) of one read-only PowerShell call: listing = {"t_a", "t_b": WSL clock
+    before and after the call, "now": the Windows clock during it, "anchor": (creation, attrs) of
+    the created path, "entries": {WSL path: (creation, attrs, kind)} of p and everything below it}
+    (creation times in epoch seconds on the Windows clock). reason (report only) when the
+    Windows side is unreachable, slow, or its answer is incomplete or unreadable: never a guess."""
+    stub = ov("win_times")
+    if stub is not None:
+        return _win_times_stub(p, anchor, stub)
+    if ov("drvfs_root") is not None:
+        return None, "Windows side not reachable (test fixture without a stub)"
+    why = win_interop_refusal()
+    if why:
+        return None, why
+    wp, wa = win_path_of(p), win_path_of(anchor)
+    if not wp or not wa:
+        return None, "a name the Windows side stores differently (characters drvfs escapes)"
+    ps = win_powershell()
+    if not ps:
+        return None, "powershell.exe not found on C:"
+    try:
+        script = subprocess.run(["/usr/bin/wslpath", "-w", WIN_CTIMES_PS1], capture_output=True,
+                                text=True, timeout=10).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        script = ""
+    if not script:
+        return None, "the PowerShell script path could not be converted (wslpath)"
+    env = dict(os.environ, WSLENV="")
+    t_a = now()
+    try:
+        r = subprocess.run([ps, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                            "-File", script, "-Path", wp, "-Anchor", wa, "-Max", str(WIN_ENTRY_MAX)],
+                           capture_output=True, timeout=WIN_CALL_TIMEOUT, env=env, stdin=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired:
+        return None, "Windows side did not answer within %.0fs" % WIN_CALL_TIMEOUT
+    except OSError as exc:
+        return None, "Windows side not reachable (powershell.exe: %s)" % (exc.strerror or exc)
+    t_b = now()
+    if r.returncode == 2:
+        return None, "more than %d entries (too large to prove in one call)" % WIN_ENTRY_MAX
+    return parse_win_times(r.stdout, r.returncode, p, wp, t_a, t_b)
+
+
+def parse_win_times(raw, rc, p, wp, t_a, t_b):
+    """(listing, reason) from the output of credo-win-ctimes.ps1 (see win_tree_times). Every line
+    must parse, the count in END must match, and a Windows name must map back onto p."""
+    bad = (None, "Windows side gave an unreadable listing")
+    try:
+        text = raw.decode("utf-8")
+    except (UnicodeDecodeError, AttributeError):
+        return bad
+    lines = [ln.rstrip("\r") for ln in text.split("\n") if ln.rstrip("\r")]
+    if rc != 0 or not lines:
+        err = next((ln[4:] for ln in lines if ln.startswith("ERR\t")), "")
+        return None, "Windows side failed (exit %s)%s" % (rc, (": " + err[:200]) if err else "")
+    out = {"t_a": t_a, "t_b": t_b, "entries": {}}
+    count = None
+    try:
+        for ln in lines:
+            f = ln.split("\t")
+            if f[0] == "NOW" and len(f) == 2:
+                out["now"] = _ft_epoch(int(f[1]))
+            elif f[0] == "ANCHOR" and len(f) == 3:
+                out["anchor"] = (_ft_epoch(int(f[1])), int(f[2]))
+            elif f[0] == "E" and len(f) == 5:
+                rel = f[4]
+                if f[3] not in _WIN_KINDS:
+                    return bad
+                if rel and (rel.startswith("\\") or "/" in rel or any(c == "" or _win_trailing(c) for c in rel.split("\\"))):
+                    return bad
+                q = p if not rel else p + "/" + rel.replace("\\", "/")
+                if q in out["entries"]:
+                    return bad
+                out["entries"][q] = (_ft_epoch(int(f[1])), int(f[2]), f[3])
+            elif f[0] == "END" and len(f) == 2:
+                count = int(f[1])
+            else:
+                return bad
+    except ValueError:
+        return bad
+    if "now" not in out or "anchor" not in out or count != len(out["entries"]) or p not in out["entries"]:
+        return bad
+    return out, None
+
+
+def win_link_refusal(attrs, kind):
+    """Reason (or None) for a reparse point the Windows side listed inside a created tree (#257).
+    Allowed are only the two ways WSL stores a symbolic link on NTFS: an LX symlink (kind R, no
+    directory flag) and an NT symlink (kind S; with the directory flag when it points at a
+    directory, as `python -m venv` makes lib64 -> lib). The caller also demands that WSL sees the
+    entry as a symbolic link; the delete unlinks it and never follows it. A junction or mount
+    point, a directory reparse point that is no symlink (cloud folder), and any unusual attribute
+    (offline, recall on open or data access, pinned, sparse: cloud placeholders) refuse."""
+    if not attrs & _WIN_REPARSE or kind not in ("S", "R", "J"):
+        return "is listed inconsistently by the Windows side (attributes 0x%x, kind %s)" % (attrs, kind)
+    if attrs & ~_WIN_LINK_ATTRS:
+        return ("is a reparse point with unusual attributes (0x%x: a cloud placeholder or similar)"
+                % attrs)
+    if kind == "J":
+        return "is a junction or mount point on the Windows side"
+    if attrs & _WIN_DIRECTORY and kind != "S":
+        return "is a directory reparse point that is no symbolic link (a cloud folder or similar)"
+    return None
+
+
+def _tree_idents(p, st, limit_s):
+    """({path: (dev, ino)} of p and everything below it (no symlink follow), reason)."""
+    ids = {}
+    t_end = now() + limit_s
+    stack = [(p, st)]
+    while stack:
+        if now() > t_end:
+            return None, "tree too large to check in %.0fs (refused, nothing deleted)" % limit_s
+        path, pst = stack.pop()
+        ids[path] = (pst.st_dev, pst.st_ino)
+        if not stat.S_ISDIR(pst.st_mode):
+            continue
+        try:
+            for de in os.scandir(path):
+                stack.append((de.path, lstat_entry(de)))
+        except OSError as exc:
+            return None, "%s cannot be read (%s)" % (path, exc.strerror or exc)
+    return ids, None
+
+
+def win_created_tree_refusal(p, st, e, anchor, entries, limit_s=30.0):
+    """(reason, TreeInfo, allowed) for p on a Windows drive (WSL, drvfs) that is, or lies inside,
+    the directory anchor of the "created" entry e (#257). drvfs has no birth time, so the NTFS
+    creation times are read on the Windows side in one call. All must hold:
+    - e carries the creating call's window ("call", WSL clock), and the anchor's NTFS creation
+      time, mapped onto the WSL clock with the clocks compared during the call (conservatively:
+      the whole call duration counts against it), lies inside that window (+-WIN_SLACK): a
+      directory that existed before (or got an old creation time back by NTFS name tunneling)
+      refuses;
+    - no reparse point other than a symbolic link WSL made (win_link_refusal; WSL must see it as a
+      symlink too, the delete unlinks it): no junction, mount point or cloud placeholder, and the
+      anchor itself is no reparse point;
+    - every entry of the tree has an NTFS creation time at or after the anchor's (same clock, no
+      skew); anything older (moved in, copied with its times, extracted by a Windows tool that
+      sets creation times) refuses the whole tree;
+    - the WSL walk (created_tree_refusal: mounts, repositories, clones with local work, other
+      users) sees exactly the entries the Windows side listed, with the same dev+inode before and
+      after the Windows call.
+    allowed: the proven (dev, ino) set the delete re-checks every inode against (drvfs has no
+    birth time for the usual re-check). Reasons are report-only; nothing is guessed."""
+    info = TreeInfo()
+    call = e.get("call")
+    if not valid_call_window(call):
+        return ("report only: a directory on a Windows drive recorded without the creating call's "
+                "window (recorded before #257): the owner decides"), info, None
+    before, why = _tree_idents(p, st, limit_s)
+    if why:
+        return why, info, None
+    lst, why = win_tree_times(p, anchor)
+    if why:
+        return ("report only: the NTFS creation times could not be read (%s); nothing is deleted "
+                "without them" % why), info, None
+    act, aattr = lst["anchor"]
+    if aattr & _WIN_REPARSE:
+        return "%s is a reparse point on the Windows side" % anchor, info, None
+    skew_lo, skew_hi = lst["now"] - lst["t_b"], lst["now"] - lst["t_a"]
+    if act - skew_hi < call[0] - WIN_SLACK:
+        return ("%s: its NTFS creation time lies before the call that created it (it existed "
+                "before, or the Windows and WSL clocks drifted apart): the owner decides" % anchor), info, None
+    if act - skew_lo > call[1] + WIN_SLACK:
+        return ("%s: its NTFS creation time lies after the call that created it (not the recorded "
+                "directory)" % anchor), info, None
+    births, links = {}, set()
+    for q, (ct, attrs_, kind) in lst["entries"].items():
+        if attrs_ & _WIN_REPARSE or kind != "-":
+            why = win_link_refusal(attrs_, kind)
+            if why:
+                return "%s %s" % (q, why), info, None
+            links.add(q)
+        births[q] = ct
+    idents = {}
+    reason, info = created_tree_refusal(p, st, act, entries, limit_s, births=births, idents=idents,
+                                        links=links)
+    if reason:
+        return reason, info, None
+    if set(idents) != set(births):
+        return "the Windows side listed entries the WSL walk did not see (changed during the check)", info, None
+    if idents != before:
+        return "the tree changed during the check (dev/inode differ)", info, None
+    return None, info, set(idents.values())
 
 
 def lookup_entry(p, st, entries):
@@ -1963,8 +2322,9 @@ def outside_refusal(p, cwd=None, entry=None):
     """Extra refusals for a target outside the session-bound roots and the temp roots (#248): a
     path inside a .git directory, a repository or worktree root, the caller's working directory or
     one of its parents, and any absolute path of depth <= 3 (/a/b/c). #252: the root of a git clone
-    this session recorded (entry: its "created" entry, a real .git dir) is no refusal, nor a single
-    downloaded file of a "created" entry on a Windows drive."""
+    this session recorded (entry: its "created" entry, a real .git dir) is no refusal, nor a
+    "created" entry on a Windows drive (a single downloaded file, or #257 a directory the caller
+    proves with NTFS creation times)."""
     parts = [c for c in re.split(r"[\\/]", p) if c]
     if ".git" in parts:
         return "inside a .git directory (never deleted by the helper)"
@@ -1976,7 +2336,7 @@ def outside_refusal(p, cwd=None, entry=None):
     cwd = cwd or os.getcwd()
     if is_under(os.path.realpath(cwd), p):
         return "the working directory or one of its parents"
-    if win_drive_path(p) and not win_temp_root_of(p) and not (created and entry.get("type") == "file"):
+    if win_drive_path(p) and not win_temp_root_of(p) and not created:
         return ("on a Windows drive outside %TEMP%, C:\\Users\\Public and C:\\tmp (drvfs has no birth "
                 "time, so ownership cannot be proven there)")
     if not in_temp_root(p) and not win_temp_root_of(p) and len(parts) - (1 if NT else 0) <= 3:

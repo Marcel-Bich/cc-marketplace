@@ -762,7 +762,9 @@ def created_records(created, t0, t1, agent_id, calls):
     target] from pre, where top was missing). Each must now exist as a directory or regular file
     of this user, with a birth time inside the call window. On a Windows drive (drvfs has no birth
     time) a regular file counts when its change time lies inside the window (per-file fallback);
-    a directory there is recorded without a birth time and stays report-only. Never recorded:
+    a directory there is recorded without a birth time but with the call window ("call", #257),
+    which own-rm compares with NTFS creation times read on the Windows side; its ambiguity check
+    covers the whole window. Never recorded:
     ~/.claude*, the state and keep dirs, the session dirs, a symlink, a FUSE or network mount. A
     birth while another credo session had a tool call open that could have created the same path
     (could_create: it named the path, an ancestor or a descendant, or named nothing and runs in
@@ -799,9 +801,18 @@ def created_records(created, t0, t1, agent_id, calls):
                 continue
         elif not t0 <= bt <= t1 + 1:
             continue
-        rec = L.make_record(path, st, "Bash", "created", "created", agent_id,
-                            ambiguous_created(path, bt if bt is not None else st.st_ctime, calls), bt)
+        if bt is not None:
+            amb = ambiguous_created(path, bt, calls)
+        else:
+            # #257: no birth time (drvfs) - the moment of birth is unknown, so every other call
+            # open at any time in this call's window that could have made the path counts
+            amb = sorted({s for s, a, b, info in calls if a <= t1 + 1 and b >= t0 and could_create(info, path)})
+        rec = L.make_record(path, st, "Bash", "created", "created", agent_id, amb, bt)
         rec["created_by"] = g["kinds"][0]
+        if bt is None:
+            # #257: the creating call's window (WSL clock); own-rm checks the NTFS creation time
+            # of the created path read on the Windows side against it
+            rec["call"] = [round(t0, 3), round(t1, 3)]
         clones = sorted({os.path.join(path, os.path.relpath(c, top)) if c != top else path
                          for c in g["clones"] if L.is_under(c, top)})
         if clones:
