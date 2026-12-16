@@ -2,60 +2,34 @@ Consolidated changelog of all plugins in this marketplace. Newest first. Months 
 
 # 2026-12
 
-## dogma
-
-### v1
-
-#### v1.50
-
-##### v1.50.5
-
-###### Fixed
-
-- The bash guard no longer blocks a read-only call of dogma's own permission library: `source <dogma>/scripts/lib-permissions.sh && get_permission_mode "..." DOGMA-PERMISSIONS.md` (and the other read-only functions of that library) passes when the library is the installed one or a byte-identical copy and the command defines no function, alias or PATH of its own. The call must run in the same shell (a subshell or `$(...)` is fine, `bash -c` is not), the library path must contain a slash, and `unset` or a `DOGMA_DEBUG_LOG` setting in the command makes it a write again. Writing DOGMA-PERMISSIONS.md stays blocked, and so does an unknown command or script that receives it as an argument
-
-##### v1.50.4
-
-###### Fixed
-
-- The Bash guard no longer blocks credo's own plugin version resolver: `$(ls -d "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/plugins/cache/<marketplace>/<plugin>/*/ | sort -V | tail -1)`
-  (config dir quoted, unquoted or literal) followed by a literal `scripts/` or `hooks/` file is resolved at check
-  time to the newest installed version directory and then checked like a literal path; any other substitution
-  stays blocked
-
-##### v1.50.3
-
-###### Fixed
-
-- The default "Worktree files" list (`worktree-files.sh`) now also links `CLAUDE.local.md`,
-  so the private rules of a repo whose `CLAUDE.md` is a versioned team file reach new
-  worktrees; as for every entry, only when it exists in the main checkout and is ignored
-
-##### v1.50.2
-
-###### Changed
-
-- When the delete setting (`§0lgy`) asks for or denies a plain `rm`, `unlink` or `rmdir`, the message
-  names credo's cleanup helper (`credo-cleanup.py own-rm <literal path>`, with its resolved path) as
-  the way to delete the session's own material that is surely no longer needed; without credo the
-  message is unchanged. The helper itself stays no delete finding, also for targets in another
-  repository and after a `cd` there (#248).
-
-##### v1.50.1
-
-###### Fixed
-
-- The session-folder exemption for redirect truncations also knows the current Claude Code
-  scratchpad layout `/tmp/claude-<uid>/s/<id>/scratchpad` (`<id>` = first 8 bytes of
-  sha256 of the lowercased session id, big-endian, modulo 10^12, zero-padded to 12 digits, the
-  same derivation as credo). Before, a `>` into the session's own scratchpad in that layout fell
-  back to the delete setting (a false ask, a deny in an autonomous run). The older layout
-  `/tmp/claude-<uid>/<project>/<session_id>/scratchpad` keeps working; another session's pad or a
-  symlinked one still keeps the normal rules (#249).
-
 ## credo
 
 ### v0
+
+#### v0.105
+
+##### v0.105.0
+
+###### Changed
+
+- `/credo:self-restart` runs without a question in every session mode. New `run --auto`:
+  in autonomous mode it is announced at least 5 minutes ahead as before (ntfy + transcript
+  line, cancellable; the plain `run --announce 300` still works there). In interactive
+  modes (active, passive, none) the agent announces the restart in chat, then the worker
+  waits a cancellable window of at least 20 s (`--announce`, default 20, no ntfy push) and
+  restarts only once the tmux pane is idle with an empty input field and no dialog, Ask,
+  permission prompt or menu open (the existing pane guards, unchanged). Without a tmux pane
+  the input field cannot be checked, so interactive `--auto` is refused there and the agent
+  asks once and uses `--user-confirmed`. A plain `run` outside autonomous mode stays
+  refused (exit 3). `--no-background-work` stays required: a restart ends background work,
+  so it runs only once no own background subagent, shell or monitor is left.
+  `--user-confirmed` now means the user asked for the restart himself (no window). The
+  marker records `run_mode`.
+- The command execution classes (SessionStart knowledge text, `/credo:session-init`,
+  README) list `/credo:self-restart` in the "[A] no question in any mode" group with the
+  background-work caveat; only `/credo:self-compact` stays autonomous-only. The
+  self-reload fallback text (command doc and the woken-turn note) and the
+  session-autonomous skill follow the new rule.
 
 #### v0.104
 
@@ -865,6 +839,57 @@ Consolidated changelog of all plugins in this marketplace. Newest first. Months 
   auto-unblock applies
 - A blocker in `parked/*` now counts as not heading toward done: the SessionStart nudge
   lists the items moved into parked and the ones still waiting there
+
+## dogma
+
+### v1
+
+#### v1.50
+
+##### v1.50.5
+
+###### Fixed
+
+- The bash guard no longer blocks a read-only call of dogma's own permission library: `source <dogma>/scripts/lib-permissions.sh && get_permission_mode "..." DOGMA-PERMISSIONS.md` (and the other read-only functions of that library) passes when the library is the installed one or a byte-identical copy and the command defines no function, alias or PATH of its own. The call must run in the same shell (a subshell or `$(...)` is fine, `bash -c` is not), the library path must contain a slash, and `unset` or a `DOGMA_DEBUG_LOG` setting in the command makes it a write again. Writing DOGMA-PERMISSIONS.md stays blocked, and so does an unknown command or script that receives it as an argument
+
+##### v1.50.4
+
+###### Fixed
+
+- The Bash guard no longer blocks credo's own plugin version resolver: `$(ls -d "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/plugins/cache/<marketplace>/<plugin>/*/ | sort -V | tail -1)`
+  (config dir quoted, unquoted or literal) followed by a literal `scripts/` or `hooks/` file is resolved at check
+  time to the newest installed version directory and then checked like a literal path; any other substitution
+  stays blocked
+
+##### v1.50.3
+
+###### Fixed
+
+- The default "Worktree files" list (`worktree-files.sh`) now also links `CLAUDE.local.md`,
+  so the private rules of a repo whose `CLAUDE.md` is a versioned team file reach new
+  worktrees; as for every entry, only when it exists in the main checkout and is ignored
+
+##### v1.50.2
+
+###### Changed
+
+- When the delete setting (`§0lgy`) asks for or denies a plain `rm`, `unlink` or `rmdir`, the message
+  names credo's cleanup helper (`credo-cleanup.py own-rm <literal path>`, with its resolved path) as
+  the way to delete the session's own material that is surely no longer needed; without credo the
+  message is unchanged. The helper itself stays no delete finding, also for targets in another
+  repository and after a `cd` there (#248).
+
+##### v1.50.1
+
+###### Fixed
+
+- The session-folder exemption for redirect truncations also knows the current Claude Code
+  scratchpad layout `/tmp/claude-<uid>/s/<id>/scratchpad` (`<id>` = first 8 bytes of
+  sha256 of the lowercased session id, big-endian, modulo 10^12, zero-padded to 12 digits, the
+  same derivation as credo). Before, a `>` into the session's own scratchpad in that layout fell
+  back to the delete setting (a false ask, a deny in an autonomous run). The older layout
+  `/tmp/claude-<uid>/<project>/<session_id>/scratchpad` keeps working; another session's pad or a
+  symlinked one still keeps the normal rules (#249).
 
 ## hydra
 
