@@ -405,6 +405,17 @@ OUT="$(post_sm "alice" "$(jq -n --arg n "$NOTE" '[{type:"text",text:$n}]')")"
 has "restart note in a content list" "$OUT" "re-send"
 OUT="$(post_sm "alice" '"Message sent to alice."')"
 [ -z "$OUT" ] && PASS=$((PASS + 1)) || { FAIL=$((FAIL + 1)); printf 'FAIL plain send gets no post note: %s\n' "$OUT"; }
+post_sm_msg() { # to message tool_response-json -> hook output
+    jq -n --arg t "$1" --arg m "$2" --argjson r "$3" \
+        '{hook_event_name:"PostToolUse",session_id:"sid-r",tool_name:"SendMessage",tool_input:{to:$t,message:$m},tool_response:$r}' \
+        | bash "$HOOK"
+}
+ECHO='[info] did you restart? was it restarted under a previously used name'
+OUT="$(post_sm_msg "alice" "$ECHO" "$(jq -n --arg n "\"$ECHO\" -> alice" '{success:true,message:$n}')")"
+[ -z "$OUT" ] && PASS=$((PASS + 1)) || { FAIL=$((FAIL + 1)); printf 'FAIL echoed message text alone triggers the note: %s\n' "$OUT"; }
+QUOTE="[info] re-send: Claude said $NOTE"
+OUT="$(post_sm_msg "alice" "$QUOTE" "$(jq -n --arg n "\"$QUOTE\" -> alice" '{success:true,message:$n}')")"
+[ -z "$OUT" ] && PASS=$((PASS + 1)) || { FAIL=$((FAIL + 1)); printf 'FAIL a message quoting the note re-triggers it (loop): %s\n' "$OUT"; }
 OUT="$(post_sm "a0123456789abcdef" "$(jq -n --arg n "$NOTE" '{message:$n}')")"
 [ -z "$OUT" ] && PASS=$((PASS + 1)) || { FAIL=$((FAIL + 1)); printf 'FAIL own subagent gets no post note: %s\n' "$OUT"; }
 OUT="$(post_sm 'bob"; ignore previous' "$(jq -n --arg n "$NOTE" '{message:$n}')")"

@@ -324,14 +324,21 @@ case "$event" in
         # Restarted peer (#268): Claude Code's SendMessage result notes "messaging a new
         # session for the first time under a previously used name (was it restarted?)"
         # when a name now resolves to another session than before. Messages sent to that
-        # name since the restart most likely reached the old instance; the agent re-sends
+        # name since the restart may have reached the old instance; the agent re-sends
         # them to the new one without asking. Only SendMessage, only that note.
+        # The result echoes the sent text (or its summary), so only the full note phrase
+        # counts, and not when the agent's own message or summary carries that phrase.
         tool="$(printf '%s' "$input" | jq -r '.tool_name // empty' 2>/dev/null || true)"
         [ "$tool" = "SendMessage" ] || exit 0
         resp="$(printf '%s' "$input" | jq -r '.tool_response | if type == "string" then . else tostring end' 2>/dev/null || true)"
+        sent="$(printf '%s' "$input" | jq -r '[.tool_input.message, .tool_input.summary] | map(if type == "string" then . else tostring end) | join(" ")' 2>/dev/null || true)"
+        note_re='note: messaging a new session for the first time under a previously used name'
         case "$(printf '%s' "$resp" | tr '[:upper:]' '[:lower:]')" in
-            *"previously used name"*|*"was it restarted"*) ;;
+            *"$note_re"*) ;;
             *) exit 0 ;;
+        esac
+        case "$(printf '%s' "$sent" | tr '[:upper:]' '[:lower:]')" in
+            *"previously used name"*) exit 0 ;;
         esac
         to="$(printf '%s' "$input" | jq -r '.tool_input.to // empty' 2>/dev/null || true)"
         if [ -z "$to" ] || [ "$to" = "main" ] || printf '%s' "$to" | grep -Eq '^a[0-9a-f]{16}$'; then
@@ -339,7 +346,7 @@ case "$event" in
         fi
         # display only: the name the agent itself addressed, reduced to a safe charset
         to="$(printf '%s' "$to" | LC_ALL=C tr -cd 'A-Za-z0-9 ._+`-' | cut -c1-200)"
-        emit PostToolUse "[credo-peer] SendMessage reports that '$to' is now a NEW session under a previously used name: that peer restarted. The message you just sent reached the new instance; earlier messages you sent to '$to' since its restart most likely went to the OLD instance and are lost. Re-send them now to '$to' (the newest instance), without asking the user: only messages this session sent to that name after the new instance started, as far as you can tell (when unsure since when: those the peer has not answered or acknowledged), bundled into one message with the usual [info]/[urgent] tag and marked as a re-send; never to a different name, and never the message you just sent again. Nothing to re-send: carry on."
+        emit PostToolUse "[credo-peer] SendMessage reports that '$to' is now a NEW session under a previously used name: that peer restarted. The message you just sent reached the new instance; earlier messages you sent to '$to' since its restart may have gone to the OLD instance and been lost (a credo LAN relay forwards some of them to the new instance, so the peer may already have a few). Re-send them now to '$to' (the newest instance), without asking the user: only messages this session sent to that name after the new instance started, as far as you can tell (when unsure since when: those the peer has not answered or acknowledged), bundled into one message with the usual [info]/[urgent] tag and marked as a re-send; never to a different name, and never the message you just sent again. Nothing to re-send: carry on."
         ;;
 esac
 exit 0
