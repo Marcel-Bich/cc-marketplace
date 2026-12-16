@@ -14,7 +14,11 @@
 #      In a git repo whose optimisation-audit opt-in is due (never answered, or
 #      "later" a while ago: credo-optimize-state.sh optin-due), the same Ask round also asks whether the
 #      optimisation audit is wanted (the recurring returner offer itself lives in
-#      credo-optimize-hook.sh).
+#      credo-optimize-hook.sh). While the project config sets neither preset nor
+#      preset_onboarded (credo-preset.sh ask-due), the same round also asks for the
+#      model preset, with the overview of credo-preset.sh describe --all; the answer
+#      is stored by credo-preset.sh set <name> or keep. Both helpers run only on this
+#      ASK path, never on an ordinary start.
 #
 #   2. KNOWLEDGE (re-feed after every reset). Once credo is ACTIVE for the
 #      session, re-inject the full credo command + skill list on every
@@ -299,6 +303,37 @@ Skip this question if the user chose No for credo."
     fi
 fi
 
+# --- model preset question (asked together with the credo decision, #266) -----
+# Only on the path that really emits the ASK below (decision open, human-present
+# startup/clear, not autonomous), and only while the project config sets neither
+# preset nor preset_onboarded (credo-preset.sh ask-due reads that one file). The
+# overview comes from credo-preset.sh describe --all, generated from the preset data;
+# that python call runs only here, never on an ordinary start.
+PRESET_ASK=""
+_ask_path=false
+if [[ "$active" != true && "$decision" != "declined" && "$dir_decision" != "declined" \
+      && "$mode" != "autonomous" && "$ask_enabled" == true ]]; then
+    case "$source" in startup|clear) _ask_path=true ;; esac
+fi
+if [[ "$_ask_path" == true && -x "$PRESET_SCRIPT" ]] \
+    && CREDO_SESSION_ID="$session_id" "$PRESET_SCRIPT" ask-due >/dev/null 2>&1; then
+    _preset_overview="$(CREDO_SESSION_ID="$session_id" "$PRESET_SCRIPT" describe --all 2>/dev/null)" || _preset_overview=""
+    _preset_cur="$(printf '%s\n' "$_preset_overview" | sed -n '1s/^current preset: \([^ ]*\).*/\1/p')"
+    if [[ -n "$_preset_cur" ]]; then
+        PRESET_ASK="
+
+In the same AskUserQuestion round, add one more question: which model preset should credo use for the subagents of this project (keep the current one or pick another)? Put this overview into the reminder text you show before the Ask call (it is generated from the preset definitions; keep names, models, efforts and numbers exactly, translate only the prose into the user's language):
+
+${_preset_overview}
+
+Options: \"Keep ${_preset_cur}\" first, then the other presets of the overview (at most four options in total; the user can type any other preset name). Apply the answer only if the user opted in to credo (Active or Passive), after the pin step, so it lands in the pinned project's .credo/config:
+- Keep -> run \`\"${PRESET_SCRIPT}\" keep\` (records the answer, the current preset stays)
+- another preset -> run \`\"${PRESET_SCRIPT}\" set <name>\` (writes preset: <name> into the project config)
+Subagents use a new preset right away, its main-agent prompt from the next session start or /compact. The question is never asked again for this project once answered; /credo:setup can change it any time.
+Skip this question if the user chose No for credo."
+    fi
+fi
+
 # --- ASK block (credo decision still open) ---
 read -r -d '' ASK <<K
 [credo] The credo workflow is available but NOT yet activated for this session. Before doing anything else, ask the user via the AskUserQuestion tool HOW to work this session (a mode choice, not a plain yes/no). First show this short reminder to the user (render each slash-command in code-style so they read as commands):
@@ -320,7 +355,7 @@ After the user picks Active or Passive (opting in), also pin the credo project t
 1. Run /credo:project with no argument to show the currently resolved target and whether the cwd is a hub.
 2. Ask via AskUserQuestion which repo credo should target this session. If the current directory is a git repo (git rev-parse --show-toplevel succeeds), offer its top-level path as the default option AND an option to enter a different target path. If the cwd is NOT a git repo, ask only for the target repo path (no cwd default).
 3. Pin the chosen repo with /credo:project <absolute path>, then confirm the resolved target.
-Skip this pin step if the user chose No.${OPTIMIZE_ASK}
+Skip this pin step if the user chose No.${OPTIMIZE_ASK}${PRESET_ASK}
 
 Do NOT offer autonomous as a selectable option - only mention it can be turned on anytime via /credo:session-autonomous. Do NOT ask this in autonomous/unattended work. This is a one-time setup question - handle it first, then continue with the user's request.
 K

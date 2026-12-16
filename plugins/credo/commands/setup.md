@@ -199,15 +199,15 @@ Record the answer with `"${CLAUDE_PLUGIN_ROOT}/scripts/credo-optimize-state.sh" 
 
 ## Step 2d: Model Preset (Recommended)
 
-credo chooses the model and effort for every subagent from a model preset. Skip this step when `"${CLAUDE_PLUGIN_ROOT}/scripts/credo-config.sh" source preset` prints `global:` or `project:` (a preset is already chosen; offer a change only if the user asks). An empty result (exit 3, the key is unset) means nothing is chosen yet, so balanced applies and the menu is shown.
+credo chooses the model and effort for every subagent from a model preset. This is the same question the SessionStart onboarding asks; running setup asks it again even when it was answered before. `"${CLAUDE_PLUGIN_ROOT}/scripts/credo-config.sh" source preset` tells where the current preset comes from: `global:` or `project:` means a preset is already chosen, so "keep the current one" is the recommended option; an empty result (exit 3, the key is unset) means nothing is chosen yet, so balanced applies and `balanced` is the recommended option.
 
-1. Present the setup text below to the user, in the user's configured language (German when the user's language is German). Keep the preset names, model ids, effort values, YAML keys, command names and the author's experience quotes exactly as written; translate only the surrounding prose.
-2. Ask the choice with AskUserQuestion: `quality`, `balanced` (recommended), `budget`, or `custom` (the user describes it). In the same round ask where it applies: `global` (all projects, `~/.claude/credo/config`) or `this project only` (`.credo/config`).
-3. For a built-in preset, write `preset: <name>` into the chosen config file: replace an existing `preset:` line or append it (the shipped template has none). For a custom preset, first confirm the description with the user, then write it under `presets:` in the chosen file (insert it below an existing `presets:` line, or append a `presets:` block). Use the flow or block syntax of the built-in presets (`templates/presets.default.yaml`); never duplicate a top-level key.
+1. Run `"${CLAUDE_PLUGIN_ROOT}/scripts/credo-preset.sh" describe --all`. It prints the current preset and where it is set, then per preset the main-agent recommendation, model/effort per role (explore, build, review, hard) with the escalation rungs and a rough subagent cost relative to the cheapest preset, generated from the preset definitions. Present that output plus the setup text below to the user, in the user's configured language (German when the user's language is German). Keep the preset names, model ids and aliases, effort values, numbers, YAML keys, command names and the author's experience quotes exactly as written; translate only the surrounding prose. Never retype the preset data by hand.
+2. Ask the choice with AskUserQuestion: keep the current preset, `quality`, `balanced` (recommended), `budget`, or `custom` (the user describes it). In the same round ask where it applies: `global` (all projects, `~/.claude/credo/config`) or `this project only` (`.credo/config`).
+3. This project only, built-in or existing preset: run `"${CLAUDE_PLUGIN_ROOT}/scripts/credo-preset.sh" set <name>` (writes `preset: <name>` into the project config, creating `.credo/` when missing), or `... keep` for "keep the current one" (records `preset_onboarded: kept`, so the onboarding never asks again). Global: write `preset: <name>` into `~/.claude/credo/config` (replace an existing `preset:` line or append it; the shipped template has none). For a custom preset, first confirm the description with the user, then write it under `presets:` in the chosen file (insert it below an existing `presets:` line, or append a `presets:` block). Use the flow or block syntax of the built-in presets (`templates/presets.default.yaml`); never duplicate a top-level key.
 4. Verify with `"${CLAUDE_PLUGIN_ROOT}/scripts/credo-preset.sh" show <name>`. Show any warning to the user and fix the entry until the helper reports none. Then `"${CLAUDE_PLUGIN_ROOT}/scripts/credo-preset.sh" active` must print the chosen name.
 5. Tell the user that the main-agent prompt reaches the main agent at the next SessionStart or after `/compact`; subagents use the preset right away.
 
-Setup text (present it as described in step 1):
+Setup text (present it together with the `describe --all` output as described in step 1):
 
 ```text
 Model presets
@@ -215,36 +215,19 @@ Model presets
 credo picks the model and effort for every subagent from a preset. Your main
 model is your own choice (set it with /model and /effort); each preset only
 recommends one. The presets come from extensive tests on real production
-problems. Below each one you find the author's own experience with it.
+problems. The overview above shows each preset's models, efforts, escalation
+rungs and rough cost; below you find the author's own experience with each.
 
-1) quality - state-of-the-art results
-   mainagent (recommended): claude-opus-5-5 / medium
-   explore: claude-haiku-5-5 / xhigh or claude-opus-5-5 / medium
-   build, review, hard: claude-opus-5-5 / medium
-   min-allowed: claude-haiku-5-5 / xhigh
+quality - state-of-the-art results
    For every project where quality has the highest priority.
    Author's experience: "I rarely use it myself because it is expensive."
 
-2) balanced - the default
-   mainagent (recommended): claude-opus-5-5 / medium
-   explore: claude-haiku-5-5, effort from low to xhigh
-   build: claude-haiku-5-5 / xhigh (4 attempts), claude-opus-5-5 / medium
-          (2 attempts), claude-haiku-5-5 / xhigh (4 attempts), then
-          claude-opus-5-5 / medium until done
-   review: claude-haiku-5-5 / xhigh
-   hard: claude-haiku-5-5 / xhigh (2 attempts), then claude-opus-5-5 / medium
-         (up to 5 attempts), then back to you
+balanced - the default
    Recommended for basically every project.
    Author's experience: "My own standard when I run only a few parallel
    sessions (about 1-3)."
 
-3) budget - save tokens, still good results
-   mainagent (recommended): claude-haiku-5-5 / xhigh
-   explore: claude-haiku-5-5, effort from low to high
-   build: claude-haiku-5-5 / xhigh
-   review: claude-haiku-5-5, effort from medium to xhigh
-   hard: claude-haiku-5-5 / xhigh (3 attempts), then claude-opus-5-5 / medium
-         (1 attempt), then back to you
+budget - save tokens, still good results
    Recommended for simple projects.
    Author's experience: "I use it for many parallel sessions (4 or more),
    otherwise the weekly limit burns too fast."

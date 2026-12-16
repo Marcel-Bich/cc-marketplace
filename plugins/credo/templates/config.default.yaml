@@ -36,6 +36,9 @@ task_backend: credo
 # not change your own /model and /effort.
 # The line stays commented out: no preset line means balanced, and a fresh global
 # config then shows the setup preset menu. /credo:setup writes the line once you choose.
+# The first-time credo onboarding asks per project and stores the answer in that
+# project's .credo/config: preset: <name>, or preset_onboarded: kept when the current
+# preset was kept (scripts/credo-preset.sh set / keep; never asked again after that).
 # preset: balanced
 # presets:            # custom preset example (same schema as the built-in ones)
 #   my-mix:
