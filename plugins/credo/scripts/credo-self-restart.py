@@ -7,19 +7,25 @@ Subcommands
 -----------
   check  (default) dry run: gather and validate everything, print the plan, change
          nothing. Exit 1 with a clear reason when a precondition fails.
-  run --no-background-work [--user-confirmed] [--announce SECONDS] [--update]
+  run --no-background-work [--auto | --user-confirmed] [--announce SECONDS] [--update]
       [--reason TEXT] [--delay SECONDS] [--method M]
          BACKGROUND GUARD (exit 3, nothing started): --no-background-work is required;
          the agent passes it only after it checked itself that none of its own
          background subagents, background shells / monitors or pending task
          notifications are still running (a restart would kill them).
-         OWNER RULE GUARD first: run refuses (exit 3, nothing started) unless
-           a) --user-confirmed: the user said yes via the Ask tool in this
-              interactive session (never pass it without that answer), or
-           b) the credo session mode of THIS session is "autonomous" and
-              --announce is >= 300 seconds (default 300 when not user-confirmed).
-         An unannounced restart outside autonomous mode could discard a prompt the
-         user is typing. Then it validates exactly like check. On failure: nothing
+         OWNER RULE GUARD first (item #270: no question in any mode): run refuses
+         (exit 3, nothing started) unless
+           a) the credo session mode of THIS session is "autonomous" (with or without
+              --auto) and --announce is >= 300 seconds (default 300), or
+           b) --auto in an interactive mode (active, passive, none): the agent
+              announced the restart in chat; --announce is >= 20 seconds (default
+              20, a cancellable window, no ntfy push) and the relaunch method is tmux,
+              so the worker can check the input field is empty before it stops the
+              session (other methods are refused), or
+           c) --user-confirmed: the user asked for the restart himself (typed the
+              command or said yes); announce default 0.
+         A plain run outside autonomous mode is refused (pass --auto). Then it
+         validates exactly like check. On failure: nothing
          is stopped, an ntfy push is sent (when configured) and the exit code is 1.
          Before the worker is spawned the session scratchpad is snapshot into
          .credo/process/runtime/ (credo_runtime.py keep, copies only; --scratchpad DIR
@@ -75,7 +81,8 @@ CREDO_SELF_RESTART_NTFY_URL ("off" or a full URL), CREDO_SELF_RESTART_OWN_MARKET
 CREDO_SELF_RESTART_STOP_TIMEOUT, CREDO_SELF_RESTART_SIGNAL_PAUSE, CREDO_SELF_RESTART_KEY_PAUSE,
 CREDO_SELF_RESTART_CMD_TIMEOUT, CREDO_SELF_RESTART_CONFIG_SH,
 CREDO_SELF_RESTART_MIN_ANNOUNCE (TEST-ONLY: scales the 300 s autonomous minimum down;
-never set it in a real session). The credo session mode is read from
+never set it in a real session), CREDO_SELF_RESTART_INTERACTIVE_ANNOUNCE (TEST-ONLY:
+scales the 20 s interactive window down; never set it in a real session). The credo session mode is read from
 ${CREDO_SESSION_MODES_DIR:-<configdir>/credo/session-modes}/<session id>, the same file
 hooks/session-mode-set.sh writes; missing/unreadable = not autonomous.
 
@@ -108,6 +115,9 @@ DEFAULT_MARKETPLACE = "marcel-bich-claude-marketplace"
 PROMPT_TAG = "[credo-self-restart]"
 # Owner rule: an autonomous self-restart is announced at least this long ahead.
 MIN_ANNOUNCE = 300.0
+# Owner decision (item #270, Q472): interactive modes restart without an Ask after a
+# chat announcement and a cancellable window of at least this many seconds.
+INTERACTIVE_ANNOUNCE = 20.0
 EXIT_GUARD = 3
 # Background rule: the agent's own knowledge is the primary gate (a restart kills its
 # background subagents and shells); the pane footer check is only an extra guard.
@@ -775,24 +785,51 @@ def fmt_duration(seconds):
     return "%s second%s" % (fmt_num(s), "" if s == 1 else "s")
 
 
-def owner_guard(plan, user_confirmed, announce):
-    """(announce_seconds, error). Owner rule: without the user's explicit Ask-tool yes
-    (--user-confirmed) a self-restart is only allowed in credo autonomous mode and
-    only with an announcement of at least min_announce() seconds."""
+def interactive_announce():
+    """20 s; CREDO_SELF_RESTART_INTERACTIVE_ANNOUNCE is a TEST-ONLY override."""
+    return max(0.0, env_float("CREDO_SELF_RESTART_INTERACTIVE_ANNOUNCE", INTERACTIVE_ANNOUNCE))
+
+
+def owner_guard(plan, user_confirmed, announce, auto=False):
+    """(announce_seconds, error). Owner rule (item #270): no question in any mode.
+    --user-confirmed: the user asked for the restart himself (default announce 0).
+    --auto in autonomous mode, or a plain run there: announce >= min_announce().
+    --auto in an interactive mode: the agent announces it in chat, the worker waits a
+    cancellable window >= interactive_announce() and then the tmux pane guard (idle,
+    empty input field, no dialog); without a tmux pane to check it is refused.
+    A plain run outside autonomous mode is refused (pass --auto)."""
     if announce is not None and announce < 0:
         return None, "--announce must not be negative"
     if user_confirmed:
         return (announce if announce is not None else 0.0), None
-    minimum = min_announce()
-    announce = minimum if announce is None else announce
     mode = plan.get("credo_mode")
     if mode != "autonomous":
-        return None, (
-            "refused by the owner rule: the credo session mode of session %s is %s, not "
-            "autonomous. Outside autonomous mode a self-restart needs the user's explicit "
-            "yes via the Ask tool first (an unannounced restart could discard a prompt "
-            "the user is typing); only after that yes run again with --user-confirmed."
-            % (plan.get("session_id") or "?", "'%s'" % mode if mode else "not set"))
+        if not auto:
+            return None, (
+                "refused by the owner rule: the credo session mode of session %s is %s, "
+                "not autonomous. Outside autonomous mode run with --auto: announce the "
+                "restart in chat first; the worker then waits a cancellable window of at "
+                "least %s and restarts only once the pane is idle with an empty input "
+                "field and no dialog open."
+                % (plan.get("session_id") or "?", "'%s'" % mode if mode else "not set",
+                   fmt_duration(interactive_announce())))
+        if plan.get("method") != "tmux":
+            return None, (
+                "refused by the owner rule: --auto outside autonomous mode needs the tmux "
+                "method, because only there the worker can check that the input field is "
+                "empty before it stops the session (method here: %s). Ask the user and "
+                "run with --user-confirmed after an explicit yes instead."
+                % (plan.get("method") or "none"))
+        minimum = interactive_announce()
+        announce = minimum if announce is None else announce
+        if announce < minimum:
+            return None, (
+                "refused by the owner rule: an interactive self-restart keeps a cancel "
+                "window of at least %s (--announce %s or more, got %s)"
+                % (fmt_duration(minimum), fmt_num(minimum), fmt_num(announce)))
+        return announce, None
+    minimum = min_announce()
+    announce = minimum if announce is None else announce
     if announce < minimum:
         return None, (
             "refused by the owner rule: an autonomous self-restart must be announced at "
@@ -1545,11 +1582,16 @@ def print_plan(plan, errors):
     p("  dialog guard: %s" % guard_kind(plan.get("method_details")))
     p("  permission:   %s" % plan.get("permission_note", "-"))
     if plan.get("credo_mode") == "autonomous":
-        p("  owner rule:   credo mode autonomous -> run allowed with --announce >= %d "
-          "(ntfy + message, cancellable)" % int(min_announce()))
+        p("  owner rule:   credo mode autonomous -> run --auto, no question, with "
+          "--announce >= %d (ntfy + message, cancellable)" % int(min_announce()))
+    elif plan.get("method") == "tmux":
+        p("  owner rule:   credo mode %s -> run --auto, no question: announce it in chat, "
+          "cancel window >= %d s, then restart once the input field is empty"
+          % (plan.get("credo_mode") or "not set", int(interactive_announce())))
     else:
-        p("  owner rule:   credo mode %s -> run only after the user's explicit yes via "
-          "the Ask tool, with --user-confirmed" % (plan.get("credo_mode") or "not set"))
+        p("  owner rule:   credo mode %s, no tmux pane to check the input field -> ask "
+          "the user, run --user-confirmed only after an explicit yes"
+          % (plan.get("credo_mode") or "not set"))
     if plan.get("relaunch_argv_template"):
         p("  relaunch:     %s" % " ".join(shlex.quote(a)
                                           for a in plan["relaunch_argv_template"]))
@@ -1630,7 +1672,7 @@ def write_marker(plan, status, extra=None):
     data = {"session_id": plan.get("session_id"), "started": plan.get("started"),
             "reason": plan.get("reason"), "status": status, "updated": now_iso(),
             "scheduled": plan.get("scheduled"), "announce": plan.get("announce"),
-            "user_confirmed": plan.get("user_confirmed"),
+            "user_confirmed": plan.get("user_confirmed"), "run_mode": plan.get("run_mode"),
             "worker_pid": plan.get("worker_pid")}
     if extra:
         data.update(extra)
@@ -1944,7 +1986,7 @@ def save_scratchpad(plan, scratchpad=None):
 
 def cmd_run(args):
     plan, errors = gather(args)
-    announce, gerr = owner_guard(plan, args.user_confirmed, args.announce)
+    announce, gerr = owner_guard(plan, args.user_confirmed, args.announce, args.auto)
     if gerr:
         print("REFUSED: %s" % gerr)
         print("Nothing was started.")
@@ -1974,6 +2016,9 @@ def cmd_run(args):
     plan["started"] = now_iso()
     plan["announce"] = announce
     plan["user_confirmed"] = bool(args.user_confirmed)
+    plan["run_mode"] = ("user-confirmed" if args.user_confirmed
+                        else "auto" if args.auto else "announce")
+    interactive = plan["run_mode"] == "auto" and plan.get("credo_mode") != "autonomous"
     plan["scheduled"] = datetime.datetime.fromtimestamp(
         t0 + announce + max(0.0, plan["delay"] or 0)).astimezone().isoformat(
             timespec="seconds")
@@ -1989,10 +2034,16 @@ def cmd_run(args):
         when = fmt_duration(announce)
         print("Self-restart scheduled in %s (reason: %s). Cancel: %s"
               % (when, plan["reason"], cancel_hint()))
-        ntfy("credo self-restart in %s" % when,
-             "Session %s restarts at %s (reason: %s). Cancel: %s"
-             % (plan["session_id"], plan["scheduled"], plan["reason"], cancel_hint()),
-             plan["config_dir"], plan["config_explicit"])
+        if interactive:
+            # the user is at the keyboard: the chat announcement replaces the push
+            print("Tell the user in chat now: the session restarts in %s once the input "
+                  "field is empty (reason: %s); they can cancel it with: %s"
+                  % (when, plan["reason"], cancel_hint()))
+        else:
+            ntfy("credo self-restart in %s" % when,
+                 "Session %s restarts at %s (reason: %s). Cancel: %s"
+                 % (plan["session_id"], plan["scheduled"], plan["reason"], cancel_hint()),
+                 plan["config_dir"], plan["config_explicit"])
     print("credo self-restart: worker %d detached; session %s will stop at %s (in ~%ss), "
           "then relaunch via %s. Log: %s" % (
               wpid, plan["session_id"], plan["scheduled"],
@@ -2076,12 +2127,17 @@ def main(argv=None):
     ap = argparse.ArgumentParser(prog="credo-self-restart.py")
     ap.add_argument("action", nargs="?", default="check",
                     choices=("check", "run", "cancel", "status"))
+    ap.add_argument("--auto", action="store_true",
+                    help="run without a question in every session mode (autonomous: "
+                         "announce >= 300 s; interactive: announce in chat, cancel window "
+                         ">= 20 s, then the tmux pane guard)")
     ap.add_argument("--user-confirmed", action="store_true",
-                    help="the user said yes via the Ask tool in this interactive "
-                         "session; never pass it without that answer")
+                    help="the user asked for the restart himself (e.g. typed the command "
+                         "or said yes); no announce by default")
     ap.add_argument("--announce", type=float, default=None,
                     help="seconds to announce before stopping (autonomous: >= 300, "
-                         "default 300; with --user-confirmed default 0)")
+                         "default 300; interactive --auto: >= 20, default 20; with "
+                         "--user-confirmed default 0)")
     ap.add_argument("--no-background-work", action="store_true",
                     help="required for run: pass it only after you checked yourself that "
                          "none of your own background subagents, background shells / "

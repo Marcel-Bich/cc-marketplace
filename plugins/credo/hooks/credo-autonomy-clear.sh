@@ -158,7 +158,7 @@ self_wake_note() { # kind update compact_done is_dot
     else
         head="[credo-self-reload] A /credo:self-reload just finished (it typed /reload-plugins and /reload-skills).${2:+ Plugin update: $2.} This prompt is a real message - handle it normally, then check whether the reload was enough"
     fi
-    printf '%s' "$head ($check); also confirm the command, skill or hook you expected from the update is listed. Enough -> continue where you left off. Not enough -> fall back to the full restart /credo:self-restart --update (cc-up) under its owner rule (autonomous: run --announce 300 --no-background-work --update; interactive: ask once via the Ask tool, then run --user-confirmed --no-background-work --update)."
+    printf '%s' "$head ($check); also confirm the command, skill or hook you expected from the update is listed. Enough -> continue where you left off. Not enough -> fall back to the full restart /credo:self-restart --update (cc-up) under its owner rule, no question in any mode, once no own background work is left (autonomous: run --auto --announce 300 --no-background-work --update; interactive: announce it in chat, then run --auto --no-background-work --update - 20 s cancel window, restart only once the input field is empty)."
 }
 emit_self_wake() {
     [ -n "$SELF_WAKE_NOTE" ] || return 0
