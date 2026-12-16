@@ -1585,16 +1585,17 @@ print("ok", why, sorted(res["entries"]) if res else None, round(res["anchor"][0]
 for name, raw, rc in (("count", ok.replace(b"END\t3", b"END\t4"), 0), ("dotdot", ok.replace(b"sub\\f.bin", b"..\\f.bin"), 0),
                       ("slash", ok.replace(b"sub\\f.bin", b"sub/f.bin"), 0), ("noanchor", ok.replace(b"ANCHOR", b"ANCHR"), 0),
                       ("dup", ok.replace(b"\tsub\n", b"\tsub\\f.bin\n"), 0), ("utf", b"\xff\xfe", 0),
-                      ("err", b"ERR\tAccess denied\n", 3), ("crlf", ok.replace(b"\n", b"\r\n"), 0)):
+                      ("err", b"ERR\tAccess denied\n", 3), ("crlf", ok.replace(b"\n", b"\r\n"), 0),
+                      ("tdot", ok.replace(b"sub\\f.bin", b"sub\\f."), 0), ("tspace", ok.replace(b"\tsub\n", b"\tsub \n"), 0)):
     res, why = L.parse_win_times(raw, rc, "/mnt/c/G/x", "C:\\G\\x", 1.0, 2.0)
     print(name, "listing" if res else why)
-for p in ("/mnt/c/Games/m", "/mnt/d/a b/c", "/mnt/c/a:b", "/mnt/c/a\\b", "/home/x", "/mnt/cc/x"):
+for p in ("/mnt/c/Games/m", "/mnt/d/a b/c", "/mnt/c/a:b", "/mnt/c/a\\b", "/home/x", "/mnt/cc/x", "/mnt/c/G/m.", "/mnt/c/G /m"):
     print("map", p, L.win_path_of(p))
 print("call", L.valid_call_window([1.0, 2.0]), L.valid_call_window([2.0, 1.0]), L.valid_call_window(None), L.valid_call_window([True, 2]))
 EOF
 o="$(python3 -I "$PW" "$SCRIPT_DIR")"
 contains "parser: a complete listing" "ok None ['/mnt/c/G/x', '/mnt/c/G/x/sub', '/mnt/c/G/x/sub/f.bin'] 0.0" "$o"
-for name in count dotdot slash noanchor dup utf; do
+for name in count dotdot slash noanchor dup utf tdot tspace; do
     contains "parser refuses: $name" "$name Windows side gave an unreadable listing" "$o"
 done
 contains "parser: a failed call with its error" "err Windows side failed (exit 3): Access denied" "$o"
@@ -1605,6 +1606,8 @@ contains "map: a colon (drvfs escapes it) is refused" "map /mnt/c/a:b None" "$o"
 contains "map: a backslash in a name is refused" 'map /mnt/c/a\b None' "$o"
 contains "map: no drive path" "map /home/x None" "$o"
 contains "map: no drive letter" "map /mnt/cc/x None" "$o"
+contains "map: a trailing dot (Win32 strips it) is refused" "map /mnt/c/G/m. None" "$o"
+contains "map: a trailing space (Win32 strips it) is refused" "map /mnt/c/G /m None" "$o"
 contains "call window validation" "call True False False False" "$o"
 unset CREDO_TEST_OV_EXTRA
 # the leftover hint: one line when own leftovers outside the temp dirs reach the threshold,

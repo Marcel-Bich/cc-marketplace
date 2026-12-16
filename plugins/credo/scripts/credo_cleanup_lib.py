@@ -1906,7 +1906,9 @@ WIN_CTIMES_PS1 = os.path.join(os.path.dirname(os.path.abspath(__file__)), "credo
 def win_path_of(p):
     """C:\\x\\y for <drvfs root>/c/x/y, else None. None as well for a name drvfs would store
     escaped on NTFS (\\ : * ? " < > | or a control character): its Windows name differs, so it
-    could never be matched (refused)."""
+    could never be matched (refused). A name ending in a dot or a space is refused too: Windows
+    PowerShell (.NET Framework) strips those from every path it opens, so it would read another
+    entry's creation time."""
     if not win_drive_path(p):
         return None
     root = strip_sep(ov("drvfs_root") or "/mnt")
@@ -1914,9 +1916,15 @@ def win_path_of(p):
     if not m:
         return None
     tail = m.group(2) or "/"
-    if _WIN_BAD_CHARS.search(tail):
+    if _WIN_BAD_CHARS.search(tail) or any(_win_trailing(c) for c in tail.split("/")):
         return None
     return m.group(1).upper() + ":" + tail.replace("/", "\\")
+
+
+def _win_trailing(name):
+    """True for a name Win32 path normalization changes (a trailing dot or space, "." and ".."
+    included): .NET Framework would open another entry than the one listed."""
+    return bool(name) and name[-1] in ". "
 
 
 def valid_call_window(call):
@@ -2081,7 +2089,7 @@ def parse_win_times(raw, rc, p, wp, t_a, t_b):
                 out["anchor"] = (_ft_epoch(int(f[1])), int(f[2]))
             elif f[0] == "E" and len(f) == 4:
                 rel = f[3]
-                if rel and (rel.startswith("\\") or "/" in rel or any(c in ("", ".", "..") for c in rel.split("\\"))):
+                if rel and (rel.startswith("\\") or "/" in rel or any(c == "" or _win_trailing(c) for c in rel.split("\\"))):
                     return bad
                 q = p if not rel else p + "/" + rel.replace("\\", "/")
                 if q in out["entries"]:
