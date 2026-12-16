@@ -154,6 +154,10 @@ the security block):
 - Every new CLI command or flag gets its GUI counterpart in the same item, and vice versa,
   where the project has both.
 - Tick only fully met DoD points, never with a caveat.
+- Do only what the item says. Never add the optional item sections (Abstract, Current state,
+  Risks and trade-offs) on your own; at most report a strong need (a risk, a manual step
+  after deploy) in the final report. The main agent decides per item which of them make
+  sense and fills them (credo `items`, "Optional sections").
 - Before reporting done, the builder runs an adversarial self-check ("try to break it":
   edge cases, bad input, failure paths, a second run) and lists in its report what it
   tried; for a tricky item it also measures against the acceptance measurement in the DoD

@@ -33,9 +33,18 @@ Optional: touches: [paths or globs]  files the item will likely edit (parallel p
 Blocker relations are structured (not free-form) and REQUIRED only while the item sits in
 1_todo/3_blocked:  blocked_by: [ids] on the blocked item, blocks: [ids] on the blocker.
 They are a dependency graph, not a second status source. Omit them outside 3_blocked.
-Keep the section headings; fill them in as the item progresses.
+Keep the mandatory section headings; fill them in as the item progresses.
 History is MANDATORY: every move appends a line  -> <target> <date> (<reason>) .
+Optional sections (Abstract, Current state, Risks and trade-offs) are added, filled and
+  updated only by the MAIN agent, where they make sense for this item. Subagents never add them on
+  their own; at most they report a strong need. Delete an optional section you do not use; a
+  subagent that creates an item from this template deletes all three.
 -->
+
+## Abstract
+
+<!-- Optional. At most 3 sentences, an agent summary of what this item is about. Never binding;
+the Requirement (verbatim) is authoritative and the audit never judges against this. -->
 
 ## Requirement (verbatim)
 
@@ -43,6 +52,19 @@ History is MANDATORY: every move appends a line  -> <target> <date> (<reason>) .
 > Source: <where this came from, e.g. chat 2026-07-04 / issue #12 / requirements log entry>
 
 (Assistant proposals, if any, go here clearly labeled as a proposal - kept separate from the verbatim text above.)
+
+## Current state
+
+<!-- Optional, mainly for bugs and optimizations. The baseline before the change (behavior,
+measurement), a few lines. Never binding; the Success Criteria are the only target. -->
+
+## Risks and trade-offs
+
+<!-- Optional. Trade-offs and risks of the chosen approach, a few lines, plus a list
+"Manual steps after deploy" (e.g. "set xyz to true by hand"). The audit checks that every
+listed manual step is documented (README, CHANGELOG, release note or done report). -->
+
+- Manual steps after deploy: <list each step, or none>
 
 ## Success Criteria (= DoD)
 
@@ -90,12 +112,21 @@ type: feature
 ui: true
 ---
 
+## Abstract
+
+The status panel updates a job row by itself when the job finishes, without a page reload.
+
 ## Requirement (verbatim)
 
 > "the panel should update by itself when a job finishes, i dont want to hit F5 every time"
 > Source: chat 2026-07-04, the user.
 
 Proposal (assistant): push updates over the existing websocket and patch the DOM in place.
+
+## Risks and trade-offs
+
+- A dropped socket misses events until it reconnects; the reconnect re-fetches the panel once.
+- Manual steps after deploy: none
 
 ## Success Criteria (= DoD)
 

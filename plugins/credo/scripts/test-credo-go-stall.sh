@@ -133,7 +133,7 @@ check "no 2_go folder: no output" "" "$out"
 V="$TMP/veto/.credo/items/1_todo/2_go"
 mkdir -p "$V"
 vitem() { # file hours-ago dod-body (printf %b)
-    printf -- '---\nid: %s\ntitle: Fixture\n---\n\n## Requirement (verbatim)\n\n> fixture veto V7 open\n\n## Success Criteria (= DoD)\n\n%b\n## Implemented\n\n- [ ] V8 outside the DoD\n\n## History\n\n- -> go 2021-06-01 (GO: "fixture", test)\n' \
+    printf -- '---\nid: %s\ntitle: Fixture\n---\n\n## Abstract\n\n- [ ] V6 in the abstract, veto open\n\n## Requirement (verbatim)\n\n> fixture veto V7 open\n\n## Current state\n\n- [ ] V5 baseline, veto open\n\n## Risks and trade-offs\n\n- [ ] V4 risk, veto open\n\n## Success Criteria (= DoD)\n\n%b\n## Implemented\n\n- [ ] V8 outside the DoD\n\n## History\n\n- -> go 2021-06-01 (GO: "fixture", test)\n' \
         "$(basename "$1" | cut -d- -f1)" "$3" > "$1"
     stamp "$1" "$2"
 }
@@ -158,6 +158,9 @@ lacks "veto: ticked line not flagged" "V53" "$out"
 lacks "veto: commented line not flagged" "V54" "$out"
 lacks "veto: line outside the DoD not flagged" "V8" "$out"
 lacks "veto: requirement text not flagged" "V7" "$out"
+lacks "veto: Abstract not flagged" "V6 in the abstract" "$out"
+lacks "veto: Current state not flagged" "V5 baseline" "$out"
+lacks "veto: Risks and trade-offs not flagged" "V4 risk" "$out"
 lacks "veto: plain item not listed" "#31" "$out"
 lacks "veto: never classified as waiting on the owner" "waiting on the owner" "$out"
 check "veto: line order (id, stall before veto)" \
