@@ -1044,6 +1044,12 @@ into local pipes with the auth line.
   it, so neither admin rights nor a firewall rule are needed. Optional `"listen": true`
   also accepts inbound connections on `listen_port` (then allow the port once in the
   Windows firewall).
+- **Newest instance.** Its roster announces only live sessions (pid alive with its
+  recorded creation time). A deliver for a session without a live descriptor (an ended or
+  restarted instance, sent over a mirror row the peer has not pruned yet) goes to its
+  newer instance, with the same rule as the Python relay: same user-set name
+  (case-insensitive), started no earlier, exactly one live candidate (credo mirrors never
+  count); the log names the switch. Otherwise it is dropped as before.
 - **Fail-closed.** It only talks while the current network matches a network bound by
   `-Action Init` (router MAC + subnet of the default route); peers and `allow` entries must
   be private IPv4 addresses or CIDRs no broader than /8; outbound only to configured

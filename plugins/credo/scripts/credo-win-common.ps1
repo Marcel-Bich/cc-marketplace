@@ -249,6 +249,36 @@ function Get-CredoSessions([string]$SessDir) {
     return ,$out
 }
 
+function Get-CredoSessionRecords([string]$SessDir) {
+    # every REAL Windows session descriptor (canonical <pid>.json, no mirror marker,
+    # pid field matching the file name), live or not: an ended or restarted instance
+    # leaves its descriptor behind, and it still names the profile and the user-set
+    # name (credo-peer-lan.py read_local_sessions with need_socket=False)
+    $out = New-Object System.Collections.ArrayList
+    if (-not (Test-Path -LiteralPath $SessDir)) { return ,$out }
+    foreach ($f in [System.IO.Directory]::GetFiles($SessDir, '*.json')) {
+        $base = [System.IO.Path]::GetFileNameWithoutExtension($f)
+        if ($base -notmatch '^[1-9][0-9]{0,9}$') { continue }
+        $o = Read-CredoJsonFile $f
+        if ($null -eq $o -or (Test-CredoMirrorFile $o)) { continue }
+        $procId = Get-CredoProp $o 'pid'
+        if ($null -eq $procId -or [string]$procId -ne $base) { continue }
+        if (-not [string](Get-CredoProp $o 'sessionId')) { continue }
+        [void]$out.Add($o)
+    }
+    return ,$out
+}
+
+function Get-CredoStartTime($Obj) {
+    # when the session instance of a descriptor started (ms), 0 when unknown
+    # (credo-peer-lan.py _start_time)
+    foreach ($k in 'startedAt', 'sessionSince') {
+        $v = Get-CredoProp $Obj $k
+        if ($v -is [int] -or $v -is [long] -or $v -is [double] -or $v -is [decimal]) { return [double]$v }
+    }
+    return 0
+}
+
 function Get-CredoPidDomain([string]$SessDir) {
     # pidDomain of the newest live real session (so mirrors count as local); fallback
     # win32:<lowercase host name>
