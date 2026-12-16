@@ -1,6 +1,6 @@
 {
   "name": "dogma",
-  "version": "1.50.3",
+  "version": "1.50.4",
   "description": "Intelligent sync of Claude instructions with enforcement hooks for security and consistency",
   "keywords": [
     "sync",

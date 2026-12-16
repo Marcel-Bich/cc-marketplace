@@ -2,6 +2,51 @@ Consolidated changelog of all plugins in this marketplace. Newest first. Months 
 
 # 2026-12
 
+## dogma
+
+### v1
+
+#### v1.50
+
+##### v1.50.4
+
+###### Fixed
+
+- The Bash guard no longer blocks credo's own plugin version resolver: `$(ls -d "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/plugins/cache/<marketplace>/<plugin>/*/ | sort -V | tail -1)`
+  (config dir quoted, unquoted or literal) followed by a literal `scripts/` or `hooks/` file is resolved at check
+  time to the newest installed version directory and then checked like a literal path; any other substitution
+  stays blocked
+
+##### v1.50.3
+
+###### Fixed
+
+- The default "Worktree files" list (`worktree-files.sh`) now also links `CLAUDE.local.md`,
+  so the private rules of a repo whose `CLAUDE.md` is a versioned team file reach new
+  worktrees; as for every entry, only when it exists in the main checkout and is ignored
+
+##### v1.50.2
+
+###### Changed
+
+- When the delete setting (`§0lgy`) asks for or denies a plain `rm`, `unlink` or `rmdir`, the message
+  names credo's cleanup helper (`credo-cleanup.py own-rm <literal path>`, with its resolved path) as
+  the way to delete the session's own material that is surely no longer needed; without credo the
+  message is unchanged. The helper itself stays no delete finding, also for targets in another
+  repository and after a `cd` there (#248).
+
+##### v1.50.1
+
+###### Fixed
+
+- The session-folder exemption for redirect truncations also knows the current Claude Code
+  scratchpad layout `/tmp/claude-<uid>/s/<id>/scratchpad` (`<id>` = first 8 bytes of
+  sha256 of the lowercased session id, big-endian, modulo 10^12, zero-padded to 12 digits, the
+  same derivation as credo). Before, a `>` into the session's own scratchpad in that layout fell
+  back to the delete setting (a false ask, a deny in an autonomous run). The older layout
+  `/tmp/claude-<uid>/<project>/<session_id>/scratchpad` keeps working; another session's pad or a
+  symlinked one still keeps the normal rules (#249).
+
 ## credo
 
 ### v0
@@ -795,42 +840,6 @@ Consolidated changelog of all plugins in this marketplace. Newest first. Months 
 - `worktree-setup.sh` links `CLAUDE.local.md` into a new worktree by default (built-in list
   and dogma's default list), only when it exists in the main checkout and is ignored;
   absent or versioned, nothing is linked
-
-## dogma
-
-### v1
-
-#### v1.50
-
-##### v1.50.3
-
-###### Fixed
-
-- The default "Worktree files" list (`worktree-files.sh`) now also links `CLAUDE.local.md`,
-  so the private rules of a repo whose `CLAUDE.md` is a versioned team file reach new
-  worktrees; as for every entry, only when it exists in the main checkout and is ignored
-
-##### v1.50.2
-
-###### Changed
-
-- When the delete setting (`§0lgy`) asks for or denies a plain `rm`, `unlink` or `rmdir`, the message
-  names credo's cleanup helper (`credo-cleanup.py own-rm <literal path>`, with its resolved path) as
-  the way to delete the session's own material that is surely no longer needed; without credo the
-  message is unchanged. The helper itself stays no delete finding, also for targets in another
-  repository and after a `cd` there (#248).
-
-##### v1.50.1
-
-###### Fixed
-
-- The session-folder exemption for redirect truncations also knows the current Claude Code
-  scratchpad layout `/tmp/claude-<uid>/s/<id>/scratchpad` (`<id>` = first 8 bytes of
-  sha256 of the lowercased session id, big-endian, modulo 10^12, zero-padded to 12 digits, the
-  same derivation as credo). Before, a `>` into the session's own scratchpad in that layout fell
-  back to the delete setting (a false ask, a deny in an autonomous run). The older layout
-  `/tmp/claude-<uid>/<project>/<session_id>/scratchpad` keeps working; another session's pad or a
-  symlinked one still keeps the normal rules (#249).
 
 ## limit
 
