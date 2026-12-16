@@ -42,17 +42,25 @@ kind() { # path -> link|file|dir|none
     if [ -L "$1" ]; then echo link; elif [ -f "$1" ]; then echo file; elif [ -d "$1" ]; then echo dir; else echo none; fi
 }
 
-make_repo() { # dir
-    local r="$1"
+make_repo() { # dir [local-md: ignored (default) | absent | tracked]
+    local r="$1" local_md="${2:-ignored}"
     mkdir -p "$r"
     git -C "$r" init -q -b main
     echo readme > "$r/README.md"
     mkdir -p "$r/.credo/items/2_done" "$r/.credo/process/requirements" "$r/CLAUDE" "$r/GUIDES"
     echo tracked > "$r/.credo/items/2_done/1-tracked.md"
     git -C "$r" add README.md .credo/items/2_done/1-tracked.md
+    if [ "$local_md" = tracked ]; then
+        echo team-local > "$r/CLAUDE.local.md"
+        git -C "$r" add CLAUDE.local.md
+    fi
     git -C "$r" commit -q -m init
     # excluded / untracked content in the main checkout
     printf 'CLAUDE.md\nCLAUDE/\nGUIDES/\nDOGMA-PERMISSIONS.md\n.credo/config\n.credo/process/\n.credo/items/2_done/2-untracked.md\n.env.local\n' >> "$r/.git/info/exclude"
+    if [ "$local_md" = ignored ]; then
+        printf 'CLAUDE.local.md\n' >> "$r/.git/info/exclude"
+        echo private-imports > "$r/CLAUDE.local.md"
+    fi
     echo rules > "$r/CLAUDE.md"
     echo sub > "$r/CLAUDE/CLAUDE.git.md"
     echo guide > "$r/GUIDES/git.md"
@@ -92,6 +100,8 @@ for SUT in $SETUP_SCRIPTS; do
     contains "$name default: main path printed" "main=$(cd "$R" && pwd -P)" "$out"
     check "$name default: CLAUDE.md kept (no overwrite)" "mine" "$(cat "$WT/CLAUDE.md")"
     contains "$name default: kept reported" "kept CLAUDE.md (exists)" "$out"
+    check "$name default: ignored CLAUDE.local.md linked" link "$(kind "$WT/CLAUDE.local.md")"
+    check "$name default: CLAUDE.local.md link resolves" private-imports "$(cat "$WT/CLAUDE.local.md")"
     check "$name default: CLAUDE/ linked whole" link "$(kind "$WT/CLAUDE")"
     check "$name default: GUIDES/ linked whole" link "$(kind "$WT/GUIDES")"
     check "$name default: link is relative" "../../repo/GUIDES" "$(readlink "$WT/GUIDES")"
@@ -124,6 +134,32 @@ for SUT in $SETUP_SCRIPTS; do
     out2="$(WORKTREE_FILES_SCRIPT=none "$SUT" "$WT" 2>/dev/null)"
     contains "$name rerun: idempotent" "kept CLAUDE (exists)" "$out2"
     check "$name rerun: nothing new linked" "" "$(printf '%s\n' "$out2" | grep '^linked' || true)"
+
+    # ---------- CLAUDE.local.md: dogma default list, absent, tracked ----------
+    RL="$TMP/$name/local-ignored"
+    make_repo "$RL" ignored
+    git -C "$RL" worktree add -q -b wt/l "$TMP/$name/local-ignored-wt"
+    out="$(WORKTREE_FILES_SCRIPT="$DOGMA_FILES" "$SUT" "$TMP/$name/local-ignored-wt" 2>/dev/null)"
+    contains "$name local.md dogma default: source" "source=dogma" "$out"
+    check "$name local.md dogma default: linked" link "$(kind "$TMP/$name/local-ignored-wt/CLAUDE.local.md")"
+    contains "$name local.md dogma default: reported" "linked CLAUDE.local.md" "$out"
+    check "$name local.md dogma default: worktree status clean" "" "$(git -C "$TMP/$name/local-ignored-wt" status --porcelain)"
+
+    RA="$TMP/$name/local-absent"
+    make_repo "$RA" absent
+    git -C "$RA" worktree add -q -b wt/a "$TMP/$name/local-absent-wt"
+    out="$(WORKTREE_FILES_SCRIPT=none "$SUT" "$TMP/$name/local-absent-wt" 2>"$TMP/err")"; rc=$?
+    check "$name local.md absent: exit" 0 "$rc"
+    check "$name local.md absent: nothing created" none "$(kind "$TMP/$name/local-absent-wt/CLAUDE.local.md")"
+    check "$name local.md absent: not mentioned" "" "$(printf '%s\n' "$out" "$(cat "$TMP/err")" | grep -F CLAUDE.local.md || true)"
+
+    RT="$TMP/$name/local-tracked"
+    make_repo "$RT" tracked
+    git -C "$RT" worktree add -q -b wt/t "$TMP/$name/local-tracked-wt"
+    out="$(WORKTREE_FILES_SCRIPT=none "$SUT" "$TMP/$name/local-tracked-wt" 2>/dev/null)"
+    check "$name local.md tracked: checked-out file, not linked" file "$(kind "$TMP/$name/local-tracked-wt/CLAUDE.local.md")"
+    check "$name local.md tracked: content from the checkout" team-local "$(cat "$TMP/$name/local-tracked-wt/CLAUDE.local.md")"
+    contains "$name local.md tracked: skipped as versioned" "skipped CLAUDE.local.md (versioned)" "$out"
 
     # ---------- configured list via dogma's reader ----------
     cat > "$R/DOGMA-PERMISSIONS.md" <<'EOF'

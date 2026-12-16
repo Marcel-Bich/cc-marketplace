@@ -357,8 +357,8 @@ plus its setup. Under `flow=native` every `git worktree add` is followed by the 
 
 Right after EVERY `git worktree add`, run the `setup=` script on the new worktree
 (`<setup> <worktree-path>`). A fresh worktree only has versioned files; the setup links
-(relative symlinks) or copies the excluded ones - CLAUDE.md, CLAUDE/, GUIDES/,
-DOGMA-PERMISSIONS.md and everything unversioned under .credo/ by default, or the
+(relative symlinks) or copies the excluded ones - CLAUDE.md, CLAUDE.local.md, CLAUDE/,
+GUIDES/, DOGMA-PERMISSIONS.md and everything unversioned under .credo/ by default, or the
 "Worktree files" list of DOGMA-PERMISSIONS.md (`link:` / `copy:` entries). It never
 overwrites an existing path, skips versioned paths and untracked paths that are not
 ignored (a `git add -A` in the worktree would commit them; builders read them in the

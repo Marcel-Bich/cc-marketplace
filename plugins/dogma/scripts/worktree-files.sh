@@ -2,8 +2,8 @@
 # worktree-files - read the worktree files list of DOGMA-PERMISSIONS.md (read-only).
 #
 # A fresh git worktree only contains versioned files. Excluded or ignored files that
-# agents need (CLAUDE.md, CLAUDE/, GUIDES/, DOGMA-PERMISSIONS.md, .credo/, ...) are
-# missing there. The "Worktree files" list inside the "### Hydra" subsection of the
+# agents need (CLAUDE.md, CLAUDE.local.md, CLAUDE/, GUIDES/, DOGMA-PERMISSIONS.md,
+# .credo/, ...) are missing there. The "Worktree files" list inside the "### Hydra" subsection of the
 # <permissions> block says which of them a worktree setup brings over, and how:
 #
 #   ### Hydra
@@ -21,7 +21,8 @@
 # wording); only when no line carries the id, by the text "Worktree files" in ### Hydra.
 #
 # When the file, the section or the list is missing or empty, the default list is
-# printed: link CLAUDE.md, CLAUDE/, GUIDES/, DOGMA-PERMISSIONS.md and .credo/.
+# printed: link CLAUDE.md, CLAUDE.local.md, CLAUDE/, GUIDES/, DOGMA-PERMISSIONS.md and
+# .credo/.
 # This reader only reports the list. Whoever applies it (hydra worktree-setup.sh,
 # credo credo-worktree-setup.sh) skips paths that do not exist in the main checkout or
 # are versioned, and never overwrites an existing path.
@@ -84,8 +85,8 @@ printf '%s\n' "$PERMS_SECTION" | MODE="$MODE" FILE="$FILE" INHERIT_FILE="$DOGMA_
     INHERIT_SECTION="$DOGMA_INHERIT_SECTION" dogma_python -c '
 import json, os, re, sys
 
-DEFAULT = [("link", "CLAUDE.md"), ("link", "CLAUDE/"), ("link", "GUIDES/"),
-           ("link", "DOGMA-PERMISSIONS.md"), ("link", ".credo/")]
+DEFAULT = [("link", "CLAUDE.md"), ("link", "CLAUDE.local.md"), ("link", "CLAUDE/"),
+           ("link", "GUIDES/"), ("link", "DOGMA-PERMISSIONS.md"), ("link", ".credo/")]
 
 def warn(msg):
     print("worktree-files: " + msg, file=sys.stderr)
