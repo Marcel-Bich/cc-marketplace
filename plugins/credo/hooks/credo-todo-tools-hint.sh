@@ -82,7 +82,10 @@ optimize_will_ask() {
     backend="$(CREDO_SESSION_ID="$session_id" "$SCRIPTS/credo-config.sh" backend 2>/dev/null || echo credo)"
     [[ "$backend" == "gsd" ]] && return 1
     optin="$("$state" optin 2>/dev/null | tr -d '[:space:]')" || optin=""
-    [[ -z "$optin" ]] && return 0
+    if [[ -z "$optin" || "$optin" == "later" ]]; then
+        "$state" optin-due >/dev/null 2>&1
+        return
+    fi
     [[ "$optin" == "yes" ]] || return 1
     "$SCRIPTS/credo-optimize-idle.sh" >/dev/null 2>&1 && return 0
     pending="$("$state" get-pending 2>/dev/null | tr -d '[:space:]')" || pending=""

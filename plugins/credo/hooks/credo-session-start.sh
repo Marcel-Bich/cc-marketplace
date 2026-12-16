@@ -11,8 +11,8 @@
 #      instruction telling the agent to ask the user - via AskUserQuestion -
 #      whether to use the credo workflow. Yes -> /credo:session-init; No -> record
 #      a "declined" marker so this is never asked again. Never in autonomous work.
-#      In a git repo whose optimisation-audit opt-in is still unanswered
-#      (credo-optimize-state.sh), the same Ask round also asks whether the
+#      In a git repo whose optimisation-audit opt-in is due (never answered, or
+#      "later" a while ago: credo-optimize-state.sh optin-due), the same Ask round also asks whether the
 #      optimisation audit is wanted (the recurring returner offer itself lives in
 #      credo-optimize-hook.sh).
 #
@@ -283,17 +283,17 @@ COMMANDS by execution class:
 K
 
 # --- optimisation audit opt-in (asked together with the credo decision) -----
-# Only in a git repo whose per-repo opt-in is still unanswered; the answer lives in
+# Only in a git repo whose per-repo opt-in is due (optin-due); the answer lives in
 # credo-optimize-state.sh. Nothing is scanned before the user answers.
 OPTIMIZE_ASK=""
 OPTIMIZE_STATE="${_scripts_dir:-${CLAUDE_PLUGIN_ROOT:-}/scripts}/credo-optimize-state.sh"
 if [[ -x "$OPTIMIZE_STATE" ]] && git rev-parse --git-dir >/dev/null 2>&1; then
-    _optin="$("$OPTIMIZE_STATE" optin 2>/dev/null | tr -d '[:space:]')" || _optin=""
-    if [[ -z "$_optin" ]]; then
+    if "$OPTIMIZE_STATE" optin-due >/dev/null 2>&1; then
         OPTIMIZE_ASK="
 
 In the same AskUserQuestion round, add a second question: is an optimisation audit wanted for this repo? It is a read-only scan (conflict hotspots, changelog fragments, test-stage convention, dogma settings, parallelism readiness) whose findings are then offered one by one; nothing is scanned or changed without consent. Apply its answer only if the user opted in to credo (Active or Passive). Options:
 - Yes -> run \`\"${OPTIMIZE_STATE}\" optin yes\`, then run /credo:optimize once the setup steps here are done (later it is offered again only when the user returns after a longer break)
+- Later -> run \`\"${OPTIMIZE_STATE}\" optin later\` (asked again on a fresh start in a few days, after optimize.idle_days, default 7)
 - No  -> run \`\"${OPTIMIZE_STATE}\" optin no\` (never offered automatically again; /credo:optimize stays available manually)
 Skip this question if the user chose No for credo."
     fi

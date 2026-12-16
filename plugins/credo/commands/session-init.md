@@ -180,18 +180,20 @@ If it prints a `(present)` path, Read that file and honor its grants. If it prin
 `(missing)`, there are none - carry on. Exit 4 means no target is pinned here (a hub); do not
 guess - the user can pin one with `/credo:project <path>`.
 
-Then check whether the optimisation-audit opt-in for this repo is still open (only in a git
-repo; prints `yes`, `no` or nothing):
+Then check whether the optimisation-audit opt-in question for this repo is due (only in a
+git repo; exit 0 = due: never answered, or answered "later" at least `optimize.idle_days`
+days ago, default 7):
 
 ```bash
-"${CLAUDE_PLUGIN_ROOT}/scripts/credo-optimize-state.sh" optin
+"${CLAUDE_PLUGIN_ROOT}/scripts/credo-optimize-state.sh" optin-due
 ```
 
-If it prints nothing and this is not autonomous work, ask once via AskUserQuestion whether
-an optimisation audit is wanted for this repo (read-only scan, findings offered one by one,
-nothing scanned or changed without consent). Record the answer with `... optin yes` or
-`... optin no`; on Yes run `/credo:optimize` after this confirmation. Skip the question when
-it was already asked in this session's onboarding.
+If it is due and this is not autonomous work, ask once via AskUserQuestion whether an
+optimisation audit is wanted for this repo (read-only scan, findings offered one by one,
+nothing scanned or changed without consent), with the options Yes / Later / No. Record the
+answer with `... optin yes`, `... optin later` (asked again in a few days) or `... optin no`
+(never offered automatically); on Yes run `/credo:optimize` after this confirmation. Skip
+the question when it was already asked in this session's onboarding.
 
 Then check whether this session runs inside tmux (skip this when the SessionStart hook
 already injected its "does not run inside tmux" line this session, or in autonomous mode):

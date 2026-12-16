@@ -291,6 +291,7 @@ dont_ask_twice: false
 # again only to RETURNING users: when every activity signal of the repo (credo's
 # last-seen, the reflog, the git index, modified files) is at least idle_days old.
 # Never offered to someone actively working, never in autonomous mode.
+# A "later" answer to the opt-in question asks it again after idle_days as well.
 optimize:
   idle_days: 7
 

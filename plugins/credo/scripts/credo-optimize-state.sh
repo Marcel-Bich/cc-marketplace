@@ -3,9 +3,10 @@
 #
 # Holds, per repository and per Claude Code profile (CLAUDE_CONFIG_DIR), what the
 # optimisation audit needs to stay opt-in and non-intrusive:
-#   optin       yes | no | (empty = never answered)
+#   optin       yes | later | no | (empty = never answered)
 #   last-seen   epoch seconds of the last prompt credo saw in this repo
-#   last-offer  epoch seconds of the last time the audit was offered (asked)
+#   last-offer  epoch seconds of the last time the audit was offered (asked), and of
+#               the "later" answer to the opt-in question
 #   pending     epoch seconds when a returner offer was detected but not asked yet
 #   never       finding ids the user answered "Never" for (one per line)
 #
@@ -19,7 +20,14 @@
 #   credo-optimize-state.sh [--repo DIR] <command> [args]
 #     key                      print the repo path and the state dir
 #     get [--json]             print every field (key=value lines, or one JSON object)
-#     optin [yes|no]           print the opt-in answer, or set it
+#     optin [yes|later|no]     print the opt-in answer, or set it; "later" also sets
+#                              last-offer (now), so the question is due again after
+#                              the threshold of optin-due
+#     optin-due [--days N]     exit 0 when the opt-in question is due: never answered,
+#                              or "later" at least N days ago (or in the future).
+#                              N: --days > CREDO_OPTIMIZE_IDLE_DAYS > config
+#                              optimize.idle_days > 7 (the same threshold as the
+#                              returner offer, credo-optimize-idle.sh)
 #     seen [EPOCH]             set last-seen (default: now)
 #     get-seen                 print last-seen (empty when never seen)
 #     pending [EPOCH]          mark a returner offer as pending (default: now)
@@ -34,7 +42,8 @@
 #   CREDO_OPTIMIZE_DIR   store dir (default ${CLAUDE_CONFIG_DIR:-$HOME/.claude}/credo/optimize)
 #   CREDO_OPTIMIZE_NOW   "now" as epoch seconds
 #
-# Exit codes: 0 ok, 1 bad arguments / not found (never-has), 4 not a git repo.
+# Exit codes: 0 ok, 1 bad arguments / not found (never-has) / not due (optin-due),
+# 4 not a git repo.
 
 # python3 by name is missing or only the Store alias stub on native Windows: resolve the
 # interpreter once (../hooks/credo-python-lib.sh; unchanged python3 elsewhere).
@@ -45,7 +54,7 @@
 set -euo pipefail
 
 usage() {
-    echo "usage: credo-optimize-state.sh [--repo DIR] {key|get [--json]|optin [yes|no]|seen [EPOCH]|get-seen|pending [EPOCH]|get-pending|offered [EPOCH]|get-offer|never-add ID|never-has ID|never-list}" >&2
+    echo "usage: credo-optimize-state.sh [--repo DIR] {key|get [--json]|optin [yes|later|no]|optin-due [--days N]|seen [EPOCH]|get-seen|pending [EPOCH]|get-pending|offered [EPOCH]|get-offer|never-add ID|never-has ID|never-list}" >&2
     exit 1
 }
 
@@ -132,10 +141,38 @@ print(json.dumps({
     optin)
         if [ $# -eq 0 ]; then
             v="$(read_field optin)"
-            case "$v" in yes|no) printf '%s\n' "$v" ;; *) printf '\n' ;; esac
+            case "$v" in yes|later|no) printf '%s\n' "$v" ;; *) printf '\n' ;; esac
         else
-            case "$1" in yes|no) write_field optin "$1"; echo "credo-optimize optin = $1 (repo $REPO)" ;; *) usage ;; esac
+            case "$1" in
+                yes|no) write_field optin "$1" ;;
+                later) at="$(epoch_arg "")"; write_field optin later; write_field last-offer "$at" ;;
+                *) usage ;;
+            esac
+            echo "credo-optimize optin = $1 (repo $REPO)"
         fi
+        ;;
+    optin-due)
+        days=""
+        if [ $# -gt 0 ]; then
+            { [ "$1" = "--days" ] && [ $# -eq 2 ]; } || usage
+            days="$2"
+            [[ "$days" =~ ^[0-9]+$ ]] || { echo "credo-optimize-state: not a number of days: $days" >&2; exit 1; }
+        fi
+        case "$(read_field optin)" in
+            yes|no) exit 1 ;;
+            later) ;;
+            *) exit 0 ;;
+        esac
+        [ -n "$days" ] || days="${CREDO_OPTIMIZE_IDLE_DAYS:-}"
+        if [ -z "$days" ]; then
+            days="$(cd "$REPO" && CREDO_SKIP_ENSURE=1 "$(dirname "${BASH_SOURCE[0]}")/credo-config.sh" get optimize.idle_days 2>/dev/null)" || days=""
+        fi
+        [[ "$days" =~ ^[0-9]+$ ]] || days=7
+        at="$(read_field last-offer)"
+        [[ "$at" =~ ^[0-9]+$ ]] || exit 0
+        n="$(now)"
+        [ "$at" -gt "$n" ] && exit 0
+        [ $((n - at)) -ge $((days * 86400)) ]
         ;;
     seen) v="$(epoch_arg "${1:-}")"; write_field last-seen "$v" ;;
     get-seen) printf '%s\n' "$(read_field last-seen)" ;;

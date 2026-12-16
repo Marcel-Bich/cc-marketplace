@@ -17,7 +17,8 @@ check() { # name expected actual
 
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$TMP/gitconfig"
 printf '[user]\n\tname = Test\n\temail = test@example.invalid\n[commit]\n\tgpgsign = false\n[init]\n\tdefaultBranch = main\n' > "$GIT_CONFIG_GLOBAL"
-export CREDO_OPTIMIZE_DIR="$TMP/store"
+export CREDO_OPTIMIZE_DIR="$TMP/store" CREDO_GLOBAL="$TMP/no-global" CREDO_PROFILE="$TMP/no-profile"
+unset CREDO_OPTIMIZE_IDLE_DAYS CREDO_DIR CREDO_PROJECT
 
 R="$TMP/repo"
 git init -q "$R"
@@ -29,6 +30,28 @@ check "optin empty" "" "$("$SUT" --repo "$R" optin)"
 check "optin yes" "yes" "$("$SUT" --repo "$R" optin)"
 check "optin from subdir" "yes" "$(cd "$R/sub" && "$SUT" optin)"
 "$SUT" --repo "$R" optin maybe >/dev/null 2>&1; check "optin bad value" 1 "$?"
+
+# optin later: stored with the time of the answer; the question is due again after
+# the optimize idle threshold (--days > CREDO_OPTIMIZE_IDLE_DAYS > config > 7)
+RL="$TMP/repo-later"
+git init -q "$RL"
+"$SUT" --repo "$RL" optin-due; check "optin-due: never answered -> due" 0 "$?"
+CREDO_OPTIMIZE_NOW=100000 "$SUT" --repo "$RL" optin later >/dev/null; check "optin later exit" 0 "$?"
+check "optin later stored" "later" "$("$SUT" --repo "$RL" optin)"
+check "optin later records last-offer" "100000" "$("$SUT" --repo "$RL" get-offer)"
+CREDO_OPTIMIZE_NOW=$((100000 + 6 * 86400)) "$SUT" --repo "$RL" optin-due; check "later, 6 days -> not due" 1 "$?"
+CREDO_OPTIMIZE_NOW=$((100000 + 7 * 86400)) "$SUT" --repo "$RL" optin-due; check "later, 7 days -> due" 0 "$?"
+CREDO_OPTIMIZE_NOW=$((100000 + 2 * 86400)) "$SUT" --repo "$RL" optin-due --days 2; check "later, --days 2 -> due" 0 "$?"
+CREDO_OPTIMIZE_NOW=$((100000 + 2 * 86400)) CREDO_OPTIMIZE_IDLE_DAYS=3 "$SUT" --repo "$RL" optin-due; check "later, env 3 days -> not due" 1 "$?"
+printf 'optimize:\n  idle_days: 2\n' > "$TMP/cfg-idle2"
+CREDO_OPTIMIZE_NOW=$((100000 + 2 * 86400)) CREDO_GLOBAL="$TMP/cfg-idle2" "$SUT" --repo "$RL" optin-due; check "later, config idle_days 2 -> due" 0 "$?"
+CREDO_OPTIMIZE_NOW=50000 "$SUT" --repo "$RL" optin-due; check "later in the future -> due" 0 "$?"
+"$SUT" --repo "$RL" optin-due --days x >/dev/null 2>&1; check "optin-due bad days" 1 "$?"
+check "get text optin later" "optin=later" "$("$SUT" --repo "$RL" get | grep '^optin=')"
+"$SUT" --repo "$RL" optin yes >/dev/null
+"$SUT" --repo "$RL" optin-due; check "optin yes -> not due" 1 "$?"
+"$SUT" --repo "$RL" optin no >/dev/null
+"$SUT" --repo "$RL" optin-due; check "optin no -> not due" 1 "$?"
 
 "$SUT" --repo "$R" seen 1000; check "seen explicit" "1000" "$("$SUT" --repo "$R" get-seen)"
 CREDO_OPTIMIZE_NOW=2000 "$SUT" --repo "$R" seen; check "seen now override" "2000" "$("$SUT" --repo "$R" get-seen)"

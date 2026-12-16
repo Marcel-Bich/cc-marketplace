@@ -9,8 +9,10 @@
 #   UserPromptSubmit  update last-seen for this repo (credo-optimize-state.sh seen).
 #                     Silent, cheap: one git call plus one small file write.
 #   SessionStart      (any source, so also resume) in this order:
-#                     1. opt-in never answered and credo already active here, on a
-#                        human-present start (startup|clear) -> inject the one-time
+#                     1. opt-in question due (never answered, or answered "later"
+#                        at least optimize.idle_days ago: credo-optimize-state.sh
+#                        optin-due) and credo already active here, on a
+#                        human-present start (startup|clear) -> inject the
 #                        opt-in question. (While the credo decision itself is still
 #                        open, credo-session-start.sh asks it inside its own ASK.)
 #                     2. opt-in = yes and no offer pending yet -> evaluate
@@ -84,12 +86,13 @@ fi
 optin="$("$STATE" optin 2>/dev/null | tr -d '[:space:]')" || optin=""
 
 OUT=""
-if [[ -z "$optin" ]]; then
-    if [[ "$active" == true && "$autonomous" == false ]]; then
+if [[ -z "$optin" || "$optin" == "later" ]]; then
+    if [[ "$active" == true && "$autonomous" == false ]] && "$STATE" optin-due >/dev/null 2>&1; then
         case "$source" in
             startup|clear)
-                OUT="[credo-optimize] credo can offer an optimisation audit for this repo: a read-only scan (conflict hotspots, changelog fragments, test-stage convention, dogma settings, parallelism readiness, plus an opt-in instruction-consistency check that is asked separately) whose findings you then accept or decline one by one. Nothing is scanned or changed without the user's consent, and the user has not answered this yet. Ask once via the AskUserQuestion tool, at a natural point that does not interrupt urgent work: \"Optimisation audit wanted for this repo?\" with the options:
+                OUT="[credo-optimize] credo can offer an optimisation audit for this repo: a read-only scan (conflict hotspots, changelog fragments, test-stage convention, dogma settings, parallelism readiness, plus an opt-in instruction-consistency check that is asked separately) whose findings you then accept or decline one by one. Nothing is scanned or changed without the user's consent, and the user has not answered this yet (or answered \"later\" a while ago). Ask once via the AskUserQuestion tool, at a natural point that does not interrupt urgent work: \"Optimisation audit wanted for this repo?\" with the options:
 - Yes, run it now -> run \`\"${STATE}\" optin yes\`, then run /credo:optimize (later it is offered again only when you return after a longer break)
+- Later -> run \`\"${STATE}\" optin later\` (asked again on a fresh start in a few days, after optimize.idle_days, default 7)
 - No -> run \`\"${STATE}\" optin no\` (never offered automatically again; /credo:optimize stays available manually)
 If the user skips the question, record nothing (it may be asked again on a later start)."
                 ;;

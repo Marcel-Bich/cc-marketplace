@@ -24,4 +24,4 @@ finding offered as Implement / Later / Never.
 full procedure, the consent rules and the state helpers.
 
 Running this command by hand is the user's consent for this one run; it does not change
-the per-repo opt-in for automatic offers. Never run it in autonomous mode.
+the per-repo opt-in answer (Yes / Later / No) for automatic offers. Never run it in autonomous mode.

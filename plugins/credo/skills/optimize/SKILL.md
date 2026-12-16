@@ -37,8 +37,12 @@ All scripts live in `"${CLAUDE_PLUGIN_ROOT}/scripts/"`. State is per repo (the m
 worktree) and per Claude Code profile, under
 `${CLAUDE_CONFIG_DIR:-$HOME/.claude}/credo/optimize/<repo-hash>/`.
 
-- `credo-optimize-state.sh optin [yes|no]` - the opt-in answer. `yes` = run now, later
-  offered again only to returners; `no` = never offered automatically, manual only.
+- `credo-optimize-state.sh optin [yes|later|no]` - the opt-in answer. `yes` = run now,
+  later offered again only to returners; `later` = not now, the opt-in question is asked
+  again on a fresh start once `optimize.idle_days` (default 7) have passed; `no` = never
+  offered automatically, manual only.
+- `credo-optimize-state.sh optin-due` - exit 0 when the opt-in question is due (never
+  answered, or `later` long enough ago); the hooks and `/credo:session-init` ask only then.
 - `credo-optimize-state.sh offered` - record that a welcome-back offer was asked (clears
   the pending marker; call it after ANY answer, so each return is asked once).
 - `credo-optimize-state.sh never-add <id>` / `never-has <id>` / `never-list` - findings the
@@ -48,8 +52,8 @@ worktree) and per Claude Code profile, under
   `optimize.idle_days` old, default 7).
 - `credo-optimize-fresh.sh` - default branch + behind check (step 1).
 
-The `credo-optimize-hook.sh` hook asks the opt-in question (credo active, answer still
-open) and injects the welcome-back offer; the credo SessionStart ASK asks the opt-in
+The `credo-optimize-hook.sh` hook asks the opt-in question (credo active, question due per
+`optin-due`) and injects the welcome-back offer; the credo SessionStart ASK asks the opt-in
 together with the credo decision. A manual `/credo:optimize` run does not change the
 opt-in answer.
 
