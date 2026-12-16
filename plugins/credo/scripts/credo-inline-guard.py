@@ -83,6 +83,8 @@ class Simple(object):
         self.herestrings = []
         self.redirects = []     # (operator, target word) of file redirects, e.g. (">>", "/tmp/x")
         self.piped = False
+        self.level = 0          # #267: 0 = top level, else inside $(...), (...), <(...) or >(...)
+        self.sep = None         # #267: the operator before it on its level (&&, ;, newline, ||, |, &...)
 
 
 COND_PREFIX = ("if", "elif", "while", "until", "then", "else", "do", "!", "{", "time")
@@ -104,10 +106,20 @@ class Parser(object):
         self.n = len(text)
         self.commands = []      # all simple commands, nested substitutions included
         self.pending = []       # heredocs waiting for the next newline: (delimiter, strip_tabs, Simple)
+        self._level = 0
 
     # --- driver -------------------------------------------------------------
     def parse(self, pos=0, closer=None):
+        level = self._level
+        self._level = level + 1
+        try:
+            return self._parse(pos, closer, level)
+        finally:
+            self._level = level
+
+    def _parse(self, pos, closer, level):
         cur = Simple()
+        last_op = [None]        # #267: the operator before the command being collected
         word = None             # None: no word started; else the collected text
         expect_redirect = None  # "target", "heredoc" or "herestring": the next word is not an argument
         redir_op = [""]         # the operator of the pending "target" redirect
@@ -133,6 +145,8 @@ class Parser(object):
             finish_word()
             if cur.words or cur.heredocs or cur.herestrings or any(p[2] is cur for p in self.pending):
                 cur.piped = piped
+                cur.level = level
+                cur.sep = last_op[0]
                 self.commands.append(cur)
             cur = Simple()
 
@@ -188,6 +202,7 @@ class Parser(object):
                 continue
             if c == "\n":
                 finish_command()
+                last_op[0] = "\n"
                 i = self._read_heredocs(i + 1)
                 continue
             if c in " \t\r":
@@ -240,6 +255,7 @@ class Parser(object):
                     i += 1
                     continue
                 finish_command(piped=op in ("|", "|&"))
+                last_op[0] = op
                 if c == "(":
                     i = self.parse(i + 1, ")")
                     continue

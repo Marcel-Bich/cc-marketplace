@@ -20,7 +20,8 @@ a new inode born during the call that holds the only copy of someone else's file
 
 creation_targets (#252) is separate: the paths well-known creating commands make (mkdir, git
 clone, curl/wget downloads, venvs, pip --target, huggingface-cli --local-dir, extracts, cmake -B);
-there a relative literal path counts too, joined to the call's cwd when the command has no cd.
+there a relative literal path counts too, joined to the call's cwd when the command has no cd, or
+(#267) to the dir of the literal `cd <dir>` steps before it in a plain top-level &&/;/newline chain.
 
 Conservative on purpose: only absolute literal paths count. A word with a variable, command
 substitution, glob or brace character ($ ` * ? [ ] { }), a ~ path, a relative path or a path
@@ -226,15 +227,16 @@ def _mv_operands(args, git):
 
 def literal_moves(command, cwd=None):
     """[(sources, dest, into)] of the mv and git mv calls in the command whose operands are literal
-    paths: absolute, or relative and joined to cwd when the command has no cd or pushd (#248: the
-    ledger entry follows a move of own material). into as in _mv_operands."""
+    paths: absolute, or relative and joined to the dir the command runs in (cwd_plan: the call's
+    cwd, or the dir of literal cd steps before it in a plain chain, #267) (#248: the ledger entry
+    follows a move of own material). into as in _mv_operands."""
     if not isinstance(command, str) or "mv" not in command:
         return []
     g = _guard()
     cmds = _commands(command)
-    has_cd = any(_changes_dir(c.words) for c in cmds)
+    plan = cwd_plan(cmds, cwd)
     out = []
-    for cmd in cmds:
+    for cmd, (here, after_cd) in zip(cmds, plan):
         words = g.strip_prefix(cmd.words)
         if not words:
             continue
@@ -254,10 +256,10 @@ def literal_moves(command, cwd=None):
                 paths = None
                 break
             if not w.startswith("/"):
-                if has_cd or not cwd or not os.path.isabs(cwd):
+                if not here or (after_cd and ".." in w.split("/")):
                     paths = None
                     break
-                w = os.path.join(cwd, w)
+                w = os.path.join(here, w)
             paths.append(os.path.normpath(w))
         if paths:
             out.append((paths[:-1], paths[-1], into))
@@ -286,15 +288,19 @@ UV_VENV_VALUED = {"-p", "--python", "--prompt", "--index-url", "--extra-index-ur
                   "--directory", "--project", "--config-file"}
 
 
-def _resolve(word, cwd, has_cd):
+def _resolve(word, cwd, has_cd, after_cd=False):
     """Normalized absolute path of a literal path word: absolute, or relative and joined to cwd when
-    the command has no cd / pushd. None for variables, globs, ~ paths, '-' and /dev paths."""
+    the command has no cd / pushd. None for variables, globs, ~ paths, '-' and /dev paths.
+    after_cd (#267): cwd is the dir a literal cd led to; a relative word with a '..' part is then
+    not resolved (the kernel follows '..' physically, a symlinked cd dir would mislead normpath)."""
     if not isinstance(word, str) or not word or word == "-" or word.startswith("~"):
         return None
     if any(c in UNSAFE_CHARS for c in word) or "\n" in word or "\0" in word:
         return None
     if not word.startswith("/"):
         if has_cd or not cwd or not os.path.isabs(cwd):
+            return None
+        if after_cd and ".." in word.split("/"):
             return None
         word = os.path.join(cwd, word)
     p = os.path.normpath(word)
@@ -505,28 +511,97 @@ def creation_targets(command, cwd=None):
     dirs, git clone dirs, curl -o / -O and wget -O / -P downloads, python -m venv / virtualenv /
     uv venv dirs, pip install --target dirs, huggingface-cli download --local-dir dirs, tar -x -C /
     unzip -d / 7z x -o dirs and cmake -B dirs. kind: mkdir, clone, download, venv, pip, extract,
-    build. Literal paths only: absolute, or relative to cwd when the command has no cd / pushd; a
+    build. Literal paths only: absolute, or relative to the dir the command runs in (cwd_plan: the
+    call's cwd, or the dir of the literal cd steps before it in a plain top-level chain, #267); a
     word with a variable, glob, brace or ~ never counts. Commands inside bash -c strings and
     scripts are not seen."""
     if not isinstance(command, str) or not command:
         return []
     cmds = _commands(command)
-    has_cd = any(_changes_dir(c.words) for c in cmds)
+    plan = cwd_plan(cmds, cwd)
     found = set()
-    for cmd in cmds:
+    for cmd, (here, after_cd) in zip(cmds, plan):
         try:
-            made = _creations_of(cmd.words, cwd, has_cd)
+            made = _creations_of(cmd.words, here, False)
         except Exception:  # noqa: BLE001 - an odd argument list is no creation
             continue
         for word, kind, base in made:
             if base is not None:
-                b = _resolve(base, cwd, has_cd)
-                p = _resolve(os.path.join(b, word), cwd, has_cd) if b else None
+                b = _resolve(base, here, False, after_cd)
+                p = _resolve(os.path.join(b, word), here, False, after_cd) if b else None
             else:
-                p = _resolve(word, cwd, has_cd)
+                p = _resolve(word, here, False, after_cd)
             if p:
                 found.add((p, kind))
     return sorted(found)
+
+
+# #267: words at command position that open or close a compound command (if, loops, case, a brace
+# group, a negation); a cd inside one may run conditionally or not at all
+COMPOUND_WORDS = {"if", "then", "elif", "else", "fi", "while", "until", "do", "done", "for", "case",
+                  "esac", "select", "function", "coproc", "{", "}", "!", "time", "in"}
+# #267: separators after which the previous cd has surely run in this shell (or the rest is skipped)
+CHAIN_SEPS = (None, "&&", ";", "\n")
+
+
+def _moves_dir(words):
+    """True when the simple command may change the shell's directory (cd, pushd, popd, env -C,
+    sudo -D)."""
+    g = _guard()
+    return _changes_dir(words) or g.basename((g.strip_prefix(words) or [""])[0]) == "popd"
+
+
+def _cd_step(words, here):
+    """#267: the dir a plain literal `cd <dir>` leads to from here, else None (another form: a
+    variable, cd -, bare cd, ~, an option other than -L, a wrapper or assignment in front)."""
+    if not words or words[0] != "cd":
+        return None
+    args = [a for a in words[1:] if a not in ("-L", "--")]
+    if len(args) != 1:
+        return None
+    arg = args[0]
+    if not arg or arg == "-" or arg.startswith(("-", "~")) or any(c in UNSAFE_CHARS for c in arg) \
+            or "\n" in arg or "\0" in arg:
+        return None
+    p = os.path.normpath(arg if arg.startswith("/") else os.path.join(here, arg))
+    return p if os.path.isabs(p) else None
+
+
+def cwd_plan(cmds, cwd):
+    """#267: [(dir, after_cd)] per parsed simple command: the dir its relative literal paths resolve
+    against, or (None, False) when that is not known. Without any cd / pushd / popd / env -C /
+    sudo -D in the command every command gets the call's cwd (the #252 rule). With one, only the
+    top-level commands of a plain chain get a dir: the call's cwd, moved by each literal `cd <dir>`
+    before them, as long as every separator so far is &&, ; or a newline. From the first other
+    form on (||, a pipe, &, a compound word like if / { / !, a non-literal cd, pushd / popd, a cd
+    behind a wrapper) no later command gets one; a cd inside $(...) or a subshell leaves none at
+    all. A cd reached through && (`test -d x && cd x`) may have been skipped, so no command after
+    a later ; or newline gets one. Commands inside $(...) and subshells never get one when the
+    command changes its dir."""
+    base = cwd if isinstance(cwd, str) and os.path.isabs(cwd) else None
+    moves = [_moves_dir(c.words) for c in cmds]
+    if not any(moves):
+        return [(base, False)] * len(cmds)
+    none = (None, False)
+    if any(m and getattr(c, "level", 1) != 0 for c, m in zip(cmds, moves)):
+        return [none] * len(cmds)
+    out, here, after, cond = [], base, False, False
+    for c, m in zip(cmds, moves):
+        if getattr(c, "level", 1) != 0:
+            out.append(none)
+            continue
+        sep = getattr(c, "sep", "|")
+        if here is not None and (sep not in CHAIN_SEPS or (c.words and c.words[0] in COMPOUND_WORDS)
+                                 or (cond and sep in (";", "\n"))):
+            here = None
+        if m and here is not None:
+            # a plain cd creates nothing itself; env -C / sudo -D / pushd / popd run elsewhere
+            out.append(none)
+            here, after = _cd_step(c.words, here), True
+            cond = cond or sep == "&&"
+            continue
+        out.append((here, after) if here is not None else none)
+    return out
 
 
 # #252: utilities that create no file of their own (output only through redirects, which are
