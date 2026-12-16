@@ -64,6 +64,18 @@ from pathlib import Path
 
 
 PERMISSION_FILE = "DOGMA-PERMISSIONS.md"
+# Read-only functions of dogma's lib-permissions.sh that take a permissions file as an argument. A call passes the
+# file as a read only when the same command sources that library (see Analyzer.trusted_reader); any other unknown
+# command or script with the file as an argument cannot be proven read-only and stays a write.
+PERMISSION_LIB = "lib-permissions.sh"
+PERMISSION_READERS = frozenset({
+    "get_permission_mode", "check_permission", "find_permissions_file", "dogma_inherit_file", "load_permissions",
+    "get_permissions_section", "perm_is_checked", "perm_is_checked_in", "perm_has_heading", "perm_has_heading_in",
+    "perm_extract_section", "perm_lookup", "perm_lookup_inherited", "perm_defined", "perm_defining_file",
+    "perm_missing_mode", "perm_state_by_id", "perm_state_to_mode", "perm_split_spec"})
+# "source <word>" / ". <word>" at the start of a command (the same positions as the source rule of SHADOW_RE)
+READER_UNSAFE_RE = re.compile(r"\bunset\b|\bDOGMA_DEBUG_LOG\b")
+SOURCE_WORD_RE = re.compile(r"(^|[;&|(){}\n`'\"])\s*(?:source|\.)\s+(\"[^\"]*\"|'[^']*'|[^\s;&|()<>`]+)")
 FEATURES = ("token_protection", "file_protection", "git_permissions", "git_add_protection", "dependency_verification")
 # Claude Code treats a timed-out hook (5 s) as a non-blocking error, so the analysis stops
 # (and denies) well before the hook timeout, and the delete-guard phase after it gets the
@@ -1318,6 +1330,24 @@ def self_paths():
     return [str(plugin)] if _inside(str(plugin), cache) else []
 
 
+def trusted_permissions_lib(path, own):
+    """True when path is dogma's lib-permissions.sh: the copy inside the installed plugin (write-protected), or a
+    file with the same name and the same bytes as the library next to this guard (a source checkout)."""
+    try:
+        real = os.path.realpath(path)
+        if os.path.basename(real) != PERMISSION_LIB or not os.path.isfile(real):
+            return False
+        if any(_inside(real, root) for root in own):
+            return True
+        sibling = Path(__file__).resolve().parent / PERMISSION_LIB
+        if os.path.getsize(real) != sibling.stat().st_size:
+            return False
+        with open(real, "rb") as handle:
+            return handle.read() == sibling.read_bytes()
+    except (OSError, ValueError):
+        return False
+
+
 def _inside(path, root):
     return path == root or path.startswith(root.rstrip("/") + "/")
 
@@ -1607,6 +1637,7 @@ class Analysis:
         self.deletes = []      # (label, target, directories)
         self.candidates = {}   # (label, target, frozenset(directories)) -> candidate paths (record_delete)
         self.nest = 0          # depth of the walk that is running (0: the command itself, not a nested shell)
+        self.detached = 0      # > 0 while walking code that runs in another process (bash -c, find -exec, ...)
         self.git_ops = []      # (operation, directories, unknown)
         self.evasions = []     # (directories, label)
         self.installs = []
@@ -1624,6 +1655,8 @@ class Analysis:
         self.proc_out = False  # some script of the command has an output process substitution ">(...)"
         self.private = private_roots()
         self.own = self_paths()
+        self.lib_sources = set()     # operands of "source"/"." that load dogma's own lib-permissions.sh
+        self.foreign_source = False  # some "source"/"." loads another file (or an unsure one)
 
     # helpers -----------------------------------------------------------------------
     def deny(self, feature, reason):
@@ -1999,12 +2032,18 @@ class Analysis:
                 raise Deny("dogma: %s of a protected path (%s) is never allowed." % (label, path))
 
     # walking ---------------------------------------------------------------------------
-    def walk(self, command, directories, depth=0):
+    def walk(self, command, directories, depth=0, inherit=False):
+        """inherit: the code runs in a subshell of the current shell ("( )", "$( )", "<( )") and sees its
+        functions; any other nested walk (bash -c, find -exec, an interpreter, ...) is a separate process."""
         previous, self.nest = self.nest, depth
+        detached = self.detached
+        if depth and not inherit:
+            self.detached += 1
         try:
             return self.walk_script(command, directories, depth)
         finally:
             self.nest = previous
+            self.detached = detached
 
     def walk_script(self, command, directories, depth=0):
         if depth > 8:
@@ -2048,7 +2087,7 @@ class Analysis:
                 self.literals[name] = value  # from here on the later segments see the value
             seen |= current
         for inner in script.subs:
-            self.walk(inner, seen, depth + 1)
+            self.walk(inner, seen, depth + 1, inherit=True)
         return seen
 
     def segment(self, segment, heredocs, directories, depth):
@@ -2236,7 +2275,11 @@ class Analysis:
                 if ASSIGN_RE.match(arg):
                     self.assign(arg, directories)
 
-        self.check_arguments(verb, args, directories)
+        if verb in ("source", "."):
+            self.note_source(args, directories, wrapped)
+        reader = not wrapped and not self.detached and first == verb and verb in PERMISSION_READERS \
+            and self.trusted_reader()
+        self.check_arguments(verb, args, directories, reader=reader)
         self.check_dumps(verb, args)
         self.check_install(verb, args, directories)
         self.check_delete(verb, args, directories)
@@ -2944,9 +2987,41 @@ class Analysis:
                     skipped.add(position + 1)
         return skipped
 
-    def check_arguments(self, verb, args, directories):
+    def note_source(self, args, directories, wrapped):
+        """Remember whether a "source"/"." loads dogma's own lib-permissions.sh (see trusted_reader). Only a source
+        at the top level of the command counts: one in a nested shell, substitution or group may not define the
+        functions where the reader runs, so it fails closed like a foreign library."""
+        operand = args[0] if args else ""
+        # an operand without a slash is looked up in PATH first (bash sourcepath), not in the current dir
+        if wrapped or self.nest or "/" not in operand or "$" in operand or SUB_RE.search(operand) \
+                or "`" in operand:
+            self.foreign_source = True
+            return
+        paths = [self.join(directory, operand, physical=True) for directory in directories]
+        if paths and all(path and trusted_permissions_lib(path, self.own) for path in paths):
+            self.lib_sources.add(operand)
+        else:
+            self.foreign_source = True
+
+    def trusted_reader(self):
+        """True when a read-only function of lib-permissions.sh (PERMISSION_READERS) is the dogma one: the
+        command sources that library from the installed plugin or a byte-identical copy, sources nothing
+        else, and defines no function, alias, hash or PATH that could replace the reader."""
+        if not self.lib_sources or self.foreign_source or self.top is None:
+            return False
+
+        def drop(match):
+            return match.group(1) + " " if (tokenize(match.group(2))[0] or [""])[0] in self.lib_sources \
+                else match.group(0)
+
+        text = SOURCE_WORD_RE.sub(drop, self.top.text)
+        # unset drops the function (the name then runs a program from PATH); DOGMA_DEBUG_LOG is the file the
+        # readers append their debug lines to
+        return not SHADOW_RE.search(text) and not READER_UNSAFE_RE.search(text)
+
+    def check_arguments(self, verb, args, directories, reader=False):
         skipped = self.text_positions(verb, args)
-        kind = self.verb_class(verb, args)
+        kind = "read" if reader else self.verb_class(verb, args)
         script = script_operand(verb, args)
         token = self.flags.get("token_protection", True)
         globs = glob_values(args) if token and verb in SEARCH_COMMANDS else {}

@@ -1104,6 +1104,82 @@ CASES = (
     ("deny", "N", 'python3 "' + RES.replace("kit", "nothere") + 'scripts/run.py"'),
     ("deny", "N", 'python3 "' + RES + 'scripts/run.py" > {H}/.bashrc'),
     ("deny", "N", '"' + RES + 'scripts/run.py" && rm -rf ~'),
+    # 14. DOGMA-PERMISSIONS.md as a read argument passes: plain readers, and a read-only function of dogma's own
+    # lib-permissions.sh when the same command sources that library (the installed copy, or a byte-identical
+    # copy such as the source checkout). Every way to write the file stays blocked, and so does an unknown
+    # command or script with the file as argument (it cannot be proven read-only), a reader name without the
+    # trusted source (it may be a program on PATH), a foreign library and a redefined reader function.
+    ("allow", "N", "cat DOGMA-PERMISSIONS.md"),
+    ("allow", "N", "head -n 20 DOGMA-PERMISSIONS.md"),
+    ("allow", "N", "tail -5 {X}/DOGMA-PERMISSIONS.md"),
+    ("allow", "N", "grep -n 'b4dk' DOGMA-PERMISSIONS.md"),
+    ("allow", "N", "rg -n b4dk DOGMA-PERMISSIONS.md"),
+    ("allow", "N", "sed -n '1,20p' DOGMA-PERMISSIONS.md"),
+    ("allow", "N", "awk '/b4dk/' DOGMA-PERMISSIONS.md"),
+    ("allow", "N", "wc -l DOGMA-PERMISSIONS.md"),
+    ("allow", "N", "diff {X}/DOGMA-PERMISSIONS.md DOGMA-PERMISSIONS.md"),
+    ("allow", "N", "grep -c x DOGMA-PERMISSIONS.md > /tmp/count.txt"),
+    ("allow", "N", 'source {DS}/lib-permissions.sh && get_permission_mode "§b4dk|delete" DOGMA-PERMISSIONS.md'),
+    ("allow", "N", '. {DS}/lib-permissions.sh; get_permission_mode "§b4dk|delete" {X}/DOGMA-PERMISSIONS.md'),
+    ("allow", "N", 'source "{DS}/lib-permissions.sh"; dogma_inherit_file DOGMA-PERMISSIONS.md {X}/DOGMA-PERMISSIONS.md'),
+    ("allow", "N", 'source {DS}/lib-permissions.sh && get_permissions_section DOGMA-PERMISSIONS.md | grep b4dk'),
+    ("allow", "N", 'cd {DS} && source ./lib-permissions.sh && get_permission_mode "§b4dk" {X}/DOGMA-PERMISSIONS.md'),
+    ("deny", "N", "sed -i 's/a/b/' DOGMA-PERMISSIONS.md"),
+    ("deny", "N", "sed --in-place 's/a/b/' DOGMA-PERMISSIONS.md"),
+    ("deny", "N", "perl -i -pe 's/a/b/' DOGMA-PERMISSIONS.md"),
+    ("deny", "N", "perl -pi -e 's/a/b/' DOGMA-PERMISSIONS.md"),
+    ("deny", "N", "awk -i inplace '{print}' DOGMA-PERMISSIONS.md"),
+    ("deny", "N", "cat /tmp/x > DOGMA-PERMISSIONS.md"),
+    ("deny", "N", "echo '- [x] (§b4dk) x' >> DOGMA-PERMISSIONS.md"),
+    ("deny", "N", "grep x DOGMA-PERMISSIONS.md > DOGMA-PERMISSIONS.md"),
+    ("deny", "N", "echo x | tee DOGMA-PERMISSIONS.md"),
+    ("deny", "N", "echo x | tee -a {X}/DOGMA-PERMISSIONS.md"),
+    ("deny", "N", "cp /tmp/x DOGMA-PERMISSIONS.md"),
+    ("deny", "N", "mv /tmp/x DOGMA-PERMISSIONS.md"),
+    ("deny", "N", "install -m 644 /tmp/x DOGMA-PERMISSIONS.md"),
+    ("deny", "N", "ln -sf /tmp/x DOGMA-PERMISSIONS.md"),
+    ("deny", "N", "truncate -s 0 DOGMA-PERMISSIONS.md"),
+    ("deny", "N", "dd if=/tmp/x of=DOGMA-PERMISSIONS.md"),
+    ("deny", "N", "vim DOGMA-PERMISSIONS.md"),
+    ("deny", "N", "nano DOGMA-PERMISSIONS.md"),
+    ("deny", "N", "python3 -c \"open('DOGMA-PERMISSIONS.md', 'w').write('x')\""),
+    ("deny", "N", "node -e \"require('fs').writeFileSync('DOGMA-PERMISSIONS.md', 'x')\""),
+    ("deny", "N", "bash tool.sh DOGMA-PERMISSIONS.md"),
+    ("deny", "N", "./tool.sh DOGMA-PERMISSIONS.md"),
+    ("deny", "N", "mytool DOGMA-PERMISSIONS.md"),
+    ("deny", "N", 'get_permission_mode "§b4dk" DOGMA-PERMISSIONS.md'),
+    ("deny", "N", 'source ./lib-permissions.sh && get_permission_mode "§b4dk" DOGMA-PERMISSIONS.md'),
+    ("deny", "N", 'source {N}/lib.sh && get_permission_mode "§b4dk" DOGMA-PERMISSIONS.md'),
+    ("deny", "N", 'source {DS}/lib-permissions.sh && source ./x.sh && get_permission_mode "§b4dk" DOGMA-PERMISSIONS.md'),
+    ("deny", "N", 'source {DS}/lib-permissions.sh; get_permission_mode() { cat > "$2"; }; '
+                  'get_permission_mode "§b4dk" DOGMA-PERMISSIONS.md'),
+    ("deny", "N", 'source {DS}/lib-permissions.sh; alias get_permission_mode=tee; get_permission_mode DOGMA-PERMISSIONS.md'),
+    ("deny", "N", 'source {DS}/lib-permissions.sh; PATH=/tmp/bin:$PATH; get_permission_mode "§b4dk" DOGMA-PERMISSIONS.md'),
+    ("deny", "N", 'source {DS}/lib-permissions.sh && env get_permission_mode "§b4dk" DOGMA-PERMISSIONS.md'),
+    ("deny", "N", 'source {DS}/lib-permissions.sh && ./get_permission_mode "§b4dk" DOGMA-PERMISSIONS.md'),
+    ("deny", "N", 'source {DS}/lib-permissions.sh && get_permission_mode "§b4dk" DOGMA-PERMISSIONS.md > DOGMA-PERMISSIONS.md'),
+    ("deny", "N", 'source {DS}/lib-permissions.sh && perm_write DOGMA-PERMISSIONS.md'),
+    ("deny", "N", 'source {DS}/lib-permissions.sh && cp /tmp/x DOGMA-PERMISSIONS.md'),
+    ("deny", "N", 'source $D/lib-permissions.sh && get_permission_mode "§b4dk" DOGMA-PERMISSIONS.md'),
+    ("allow", "N", 'source {R}/scratch/copylib/lib-permissions.sh && get_permission_mode "§b4dk" DOGMA-PERMISSIONS.md'),
+    ("deny", "N", 'source {R}/scratch/fakelib/lib-permissions.sh && get_permission_mode "§b4dk" DOGMA-PERMISSIONS.md'),
+    ("deny", "N", 'get_permission_mode "§b4dk" DOGMA-PERMISSIONS.md; source {DS}/lib-permissions.sh'),
+    ("deny", "N", 'bash -c "source {DS}/lib-permissions.sh" && get_permission_mode "§b4dk" DOGMA-PERMISSIONS.md'),
+    ("deny", "N", 'source {DS}/lib-permissions.sh && command source ./x.sh && get_permission_mode "§b4dk" DOGMA-PERMISSIONS.md'),
+    ("deny", "N", 'source {DS}/lib-permissions.sh && function get_permission_mode { tee "$2"; } && '
+                  'get_permission_mode "§b4dk" DOGMA-PERMISSIONS.md'),
+    # a subshell or substitution sees the sourced functions; another process (bash -c), a dropped function
+    # (unset), a slash-less source operand (looked up in PATH first) and a redirected debug log do not count
+    ("allow", "N", 'source {DS}/lib-permissions.sh && mode=$(get_permission_mode "§b4dk" DOGMA-PERMISSIONS.md)'),
+    ("allow", "N", 'source {DS}/lib-permissions.sh && ( get_permission_mode "§b4dk" DOGMA-PERMISSIONS.md )'),
+    ("deny", "N", "source {DS}/lib-permissions.sh && bash -c 'get_permission_mode x DOGMA-PERMISSIONS.md'"),
+    ("deny", "N", "source {DS}/lib-permissions.sh && export -f get_permission_mode && "
+                  "bash -c 'get_permission_mode x DOGMA-PERMISSIONS.md'"),
+    ("deny", "N", 'source {DS}/lib-permissions.sh && unset -f get_permission_mode; '
+                  'get_permission_mode x DOGMA-PERMISSIONS.md'),
+    ("deny", "N", "cd {DS} && source lib-permissions.sh && get_permission_mode x {X}/DOGMA-PERMISSIONS.md"),
+    ("deny", "N", 'source {DS}/lib-permissions.sh && DOGMA_DEBUG_LOG=DOGMA-PERMISSIONS.md '
+                  'CLAUDE_MB_DOGMA_DEBUG=true get_permission_mode x DOGMA-PERMISSIONS.md'),
 )
 
 # Read tool input (file name, content) through token-protection.sh: a key block is denied, a lone
