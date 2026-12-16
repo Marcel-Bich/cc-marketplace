@@ -6,6 +6,13 @@ Changelog of the credo plugin. Newest first. Months group releases; no day dates
 
 ### v0.103
 
+#### v0.103.1
+
+##### Fixed
+
+- The plugin-freshness hint shows the inline call forms the guards accept (`python3 "$(...)scripts/<file>.py"`,
+  a `.sh` script run directly) and warns that `bash "$(...)..."` is blocked by CC Safety Net
+
 #### v0.103.0
 
 ##### Added
