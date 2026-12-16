@@ -1168,6 +1168,18 @@ CASES = (
     ("deny", "N", 'source {DS}/lib-permissions.sh && command source ./x.sh && get_permission_mode "§b4dk" DOGMA-PERMISSIONS.md'),
     ("deny", "N", 'source {DS}/lib-permissions.sh && function get_permission_mode { tee "$2"; } && '
                   'get_permission_mode "§b4dk" DOGMA-PERMISSIONS.md'),
+    # a subshell or substitution sees the sourced functions; another process (bash -c), a dropped function
+    # (unset), a slash-less source operand (looked up in PATH first) and a redirected debug log do not count
+    ("allow", "N", 'source {DS}/lib-permissions.sh && mode=$(get_permission_mode "§b4dk" DOGMA-PERMISSIONS.md)'),
+    ("allow", "N", 'source {DS}/lib-permissions.sh && ( get_permission_mode "§b4dk" DOGMA-PERMISSIONS.md )'),
+    ("deny", "N", "source {DS}/lib-permissions.sh && bash -c 'get_permission_mode x DOGMA-PERMISSIONS.md'"),
+    ("deny", "N", "source {DS}/lib-permissions.sh && export -f get_permission_mode && "
+                  "bash -c 'get_permission_mode x DOGMA-PERMISSIONS.md'"),
+    ("deny", "N", 'source {DS}/lib-permissions.sh && unset -f get_permission_mode; '
+                  'get_permission_mode x DOGMA-PERMISSIONS.md'),
+    ("deny", "N", "cd {DS} && source lib-permissions.sh && get_permission_mode x {X}/DOGMA-PERMISSIONS.md"),
+    ("deny", "N", 'source {DS}/lib-permissions.sh && DOGMA_DEBUG_LOG=DOGMA-PERMISSIONS.md '
+                  'CLAUDE_MB_DOGMA_DEBUG=true get_permission_mode x DOGMA-PERMISSIONS.md'),
 )
 
 # Read tool input (file name, content) through token-protection.sh: a key block is denied, a lone

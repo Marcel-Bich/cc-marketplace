@@ -74,6 +74,7 @@ PERMISSION_READERS = frozenset({
     "perm_extract_section", "perm_lookup", "perm_lookup_inherited", "perm_defined", "perm_defining_file",
     "perm_missing_mode", "perm_state_by_id", "perm_state_to_mode", "perm_split_spec"})
 # "source <word>" / ". <word>" at the start of a command (the same positions as the source rule of SHADOW_RE)
+READER_UNSAFE_RE = re.compile(r"\bunset\b|\bDOGMA_DEBUG_LOG\b")
 SOURCE_WORD_RE = re.compile(r"(^|[;&|(){}\n`'\"])\s*(?:source|\.)\s+(\"[^\"]*\"|'[^']*'|[^\s;&|()<>`]+)")
 FEATURES = ("token_protection", "file_protection", "git_permissions", "git_add_protection", "dependency_verification")
 # Claude Code treats a timed-out hook (5 s) as a non-blocking error, so the analysis stops
@@ -1636,6 +1637,7 @@ class Analysis:
         self.deletes = []      # (label, target, directories)
         self.candidates = {}   # (label, target, frozenset(directories)) -> candidate paths (record_delete)
         self.nest = 0          # depth of the walk that is running (0: the command itself, not a nested shell)
+        self.detached = 0      # > 0 while walking code that runs in another process (bash -c, find -exec, ...)
         self.git_ops = []      # (operation, directories, unknown)
         self.evasions = []     # (directories, label)
         self.installs = []
@@ -2030,12 +2032,18 @@ class Analysis:
                 raise Deny("dogma: %s of a protected path (%s) is never allowed." % (label, path))
 
     # walking ---------------------------------------------------------------------------
-    def walk(self, command, directories, depth=0):
+    def walk(self, command, directories, depth=0, inherit=False):
+        """inherit: the code runs in a subshell of the current shell ("( )", "$( )", "<( )") and sees its
+        functions; any other nested walk (bash -c, find -exec, an interpreter, ...) is a separate process."""
         previous, self.nest = self.nest, depth
+        detached = self.detached
+        if depth and not inherit:
+            self.detached += 1
         try:
             return self.walk_script(command, directories, depth)
         finally:
             self.nest = previous
+            self.detached = detached
 
     def walk_script(self, command, directories, depth=0):
         if depth > 8:
@@ -2079,7 +2087,7 @@ class Analysis:
                 self.literals[name] = value  # from here on the later segments see the value
             seen |= current
         for inner in script.subs:
-            self.walk(inner, seen, depth + 1)
+            self.walk(inner, seen, depth + 1, inherit=True)
         return seen
 
     def segment(self, segment, heredocs, directories, depth):
@@ -2269,7 +2277,8 @@ class Analysis:
 
         if verb in ("source", "."):
             self.note_source(args, directories, wrapped)
-        reader = not wrapped and first == verb and verb in PERMISSION_READERS and self.trusted_reader()
+        reader = not wrapped and not self.detached and first == verb and verb in PERMISSION_READERS \
+            and self.trusted_reader()
         self.check_arguments(verb, args, directories, reader=reader)
         self.check_dumps(verb, args)
         self.check_install(verb, args, directories)
@@ -2983,7 +2992,9 @@ class Analysis:
         at the top level of the command counts: one in a nested shell, substitution or group may not define the
         functions where the reader runs, so it fails closed like a foreign library."""
         operand = args[0] if args else ""
-        if wrapped or self.nest or not operand or "$" in operand or SUB_RE.search(operand) or "`" in operand:
+        # an operand without a slash is looked up in PATH first (bash sourcepath), not in the current dir
+        if wrapped or self.nest or "/" not in operand or "$" in operand or SUB_RE.search(operand) \
+                or "`" in operand:
             self.foreign_source = True
             return
         paths = [self.join(directory, operand, physical=True) for directory in directories]
@@ -3004,7 +3015,9 @@ class Analysis:
                 else match.group(0)
 
         text = SOURCE_WORD_RE.sub(drop, self.top.text)
-        return not SHADOW_RE.search(text)
+        # unset drops the function (the name then runs a program from PATH); DOGMA_DEBUG_LOG is the file the
+        # readers append their debug lines to
+        return not SHADOW_RE.search(text) and not READER_UNSAFE_RE.search(text)
 
     def check_arguments(self, verb, args, directories, reader=False):
         skipped = self.text_positions(verb, args)
