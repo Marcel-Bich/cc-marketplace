@@ -168,6 +168,44 @@ run check --all --no-locate
 has "check: an answered T code without a class is a gap" "gap T21 [class -]" "$OUT"
 hasnt "check: a T code of class none with its question is ok" "gap T22" "$OUT"
 
+# #279: code-like prose in owner quotes is no answered code; registry codes and answer shapes
+# (a code at the start of a quoted line or clause, followed by an option, a colon or text) are
+cat > "$CD/process/requirements/2026-03-12.md" <<'EOF'
+## 09:00 - roadmap talk
+
+### User (verbatim)
+> We plan the Q4 2026 roadmap, deploy in Q1
+> Q4 2026 is the target
+> the V8 engine is fast, see Q4.md
+> Q16 a, Q17: keep the old name; q18 ja
+> also Q5 b
+> Q26 1. go, 2. no / Q27 a go
+> Q28 ???
+> Q33/Q34 a, Q35,Q36 b
+> run it under /tmp/x/t145 on its own socket
+
+## 09:10 - free-form
+Owner: "the V8 engine stays, T5 model too"
+Owner: "Q19 drop the banner"
+EOF
+run check --since 2026-03-12 --no-locate
+has "check #279: only real answers counted" "12 answered code(s) checked (since 2026-03-12), 1 ok, 11 gap(s)" "$OUT"
+hasnt "check #279: 'Q4 2026' is no answered code" "gap Q4 [" "$OUT"
+hasnt "check #279: 'V8 engine' is no answered code" "gap V8 [" "$OUT"
+hasnt "check #279: 'deploy in Q1' is no answered code" "gap Q1 [" "$OUT"
+hasnt "check #279: 'T5 model' is no answered code" "gap T5 [" "$OUT"
+hasnt "check #279: a path is no clause start" "gap T145" "$OUT"
+has "check #279: option letter at line start" "gap Q16 [class -]" "$OUT"
+has "check #279: colon after a clause separator" "gap Q17 [class -]" "$OUT"
+has "check #279: lower case answer word" "gap Q18 [class -]" "$OUT"
+has "check #279: answer text in a quoted owner line" "gap Q19 [class -]" "$OUT"
+has "check #279: numbered option" "gap Q26 [class -]" "$OUT"
+has "check #279: answer after a slash" "gap Q27 [class -]" "$OUT"
+has "check #279: question marks as the answer" "gap Q28 [class -]" "$OUT"
+hasnt "check #279: registry code mid-line counts and is ok" "gap Q5" "$OUT"
+has "check #279 audit: code right after another code and a slash" "gap Q34 [class -]" "$OUT"
+has "check #279 audit: code right after another code and a comma" "gap Q36 [class -]" "$OUT"
+
 # usage errors
 run check --bogus
 check "usage: unknown argument -> exit 2" "2" "$RC"
@@ -225,6 +263,22 @@ check "locate: sorted by time" "2026-03-10 10:00:00" "$FIRST"
 run locate --code Q999
 check "locate: no hit -> exit 1" "1" "$RC"
 
+# #279: question texts with double quotes, backslashes and non-ASCII case are found
+"$CODE_NEXT" register Q23 --text 'Rename the "Export" button to "Download"?' 2>/dev/null
+"$CODE_NEXT" register Q24 --text 'Use C:\temp\cache as the cache path?' 2>/dev/null
+"$CODE_NEXT" register Q25 --text 'soll die übersicht breiter werden?' 2>/dev/null
+{
+    jq -nc '{type:"assistant",timestamp:"2026-03-11T08:00:00Z",message:{content:[{type:"text",text:"Should we rename the \"Export\" button to \"Download\" now?"}]}}'
+    jq -nc '{type:"assistant",timestamp:"2026-03-11T08:01:00Z",message:{content:[{type:"text",text:"Plan: use C:\\temp\\cache as the cache path for now"}]}}'
+    jq -nc '{type:"assistant",timestamp:"2026-03-11T08:02:00Z",message:{content:[{type:"text",text:"Frage: SOLL DIE ÜBERSICHT BREITER WERDEN oder nicht"}]}}'
+} > "$TDIR/s2.jsonl"
+run locate --code Q23
+has "locate #279: question text with double quotes" "s2.jsonl:1 [question]" "$OUT"
+run locate --code Q24
+has "locate #279: question text with backslashes" "s2.jsonl:2 [question]" "$OUT"
+run locate --code Q25
+has "locate #279: question text, non-ASCII case-insensitive" "s2.jsonl:3 [question]" "$OUT"
+
 # the gate lists the hits of every gap and hands them on
 run check --all
 has "check: hits listed for a gap" "locate Q11:" "$OUT"
@@ -279,6 +333,46 @@ check "hook: switched off" "" "$(jq -nc '{session_id:"s",prompt:"Q5 a"}' | CREDO
 check "hook: broken input fails open" "0:" "$(printf 'not json Q5' | "$HOOK" >"$TMP/h.out" 2>&1; echo "$?:$(cat "$TMP/h.out")")"
 check "hook: empty input fails open" "0:" "$(printf '' | "$HOOK" >"$TMP/h.out" 2>&1; echo "$?:$(cat "$TMP/h.out")")"
 check "hook: broken code-next still reminds" "yes" "$(jq -nc --arg c "$PROJ" '{session_id:"s",prompt:"Q5 a",cwd:$c}' | CREDO_CODE_NEXT=/nonexistent "$HOOK" 2>/dev/null | grep -q 'answers Q5 (no class yet)' && echo yes || echo no)"
+# #279: without a transcript a line-start code needs the answer shape too (same rule as the log)
+check "hook #279: no transcript, line-start 'Q4 2026' is no answer" "" "$(hook 'Q4 2026 roadmap please')"
+check "hook #279: no transcript, line-start file name is no answer" "" "$(hook 'Q4.md is the file')"
+check "hook #279: no transcript, line-start answer text counts" "Q41" "$(hook 'Q41 keep the old name' | jq -r '.hookSpecificOutput.additionalContext' | grep -oE 'answers Q41' | sed 's/answers //')"
+check "hook #279: no transcript, numbered option counts" "Q42" "$(hook 'Q42 1. go' | jq -r '.hookSpecificOutput.additionalContext' | grep -oE 'answers Q42' | sed 's/answers //')"
+check "hook #279: no transcript, question marks count" "Q43" "$(hook 'Q43 ???' | jq -r '.hookSpecificOutput.additionalContext' | grep -oE 'answers Q43' | sed 's/answers //')"
+
+# --- 4. code-answers stays bounded (#279) --------------------------------------------------
+TODAY="$(date +%Y-%m-%d)"
+{
+    printf '%s\t%s\t%s\t%s\n' "2026-01-01T10:00" "s" "Q30" "Q30 a"
+    printf '%s\t%s\t%s\t%s\n' "2026-01-02T10:00" "s" "Q30" "Q30 b after all"
+    printf '%s\t%s\t%s\t%s\n' "2026-01-03T10:00" "s" "Q31" "Q31 c"
+    printf '%s\n' "broken line without tabs"
+    printf '%s\t%s\t%s\t%s\n' "${TODAY}T08:00" "s" "Q32" "Q32 a"
+    printf '%s\t%s\t%s\t%s\n' "${TODAY}T08:05" "s" "Q32" "Q32 b"
+} > "$CD/code-answers"
+run prune-answers
+check "prune: exit 0" "0" "$RC"
+check "prune: older than the window -> newest line per code, window kept whole" \
+    "Q30 b after all|Q31 c|Q32 a|Q32 b" "$(cut -f4 "$CD/code-answers" | paste -sd '|')"
+run check --all --no-locate
+has "prune: the check still sees every answered code" "gap Q30 [class -]" "$OUT"
+has "prune: the check still sees Q31" "gap Q31 [class -]" "$OUT"
+for i in $(seq 1 30); do printf '%s\t%s\t%s\t%s\n' "${TODAY}T09:00" "s" "Q$((100 + i))" "Q$((100 + i)) a"; done >> "$CD/code-answers"
+run prune-answers --max-lines 10
+check "prune: --max-lines caps the file" "10" "$(wc -l < "$CD/code-answers" | tr -d ' ')"
+check "prune: the cap drops the oldest lines" "Q130" "$(tail -n 1 "$CD/code-answers" | cut -f3)"
+run prune-answers --max-lines 0
+check "prune: --max-lines 0 is a usage error" "2" "$RC"
+check "prune: --max-lines 0 leaves the file alone" "10" "$(wc -l < "$CD/code-answers" | tr -d ' ')"
+# a line the hook is still writing (no newline yet) is carried over unchanged
+printf '%s\t%s\t%s\t%s' "${TODAY}T09:30" "s" "Q140" "Q140 a" >> "$CD/code-answers"
+run prune-answers --max-lines 5
+check "prune: a partial last line is carried over" "Q140 a" "$(tail -c 6 "$CD/code-answers")"
+check "prune: the cap counts complete lines only" "6" "$(grep -c '' "$CD/code-answers")"
+# the hook prunes once the file grows past its byte limit
+printf '%s\t%s\t%s\t%s\n' "2026-01-01T10:00" "s" "Q30" "Q30 a" "2026-01-02T10:00" "s" "Q30" "Q30 b" > "$CD/code-answers"
+jq -nc --arg c "$PROJ" '{session_id:"s",prompt:"Q5 a",cwd:$c}' | CREDO_DECISION_ANSWERS_MAX_BYTES=10 "$HOOK" >/dev/null 2>&1
+check "hook: prunes code-answers past the byte limit" "Q30 b|Q5 a" "$(cut -f4 "$CD/code-answers" | paste -sd '|')"
 
 echo "test-credo-decision-check: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

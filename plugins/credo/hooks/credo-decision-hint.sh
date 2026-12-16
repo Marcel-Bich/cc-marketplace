@@ -82,9 +82,13 @@ $(tail -c 4000000 -- "$tpath" 2>/dev/null | LC_ALL=C grep -E '"(type|role)":"ass
         | LC_ALL=C grep -oE '(^|[^A-Za-z0-9#])[TQV][0-9]{1,12}([^0-9]|$)' 2>/dev/null \
         | LC_ALL=C grep -oE '[TQV][0-9]{1,12}')"
 else
+    # Answer shape: the code is followed by the end, a colon or similar, a numbered option or
+    # a word that does not start with a digit ("Q12 a", "Q12: keep", "q12 ja", "Q12 1. go";
+    # not "Q4 2026", not "Q4.md"). Same rule as the line-start case of is_answer() in
+    # credo-decision-check.py for the requirements log.
     known="$known
-$(printf '%s\n' "${prompt:0:20000}" | LC_ALL=C grep -oE '^[[:space:]]*[TQVtqv][0-9]{1,12}' 2>/dev/null \
-        | LC_ALL=C grep -oE '[TQVtqv][0-9]{1,12}' | LC_ALL=C tr 'tqv' 'TQV')"
+$(printf '%s\n' "${prompt:0:20000}" | LC_ALL=C grep -oE '^[[:space:]]*[TQVtqv][0-9]{1,12}(\.[0-9]+)?([[:space:]]*($|[:=),;/-]|[.!?]+([[:space:]]|$))|[[:space:]]+[0-9]{1,2}([.),[:space:]]|$)|[[:space:]]+[^0-9[:space:]])' 2>/dev/null \
+        | LC_ALL=C grep -oE '^[[:space:]]*[TQVtqv][0-9]{1,12}' | LC_ALL=C grep -oE '[TQVtqv][0-9]{1,12}' | LC_ALL=C tr 'tqv' 'TQV')"
 fi
 codes="$(printf '%s\n' "$codes" | awk 'NR == FNR { if ($0 != "") k[$0] = 1; next } ($0 in k)' <(printf '%s\n' "$known") - 2>/dev/null)"
 [ -n "$codes" ] || exit 0
@@ -96,6 +100,17 @@ if [ -n "$target" ] && [ -d "$target" ]; then
     while IFS= read -r code; do
         printf '%s\t%s\t%s\t%s\n' "$now" "${sid:--}" "$code" "$snippet" >> "$target/code-answers" 2>/dev/null || true
     done <<< "$codes"
+    # Keep the file bounded: past the byte limit the check script prunes it (#279).
+    max_bytes="${CREDO_DECISION_ANSWERS_MAX_BYTES:-524288}"
+    case "$max_bytes" in '' | *[!0-9]*) max_bytes=524288 ;; esac
+    size="$(wc -c < "$target/code-answers" 2>/dev/null | tr -d ' ')"
+    if [ -n "$size" ] && [ "$size" -gt "$max_bytes" ] && command -v python3 >/dev/null 2>&1; then
+        if command -v timeout >/dev/null 2>&1; then
+            timeout 5 python3 "$CHECK" prune-answers --credo-dir "$target" >/dev/null 2>&1 || true
+        else
+            python3 "$CHECK" prune-answers --credo-dir "$target" >/dev/null 2>&1 || true
+        fi
+    fi
 fi
 
 list=""

@@ -30,6 +30,16 @@ Sources of answered codes (all local, git-excluded):
 <credo> is the counter directory of credo-code-next.sh ("target"): the project's .credo/,
 else the repo's git common dir or the profile; --credo-dir overrides it.
 
+A code in those owner words counts only as a real code, the evidence rule of the prompt hook
+(credo-decision-hint.sh): it is in the code registry, or it has the shape of an answer - at the
+start of the quoted line followed by the end, a colon or similar, or a word that does not
+start with a digit ("Q16 a", "Q17: keep it", "Q19 drop the banner", "Q26 1. go"); at the start
+of a later clause (after , ; . ! ? / | plus whitespace, or right after another code as in
+"Q4/Q5 a") followed by the end, a colon or similar, a numbered option, or an option or short
+answer word of at most 4 letters ("..., q18 ja", "/ Q27 a go").
+Prose like "Q4 2026", "the V8 engine", "deploy in Q1", "..., T5 model" or "Q4.md" is no
+answered code. Lower-case codes count only in the answer shape.
+
 Readable: a line that holds the code plus at least 6 words of its own (the code line, or the
 code line and the line after it). "Q148 a" alone is not readable.
 
@@ -42,6 +52,11 @@ Commands:
       a note; --strict counts notes as gaps too.
   locate --code X<n> [--item ID] [--text TEXT]
       List the transcript hits of one code (and of its item and question text).
+  prune-answers [--max-lines N]
+      Bound <credo>/code-answers: answers inside the check window stay as they are, older
+      ones shrink to the newest line per code (enough for --all and --item), malformed lines
+      go, and at most N lines (default 1200) are kept, the oldest dropped first. The prompt
+      hook runs it once the file grows past its byte limit.
 
 Hit lines (sorted by time, oldest first):
   hit <timestamp> <role> <transcript file>:<line> [<what matched>] <snippet>
@@ -76,11 +91,27 @@ MAX_TOTAL_BYTES = 256 * 1024 * 1024
 MAX_SECONDS = 20.0
 SNIPPET = 240
 HIT_CAPS = {"code": 60, "item": 30, "question": 30}
+MAX_ANSWER_LINES = 1200
 
 # Non-ASCII characters by code point, so this source stays ASCII.
 LQUOTE_DE, LQUOTE, RQUOTE = chr(0x201E), chr(0x201C), chr(0x201D)
 
 CODE_RE = re.compile(r"(?<![A-Za-z0-9#])([TQV])(\d{1,12})(?:\.\d+)?(?=$|[\s:,;.)!?/-])")
+# Owner words: any case; the answer shape is checked by is_answer().
+OWNER_CODE_RE = re.compile(r"(?<![A-Za-z0-9#])([TQVtqv])(\d{1,12})(?:\.\d+)?(?=$|[\s:,;.)!?/=-])")
+# What may follow a code in the answer shape: the end, a colon or similar, a clause or sentence
+# end, or a word that does not start with a digit. Same rule as the hook's line-start fallback.
+# A numbered option ("Q12 1. go", "Q12 2) b") counts too; a year or count ("Q4 2026") does not.
+_TAIL_COMMON = r"\s*(?:$|[:=),;/-]|[.!?]+(?:\s|$))|\s+\d{1,2}(?:[.),]|\s|$)"
+ANSWER_TAIL_RE = re.compile(_TAIL_COMMON + r"|\s+[^\d\s]")
+# After a clause separator (mid-line) only the short forms count: an option or a short answer
+# word ("a", "ja", "ok", "vf", "nein"), so "..., T5 model" stays prose.
+CLAUSE_TAIL_RE = re.compile(_TAIL_COMMON + r"|\s+[^\W\d_]{1,4}(?![^\W\d_])")
+# What may stand before a code at the start of a quoted line or clause.
+ANSWER_LEAD = " \t>*-\"'(" + LQUOTE_DE + LQUOTE
+# A code (or a run of codes) that ends the text before a separator ("Q4" in "Q4/Q5 a",
+# "Q3/Q4" in "Q3/Q4/Q5 a"); a path part like "/tmp/q4" is none.
+PREV_CODE_RE = re.compile(r"(?:^|[\s,;(>*\"'])(?:[TQVtqv]\d{1,12}[,;/|])*[TQVtqv]\d{1,12}$")
 ITEM_REF_RE = re.compile(r"(?<![A-Za-z0-9&])#(\d{1,6})(?![0-9])")
 QUOTED_RE = re.compile('"([^"]+)"|' + LQUOTE_DE + "([^" + LQUOTE + RQUOTE + "]+)[" + LQUOTE + RQUOTE + "]")
 TARGET_RE = re.compile(
@@ -197,7 +228,31 @@ def split_blocks(lines):
     return blocks
 
 
-def parse_block(block, offset):
+def is_answer(span, m):
+    """True when the code match m stands in the shape of an answer (see the module doc)."""
+    lead = span[:m.start()].rstrip(ANSWER_LEAD)
+    gap = span[len(lead):m.start()]
+    if lead and (lead[-1] not in ",;.!?/|" or not (
+            any(c.isspace() for c in gap) or PREV_CODE_RE.search(lead[:-1]))):
+        # a clause start needs a separator and whitespace before the code ("a, Q5", "/ Q5"),
+        # or a separator right after another code ("Q4/Q5 a", "Q4,Q5 a"), so paths and file
+        # names ("/tmp/t145", "x.q5") stay prose
+        return False
+    return bool((CLAUSE_TAIL_RE if lead else ANSWER_TAIL_RE).match(span, m.end()))
+
+
+def owner_codes(span, known):
+    """The real codes in one span of owner words: registry codes anywhere (upper case),
+    any other code only in the answer shape."""
+    out = []
+    for m in OWNER_CODE_RE.finditer(span):
+        code = m.group(1).upper() + m.group(2)
+        if (m.group(1).isupper() and code in known) or is_answer(span, m):
+            out.append(code)
+    return out
+
+
+def parse_block(block, offset, known=()):
     """(answered codes [(code, line number, snippet)], codes with question text, target)."""
     target = None
     for line in block:
@@ -223,13 +278,13 @@ def parse_block(block, offset):
         else:
             spans = [m.group(1) or m.group(2) for m in QUOTED_RE.finditer(line)]
         for span in spans:
-            for m in CODE_RE.finditer(span):
-                codes.append((m.group(1) + m.group(2), offset + j + 1, span.lstrip("> ").strip()))
+            for code in owner_codes(span, known):
+                codes.append((code, offset + j + 1, span.lstrip("> ").strip()))
     return codes, question_codes, target
 
 
-def parse_requirements(credo):
-    """Answered codes of the requirements log, one dict per mention."""
+def parse_requirements(credo, known=()):
+    """Answered codes of the requirements log, one dict per mention. known: registry codes."""
     found = []
     req_dir = os.path.join(credo, "process", "requirements")
     try:
@@ -242,7 +297,7 @@ def parse_requirements(credo):
         for offset, block in split_blocks(read_lines(path)):
             items = set(ITEM_REF_RE.findall("\n".join(block)))
             head_day = re.match(r"## (\d{4}-\d{2}-\d{2})", block[0]) if block else None
-            codes, question_codes, target = parse_block(block, offset)
+            codes, question_codes, target = parse_block(block, offset, known)
             seen = set()
             for code, lineno, snippet in codes:
                 if (code, lineno) in seen:
@@ -268,6 +323,54 @@ def parse_answers_file(credo):
             "items": set(), "has_question": False, "source": "hook", "cls": None,
         })
     return found
+
+
+def prune_answers(credo, max_lines=MAX_ANSWER_LINES):
+    """Bound <credo>/code-answers (see the module doc). Returns (lines before, lines after)."""
+    path = os.path.join(credo, "code-answers")
+    try:
+        with open(path, "rb") as fh:
+            data = fh.read()
+    except OSError:
+        return 0, 0
+    # Only complete lines: a line the hook is still writing stays in the carried-over tail.
+    read_size = data.rfind(b"\n") + 1
+    lines = data[:read_size].decode("utf-8", "replace").splitlines()
+    if not lines:
+        return 0, 0
+    since = (_dt.date.today() - _dt.timedelta(days=WINDOW_DAYS)).isoformat()
+    rows = []
+    for line in lines:
+        parts = line.split("\t")
+        if (len(parts) >= 4 and re.match(r"\d{4}-\d{2}-\d{2}", parts[0])
+                and re.fullmatch(r"[TQV]\d{1,12}", parts[2])):
+            rows.append((parts[0][:10], parts[2], line))
+    newest_old = {}
+    for idx, (day, code, _line) in enumerate(rows):
+        if day < since:
+            newest_old[code] = idx
+    keep = [line for idx, (day, code, line) in enumerate(rows)
+            if day >= since or newest_old.get(code) == idx]
+    keep = keep[-max_lines:]
+    if keep == lines:
+        return len(lines), len(keep)
+    tmp = "%s.tmp.%d" % (path, os.getpid())
+    try:
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write("".join(line + "\n" for line in keep))
+            # Lines a parallel prompt hook appended since the read are carried over, so a
+            # fresh answer is never lost (the hook appends without a lock).
+            with open(path, "rb") as src:
+                src.seek(read_size)
+                fh.write(src.read().decode("utf-8", "replace"))
+        os.replace(tmp, path)
+    except OSError:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        return len(lines), len(lines)
+    return len(lines), len(keep)
 
 
 # --- targets --------------------------------------------------------------------------------
@@ -454,10 +557,13 @@ def locate(code, item, question, project_dirs, projects_root, deadline):
         terms.append(("item", re.compile(r"(?<![A-Za-z0-9&])#" + re.escape(item) + r"(?![0-9])"),
                       ("#" + item).encode()))
     question = one_line(question or "").rstrip("?!.:; ")
+    probes = ()
     if len(question) >= 12:
         probe = question[:40]
         terms.append(("question", re.compile(re.escape(probe), re.I), None))
-        probe_bytes = probe.lower().encode("utf-8")
+        # The raw line is JSON: a quote or backslash in the question is escaped there, so the
+        # prefilter looks for the plain and the JSON-escaped form, both case-folded.
+        probes = {probe.lower(), json.dumps(probe.lower(), ensure_ascii=False)[1:-1]}
     files = transcript_files(project_dirs, projects_root)
     hits = {"code": [], "item": [], "question": []}
     total = 0
@@ -489,8 +595,9 @@ def locate(code, item, question, project_dirs, projects_root, deadline):
                             if term[2] in raw:
                                 wanted.append(term)
                         else:
-                            low = raw.lower() if low is None else low
-                            if probe_bytes in low:
+                            if low is None:
+                                low = raw.decode("utf-8", "replace").lower()
+                            if any(p in low for p in probes):
                                 wanted.append(term)
                     if not wanted:
                         continue
@@ -533,15 +640,15 @@ def print_hits(code, item, question, project_dirs, projects_root, deadline):
 def parse_args(argv):
     opts = {"cmd": "check", "item": None, "since": None, "all": False, "locate": True,
             "strict": False, "credo_dir": None, "rules_file": None, "project_dir": None,
-            "projects_dir": None, "code": None, "text": None}
+            "projects_dir": None, "code": None, "text": None, "max_lines": None}
     args = list(argv)
     if args and not args[0].startswith("-"):
         opts["cmd"] = args.pop(0)
-    if opts["cmd"] not in ("check", "locate"):
-        die("unknown command '%s' (check, locate)" % opts["cmd"])
+    if opts["cmd"] not in ("check", "locate", "prune-answers"):
+        die("unknown command '%s' (check, locate, prune-answers)" % opts["cmd"])
     valued = {"--item": "item", "--since": "since", "--credo-dir": "credo_dir", "--code": "code",
               "--rules-file": "rules_file", "--project-dir": "project_dir",
-              "--projects-dir": "projects_dir", "--text": "text"}
+              "--projects-dir": "projects_dir", "--text": "text", "--max-lines": "max_lines"}
     while args:
         a = args.pop(0)
         if a in valued:
@@ -561,6 +668,10 @@ def parse_args(argv):
         if not re.fullmatch(r"\d{1,6}", opts["item"]):
             die("--item must be an item number")
         opts["item"] = opts["item"].lstrip("0") or "0"
+    if opts["max_lines"] is not None:
+        if not re.fullmatch(r"0*[1-9]\d{0,6}", opts["max_lines"]):
+            die("--max-lines must be a number of at least 1")
+        opts["max_lines"] = int(opts["max_lines"])
     if opts["since"] is not None and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", opts["since"]):
         die("--since must be YYYY-MM-DD")
     if opts["code"] is not None and not re.fullmatch(r"[TQV]\d{1,12}", opts["code"]):
@@ -585,7 +696,7 @@ def collect(opts, credo, registry):
     elif not opts["all"] and opts["item"] is None:
         since = (_dt.date.today() - _dt.timedelta(days=WINDOW_DAYS)).isoformat()
     answered = {}
-    for rec in parse_requirements(credo) + parse_answers_file(credo):
+    for rec in parse_requirements(credo, registry) + parse_answers_file(credo):
         if since and rec["date"] < since:
             continue
         answered.setdefault(rec["code"], {"recs": []})["recs"].append(rec)
@@ -599,7 +710,7 @@ def main(argv):
     opts = parse_args(argv)
     credo = resolve_credo_dir(opts["credo_dir"])
     if not credo or not os.path.isdir(credo):
-        if opts["cmd"] == "check":
+        if opts["cmd"] in ("check", "prune-answers"):
             print("credo-decision-check: no credo directory found - nothing to check")
             return 0
         die("no credo directory found (use --credo-dir)", 1)
@@ -608,6 +719,12 @@ def main(argv):
     rules_file = opts["rules_file"] or os.path.join(credo, "RULES.md")
     registry = load_registry(credo)
     deadline = time.monotonic() + MAX_SECONDS
+
+    if opts["cmd"] == "prune-answers":
+        before, after = prune_answers(credo, MAX_ANSWER_LINES if opts["max_lines"] is None
+                                      else opts["max_lines"])
+        print("credo-decision-check: code-answers %d -> %d line(s)" % (before, after))
+        return 0
 
     if opts["cmd"] == "locate":
         if not opts["code"]:
