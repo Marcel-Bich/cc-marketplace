@@ -30,11 +30,14 @@
 # write paths for an action, only those pass, before the go-live check:
 #   - gh pr review / glab mr approve (review), gh pr|issue comment / glab mr|issue note
 #     (comment), gh issue create / glab issue create (issue, idea, bug), gh pr|issue edit
-#     / glab mr|issue update (handover) are denied when the action's paths name no CLI
-#     (gh, glab, git) - unless the guide's fallback is a CLI and the item's History holds
-#     the owner's (GUIDE-FALLBACK: "<quote>") line.
+#     / glab mr|issue update with label or project flags (handover; a title or body edit
+#     is no guided action) are denied when the action's paths name no CLI (gh, glab,
+#     git) - unless the guide's fallback is a CLI and the item's History holds the
+#     owner's (GUIDE-FALLBACK: "<quote>") line.
 #   - an MCP write tool the guide does not name is denied when its server is one the
-#     guide names, or when its name maps to an action whose paths the guide sets.
+#     guide names, or when its name maps to an action whose paths the guide sets
+#     (comment, approve and label words only together with a forge noun: issue, pull,
+#     merge, ...).
 #   MCP tools the guide names pass on to the go-live check. Without a guide nothing
 #   changes (default gh/git, no hand-over steps).
 #
@@ -165,7 +168,7 @@ guide_gate_cli() {
 # name is denied when its server is one the guide names, or when its name maps to an
 # action (review, comment, issue, handover) for which the guide names write paths.
 guide_gate_mcp() {
-    local dir="$1" g tools server t act="" secs paths
+    local dir="$1" g tools server t act="" forge=0 secs paths
     g=$(credo_extern_guide_file "$dir")
     [ -n "$g" ] || return 0
     tools=$(credo_extern_guide_mcp_tools "$g")
@@ -181,14 +184,26 @@ guide_gate_mcp() {
             deny "credo extern mode (GO-LIVE guide): $tool_name is a write tool of the project MCP server '$server', but the project's guide ($g) does not name it. Use the write path and steps the guide names for this action (credo's scripts/credo-extern.sh guide <repo>); if this tool is a write path of the project, the owner adds it to the guide first (scripts/credo-extern.sh guide-set)."
         fi
     done <<< "$tools"
+    # approve, comment and label words map to an action only together with a forge noun
+    # (issue, pull, merge, ...): an unrelated server's reply or label_message tool stays a
+    # plain write that only needs the go-live.
     case " $words_sp " in
-        *' review '* | *' approve '*) act=review ;;
-        *' comment '* | *' reply '* | *' note '*) act=comment ;;
+        *' issue '* | *' issues '* | *' pull '* | *' pr '* | *' merge '* | *' mr '* | *' review '* | *' discussion '* | *' commit '* | *' ticket '*) forge=1 ;;
+    esac
+    case " $words_sp " in
+        *' review '*) act=review ;;
+        *' approve '*) [ "$forge" = 0 ] || act=review ;;
+        *' comment '* | *' reply '* | *' note '*) [ "$forge" = 0 ] || act=comment ;;
         *' issue '* | *' idea '* | *' bug '* | *' ticket '*)
             case " $words_sp " in *' create '* | *' add '* | *' report '* | *' new '* | *' open '*) act=issue ;; esac
             ;;
     esac
-    case " $words_sp " in *' label '* | *' labels '* | *' board '*) [ -n "$act" ] || act=handover ;; esac
+    if [ -z "$act" ]; then
+        case " $words_sp " in
+            *' board '*) act=handover ;;
+            *' label '* | *' labels '*) [ "$forge" = 0 ] || act=handover ;;
+        esac
+    fi
     [ -n "$act" ] || return 0
     case "$act" in issue) secs="issue idea bug" ;; *) secs="$act" ;; esac
     # shellcheck disable=SC2086 # secs is a word list
@@ -395,6 +410,16 @@ while IFS= read -r seg; do
             esac
             ;;
     esac
+    # an edit is a hand-over only when it changes labels or the project board; a title or
+    # body edit is no guided action (it still needs the go-live)
+    if [ "$gact" = handover ]; then
+        gact=""
+        for x in "${w[@]:3}"; do
+            case "$x" in
+                --add-label* | --remove-label* | --add-project* | --remove-project* | --label* | --unlabel* | -l | -l?* | -u | -u?*) gact=handover ;;
+            esac
+        done
+    fi
     [ -n "$label" ] || continue
     dir=$(resolve_credo_dir "$target")
     [ -n "$dir" ] || continue

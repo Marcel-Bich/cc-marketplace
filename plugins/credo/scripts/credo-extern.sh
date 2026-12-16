@@ -682,7 +682,7 @@ guide_steps_tsv() {
         function used(v) { return v != "" && tolower(v) !~ /^none([[:space:]]|\(|$)/ }
         END {
             p = ""
-            for (i = 1; i <= n; i++) if (sec[i] == main && key[i] == "path" && used(val[i])) p = p (p == "" ? "" : ", ") val[i]
+            for (i = 1; i <= n; i++) if (sec[i] == main && key[i] == "path" && used(val[i])) p = (p == "" ? val[i] : p ", " val[i])
             if (p == "") p = "gh/git (default)"
             emit(main ".path", 0, "", "write through " p)
             if (main == "issue" || main == "idea" || main == "bug") {
@@ -763,7 +763,7 @@ cmd_guide_steps() {
 }
 
 cmd_guide_check() {
-    local top g file action id opt cond text rc mark missing=0
+    local top g file action id opt cond text rc mark missing=0 seen=0
     [ $# -ge 3 ] || die 2 "usage: guide-check <dir> <id> <action> [--decision <kind>]"
     top=$(toplevel "$1") || exit 4
     case "$2" in '' | *[!0-9]*) die 2 "item id must be a number: $2" ;; esac
@@ -781,6 +781,7 @@ cmd_guide_check() {
     check_decision "$g" "$DECISION"
     while IFS=$'\t' read -r id opt cond text; do
         [ -n "$id" ] || continue
+        seen=$((seen + 1))
         [ "$cond" = - ] && cond=""
         step_applies "$cond" "$DECISION"; rc=$?
         if [ "$rc" = 1 ]; then continue; fi
@@ -810,6 +811,10 @@ cmd_guide_check() {
             *) echo "missing: $id: $text"; missing=1 ;;
         esac
     done < <(guide_steps_tsv "$g" "$action")
+    if [ "$seen" = 0 ]; then
+        echo "missing: cannot read the steps of $action from $g (awk error?)"
+        return 1
+    fi
     return "$missing"
 }
 

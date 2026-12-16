@@ -230,6 +230,16 @@ deny "guide: other server's issue create denied" mcp__github__create_issue "" "$
 deny "guide: other server comment denied (the guide names gh for comments)" mcp__github__add_issue_comment "" "$GD" sess-g
 allow "guide: unrelated MCP write passes after go-live" mcp__calendar__create_event "" "$GD" sess-g
 allow "guide: MCP read of the guide's server passes" mcp__acme__get_issue "" "$GD" sess-g
+allow "guide: unrelated server's reply (no forge noun) passes" mcp__mail__reply "" "$GD" sess-g
+allow "guide: unrelated server's label_message passes" mcp__mail__label_message "" "$GD" sess-g
+allow "guide: unrelated server's update_note passes" mcp__notes__update_note "" "$GD" sess-g
+deny "guide: other server's issue label write denied (hand-over)" mcp__github__add_issue_labels "" "$GD" sess-g
+deny "guide: other server's merge request approve denied" mcp__gitlab__approve_merge_request "" "$GD" sess-g
+allow "guide: gh pr edit of the title is no hand-over" Bash "CREDO_ITEM=1 gh pr edit 4 --title x" "$GD"
+allow "guide: gh issue edit of the body is no hand-over" Bash "CREDO_ITEM=1 gh issue edit 4 --body x" "$GD"
+deny "guide: gh pr edit with --add-project is a hand-over" Bash "CREDO_ITEM=1 gh pr edit 4 --add-project board" "$GD"
+deny "guide: glab mr update --label is a hand-over" Bash "CREDO_ITEM=1 glab mr update 4 --label x" "$GD"
+deny "guide: gh pr edit --title still needs the go-live" Bash "CREDO_ITEM=2 gh pr edit 4 --title x" "$GD"
 echo 2 > "$GD/.credo/extern/active/sess-g"
 deny "guide: named MCP path still needs the go-live" mcp__acme__review_post "" "$GD" sess-g
 deny "guide: commented-out gh path does not count" Bash "CREDO_ITEM=1 gh pr review 4 --approve" "$GD"

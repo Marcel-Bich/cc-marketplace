@@ -162,7 +162,7 @@ The guide is the local file `.credo/go-live-guide.md` (inside the excluded `.cre
 
 Decision: the guide is its own file, not a managed `RULES.md` block. It is structured data that the guard, `guide-steps` and `guide-check` parse, and the owner edits it without touching the managed rule blocks.
 
-With the local-dev guard on, the guide is enforced after GO-LIVE: a direct `gh pr review`, `gh pr|issue comment`, `gh issue create` or `gh pr|issue edit` is denied when the guide names an MCP tool (and no CLI) for that action; MCP write tools of a server the guide names pass only when the guide names them. A CLI fallback from the guide's `fallback` section is allowed only after the owner's words for that item, recorded as `- <date> (GUIDE-FALLBACK: "<owner quote>")`.
+With the local-dev guard on, the guide is enforced after GO-LIVE: a direct `gh pr review`, `gh pr|issue comment`, `gh issue create` or a label/project `gh pr|issue edit` is denied when the guide names an MCP tool (and no CLI) for that action; MCP write tools of a server the guide names pass only when the guide names them. A CLI fallback from the guide's `fallback` section is allowed only after the owner's words for that item, recorded as `- <date> (GUIDE-FALLBACK: "<owner quote>")`.
 
 ## Step 8: Switch extern mode on
 

@@ -15,7 +15,7 @@ bump: minor
 - `credo-extern.sh` subcommands `guide-init`, `guide-set`, `guide-unset`, `guide`,
   `guide-sources`, `guide-steps` and `guide-check`; `status` and `preflight` report the guide
 - The local-dev guard enforces the guide after go-live: `gh pr review`, `gh pr|issue comment`,
-  `gh issue create`, `gh pr|issue edit` (and `glab` equivalents) are denied when the guide
+  `gh issue create`, label/project `gh pr|issue edit` (and `glab` equivalents) are denied when the guide
   names an MCP tool and no CLI for the action; MCP write tools of the guide's server pass only
   when the guide names them; a CLI fallback needs a `(GUIDE-FALLBACK: "<owner quote>")`
   History line
