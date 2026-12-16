@@ -214,6 +214,8 @@ item_ctx() { # pin dir -> the injected context for a general-purpose subagent
 }
 case "$(item_ctx "$TMP/nopins")" in *"Record and gate work as a credo item"*) unpinned_item=yes ;; *) unpinned_item=no ;; esac
 check "no pin: credo backend keeps the item clause" yes "$unpinned_item"
+case "$(item_ctx "$TMP/nopins")" in *"Never add the optional item sections (Abstract, Current state, Risks and trade-offs) on your own"*) opt_sections=yes ;; *) opt_sections=no ;; esac
+check "credo backend: subagents never add optional item sections" yes "$opt_sections"
 case "$(item_ctx "$PIN_DIR")" in *"Record and gate work as a credo item"*) pinned_item=yes ;; *) pinned_item=no ;; esac
 check "pinned gsd backend: item clause dropped" no "$pinned_item"
 

@@ -147,6 +147,8 @@ Item ids come from `scripts/credo-id-next.sh`. The counter file holds the last i
 
 A work item is one Markdown file (`templates/item.template.md`). Its frontmatter is lean and mandatory: `id`, `title`, `created`, `type` (bug | optimization | feature | question | chore), and `ui` (true means a visual verify is part of the Definition of Done). The optional `audit: full` forces the full audit tier (see Audit depth). There is no status field, because the folder is the status.
 
+The body sections are `Requirement (verbatim)`, `Success Criteria (= DoD)`, `Implemented`, `Verify` and `History`. Three optional sections may be added, `## Abstract` (at most 3 sentences, at the top), plus `## Current state` (the baseline, mainly for bugs and optimizations) and `## Risks and trade-offs` (trade-offs, risks and a `Manual steps after deploy` list) between the requirement and the success criteria. They are agent summaries and never binding (the verbatim requirement stays authoritative, the success criteria are the only target). Only the main agent decides per item which of them make sense and fills them; subagents never add them, at most they report a strong need. The audit checks that every listed manual step after deploy is documented (README, CHANGELOG, release note or done report), never judges against Abstract or Current state, and an empty or missing optional section is no finding.
+
 The lifecycle, moving the file with `scripts/credo-item-move.sh`:
 
 1. **clarify** (`items/1_todo/1_clarify/`) - requirement captured verbatim, success criteria drafted.

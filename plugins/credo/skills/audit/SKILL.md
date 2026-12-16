@@ -140,6 +140,12 @@ For the item under review, gather the ground truth first (read, do not guess):
   lists what it tried to break. A missing list is a **MINOR** finding; a case you break that
   the list claims held is judged by its own severity.
 - Any living conventions under `.credo/docs/` and relevant project `docs/**`.
+- Optional sections (credo `items`, "Optional sections"). Every entry under
+  `Manual steps after deploy` in `## Risks and trade-offs` must be documented in the README,
+  CHANGELOG, release note or the done report; an undocumented one is a **MAJOR** finding.
+  Never judge against `## Abstract` or `## Current state` (they are not binding), and an
+  empty or missing optional section is no finding. The auditor never adds these sections; a
+  strong need goes into the report for the main agent.
 
 Then compare the actual built result (files, wiring, tests, verify evidence) against
 that ground truth. Confirm each success criterion is genuinely met, that new code is

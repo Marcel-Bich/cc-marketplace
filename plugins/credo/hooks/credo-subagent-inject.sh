@@ -100,7 +100,7 @@ if [[ "$light_block" -eq 0 ]]; then
     if [[ "$backend" == "gsd" ]]; then
         item_clause=""
     else
-        item_clause=" Record and gate work as a credo item; work counts as done only after the mandatory post-completion audit gate, with docs updated in the same change (items and audit skills)."
+        item_clause=" Record and gate work as a credo item; work counts as done only after the mandatory post-completion audit gate, with docs updated in the same change (items and audit skills). Never add the optional item sections (Abstract, Current state, Risks and trade-offs) on your own; the main agent decides them - at most report a strong need in your final report."
     fi
     rules="${rules/__ITEM_CLAUSE__/$item_clause}"
 

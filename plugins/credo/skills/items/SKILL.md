@@ -443,7 +443,8 @@ agent` item as human. When in doubt, human.
 ## Body sections
 
 Use these English headings in this order. A blank template ships at
-`"${CLAUDE_PLUGIN_ROOT}/templates/item.template.md"`.
+`"${CLAUDE_PLUGIN_ROOT}/templates/item.template.md"`. Optional sections (Abstract, Current
+state, Risks and trade-offs, Freigaben) are described below the list.
 
 1. **Requirement (verbatim)** - the requirement in the user's own words, quoted exactly,
    with its source. Never trim, soften, reinterpret, or invent constraints. Keep
@@ -487,6 +488,34 @@ Use these English headings in this order. A blank template ships at
    the folder an item is in MUST match the target of its last History line. A mismatch is a
    detected mis-move - flag it and correct it. This is the contradiction detector, achieved
    without adding a second status source.
+
+### Optional sections - Abstract, Current state, Risks and trade-offs
+
+Three optional, agent-written sections. `## Abstract` sits directly after the frontmatter;
+`## Current state` and `## Risks and trade-offs` sit between Requirement (verbatim) and
+Success Criteria (= DoD). Keep them short.
+
+- **Abstract** - at most 3 sentences on what the item is about. A summary only and never
+  binding; the Requirement (verbatim) stays authoritative.
+- **Current state** - mainly for bugs and optimizations, the baseline before the change
+  (behavior, a measurement). Never binding; the Success Criteria (= DoD) are the only target.
+  There is no "Target state" section.
+- **Risks and trade-offs** - trade-offs and risks of the chosen approach, plus a list
+  `Manual steps after deploy` (e.g. "set xyz to true by hand"; "none" is fine). A trade-off
+  the owner decided is quoted verbatim in the Requirement or History and only referenced here.
+
+Rules:
+
+- **The main agent decides.** Per item, the main agent judges which optional sections make
+  sense, and fills and updates them (typically during clarify, and after a build when new
+  risks or manual steps turned up). No section is mandatory for any item.
+- **Subagents never add them.** Builders, auditors and clarify agents do only what the item
+  says and never add these sections on their own. At most they report a strong need (a risk
+  or a manual step after deploy they found) in their final report; the main agent then
+  decides whether to record it.
+- **Audit.** Every listed manual step after deploy must be documented (README, CHANGELOG,
+  release note or the done report). The audit never judges against Abstract or Current state,
+  and an empty or missing optional section is no finding (credo `audit`).
 
 ### Freigaben - approvals for downloads and installs (optional)
 
@@ -680,6 +709,9 @@ items must not go stale. Sweep the entire file:
   file - including the head, the `Requirement` section, and `History` notes (for example a
   `> URGENT:` note that a now-answered decision has resolved) - updated or removed.
 - Cross-references to other items that a change has made stale.
+- The optional sections (Abstract, Current state, Risks and trade-offs) where they exist.
+  The main agent updates a stale claim there; a subagent running the sweep reports it
+  instead of editing or adding these sections ("Optional sections" above).
 
 "Where needed / sensible": this is not a licence-to-churn - it forces no cosmetic edit and
 no rewrite of prose that is still accurate. But every stale CLAIM must go: nothing in the
