@@ -796,6 +796,12 @@ An item may move into `2_done/` ONLY when ALL of these hold. This gate is hard.
    `safety`, "own leftovers through the cleanup helper"). The move itself only lists the
    session TMPDIR (`item-close`, report only: parallel subagents share it); the sweep removes
    it after the session ended.
+8. **Extern projects: every GO-LIVE guide step done** - when the project is in extern mode
+   and the item performed an outward action after its go-live, the steps the project's
+   GO-LIVE guide (`.credo/go-live-guide.md`) requires for that action are ticked in the
+   item's `## GO-LIVE steps`: `credo-extern.sh guide-check <repo> <id> <action> [--decision
+   <kind>]` exits 0. Optional steps ("optional, if allowed") may be skipped with a note.
+   Without a guide the default applies and nothing is checked.
 
 The parent's DoD is all-or-nothing over its BUILDABLE criteria ONLY. A
 "measure-then-user-decide" point (a user-only decision that arises only after a measurement

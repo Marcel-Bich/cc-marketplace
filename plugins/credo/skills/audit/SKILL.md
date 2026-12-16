@@ -139,6 +139,15 @@ For the item under review, gather the ground truth first (read, do not guess):
 - The builder's adversarial self-check (credo `items`, Build-completion gate): its report
   lists what it tried to break. A missing list is a **MINOR** finding; a case you break that
   the list claims held is judged by its own severity.
+- GO-LIVE guide steps (extern projects only: `credo-extern.sh status <repo>` says
+  `enabled: true`). For every outward action the item performed after its go-live (review,
+  comment, issue, idea, bug, handover), run
+  `credo-extern.sh guide-check <repo> <id> <action> [--decision <kind>]` (the decision kind
+  from the item's report or History). Every step the guide requires for that action must be
+  ticked `[x]` in the item's `## GO-LIVE steps`; a step marked "optional, if allowed" may be
+  `[-] ... (skipped: <note>)`. A missing or skipped required step, or a skipped optional step
+  without a note, is a **BLOCKER** (the action did not follow the project's way). Without a
+  guide the check passes with the default note; nothing to flag.
 - Any living conventions under `.credo/docs/` and relevant project `docs/**`.
 - Optional sections (credo `items`, "Optional sections"). Every entry under
   `Manual steps after deploy` in `## Risks and trade-offs` must be documented in the README,

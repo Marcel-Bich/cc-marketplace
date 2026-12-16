@@ -245,6 +245,14 @@ Read all dimension files and merge them into `00-FINAL-REPORT.md`:
 Give the user the recommendation and the path to the report. Do not merge, close, or push
 anything without explicit user confirmation.
 
+**GO-LIVE in an extern project:** when the owner gives the go-live for an outward action
+(a comment, a review decision, a label or the hand-over), work through the project's GO-LIVE
+guide step by step, exactly as the `pr-review` skill's section "GO-LIVE: work through the
+guide step by step" says: `credo-extern.sh guide-steps <repo> <action> [--decision <kind>]`
+into the item, only the guide's write path, its hand-over steps, tick each step, optional
+steps may be skipped with a note, and `credo-extern.sh guide-check` passes before done.
+Without a guide the default applies (`gh`/`git`, no hand-over steps); say so.
+
 ## Decision stances (apply the maintainer's, else present neutrally)
 
 Different maintainers handle PRs differently. If the user/repo has a standing policy, follow it;
