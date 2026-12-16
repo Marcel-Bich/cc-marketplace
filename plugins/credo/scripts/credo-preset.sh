@@ -17,6 +17,23 @@
 #   credo-preset.sh json            machine-readable dump of the active preset (spawn guard)
 #   credo-preset.sh list            preset names, one per line
 #   credo-preset.sh active          the active preset name
+#   credo-preset.sh describe [name|--all]
+#                                   compact overview for the onboarding question: the
+#                                   current preset and where it is set, then per preset
+#                                   the main-agent recommendation, model/effort per role
+#                                   with its escalation rungs and a rough subagent cost
+#                                   relative to the cheapest preset. Generated from the
+#                                   resolved preset data (default: the current preset)
+#   credo-preset.sh ask-due         exit 0 when the onboarding preset question is due:
+#                                   the project config sets neither preset nor
+#                                   preset_onboarded (reads that one file, no python)
+#   credo-preset.sh set <name>      write "preset: <name>" into the project config
+#   credo-preset.sh keep            record "preset_onboarded: kept" in the project config
+#                                   (the answer "keep the current preset"; no preset
+#                                   line, so a global preset keeps applying)
+#                                   set and keep create the project .credo via
+#                                   credo-init.sh when it is missing; from a launch hub
+#                                   without a pinned target they refuse (exit 4)
 #
 # stage fields:    preset role attempt stage model alias effort allowed attempts action
 #                  next next-model next-effort note min-allowed max-allowed forbidden
@@ -57,9 +74,10 @@
 # on stderr and that role falls back to the built-in balanced definition. An unknown
 # preset name warns and falls back to balanced. Missing prompt keys add nothing.
 #
-# Exit codes: 0 ok, 1 preset error (extends cycle or unknown base), 2 usage error
-# (unknown role or command, bad attempt, bad --field).
-# The helper is read-only: it never writes config or state.
+# Exit codes: 0 ok, 1 preset error (extends cycle or unknown base) or not due
+# (ask-due), 2 usage error (unknown role, command or preset, bad attempt, bad
+# --field), 4 set/keep from a launch hub without a pinned target.
+# Only set and keep write (the project config); every other command is read-only.
 
 # python3 by name is missing or only the Store alias stub on native Windows: resolve the
 # interpreter once (../hooks/credo-python-lib.sh; unchanged python3 elsewhere).
@@ -73,7 +91,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CFG="$SCRIPT_DIR/credo-config.sh"
 
 usage() {
-    echo "usage: credo-preset.sh [--field <name>] stage <role> [attempt] | mainagent | show [name] | json | list | active" >&2
+    echo "usage: credo-preset.sh [--field <name>] stage <role> [attempt] | mainagent | show [name] | json | list | active | describe [name|--all] | ask-due | set <name> | keep" >&2
 }
 
 FIELD=""
@@ -105,6 +123,93 @@ if [ "${#ARGS[@]}" -eq 0 ]; then
     exit 2
 fi
 
+# --- onboarding answer: ask-due, set, keep (project config) -------------------------
+# The project config file is the one credo-config.sh reads as its project layer
+# (CREDO_PROJECT > CREDO_DIR > session pin > cwd git toplevel), taken from `paths`.
+project_file() {
+    CREDO_SKIP_ENSURE=1 "$CFG" paths 2>/dev/null \
+        | sed -n 's/^project: \(.*\) (\(present\|missing\))$/\1/p'
+}
+
+# set_line <file> <key> <value>: replace the top-level key line in place (first one;
+# later duplicates are dropped) or append it. Atomic (tmp + mv).
+set_line() {
+    local file="$1" key="$2" value="$3" tmp
+    tmp="$file.tmp.$$"
+    awk -v k="$key" -v v="$value" '
+        index($0, k ":") == 1 { if (!done) print k ": " v; done = 1; next }
+        { print }
+        END { if (!done) print k ": " v }
+    ' "$file" > "$tmp" && mv -f "$tmp" "$file"
+}
+
+# prepare_project: print the project config path, creating it when missing. From a
+# launch hub without a pinned target nothing is written (exit 4).
+prepare_project() {
+    local file dir rc
+    file="$(project_file)"
+    if [ -z "$file" ]; then
+        echo "credo-preset: could not resolve the project config" >&2
+        return 1
+    fi
+    if [ -z "${CREDO_PROJECT:-}" ]; then
+        CREDO_SKIP_ENSURE=1 "$CFG" resolve-project >/dev/null 2>&1
+        rc=$?
+        if [ "$rc" -eq 4 ] && [ "$(CREDO_SKIP_ENSURE=1 "$CFG" is-hub 2>/dev/null)" = "true" ]; then
+            echo "credo-preset: the cwd is a launch hub and no target is pinned - pin the repo with /credo:project <path> first" >&2
+            return 4
+        fi
+    fi
+    if [ ! -f "$file" ]; then
+        dir="$(dirname "$file")"
+        if [ -n "${CREDO_PROJECT:-}" ]; then
+            mkdir -p "$dir" && : > "$file"
+        else
+            # credo-init creates the .credo tree, the config stub and the git-exclude
+            # block; run it inside the target repo so the exclude lands there.
+            ( cd "$(dirname "$dir")" && CREDO_DIR="$dir" "$SCRIPT_DIR/credo-init.sh" >/dev/null 2>&1 )
+            [ -f "$file" ] || { mkdir -p "$dir" && : > "$file"; }
+        fi
+    fi
+    printf '%s\n' "$file"
+}
+
+case "${ARGS[0]}" in
+    ask-due)
+        file="$(project_file)"
+        if [ -n "$file" ] && [ -f "$file" ] \
+            && grep -Eq '^(preset|preset_onboarded)[[:space:]]*:[[:space:]]*[^[:space:]#]' "$file"; then
+            exit 1
+        fi
+        exit 0
+        ;;
+    set)
+        if [ "${#ARGS[@]}" -ne 2 ] || [ -z "${ARGS[1]}" ]; then
+            echo "credo-preset: usage: set <name>" >&2
+            exit 2
+        fi
+        known="$("${BASH_SOURCE[0]}" list 2>/dev/null)"
+        if ! printf '%s\n' "$known" | grep -qxF -- "${ARGS[1]}"; then
+            echo "credo-preset: unknown preset '${ARGS[1]}' (known: $(printf '%s' "$known" | tr '\n' ',' | sed 's/,/, /g'))" >&2
+            exit 2
+        fi
+        file="$(prepare_project)" || exit $?
+        set_line "$file" preset "${ARGS[1]}" || exit 1
+        echo "preset: ${ARGS[1]} -> $file"
+        exit 0
+        ;;
+    keep)
+        if [ "${#ARGS[@]}" -ne 1 ]; then
+            echo "credo-preset: usage: keep" >&2
+            exit 2
+        fi
+        file="$(prepare_project)" || exit $?
+        set_line "$file" preset_onboarded kept || exit 1
+        echo "preset_onboarded: kept -> $file"
+        exit 0
+        ;;
+esac
+
 # Layered presets (builtin < global < profile < project), plus the builtin ones alone
 # (the fallback target), the raw preset selector and the layered default spawn limits.
 # Read-only: no ensure-global.
@@ -115,6 +220,12 @@ CREDO_BUILTIN_PRESETS_JSON="$(CREDO_GLOBAL=/nonexistent CREDO_PROFILE=/nonexiste
     "$CFG" get presets 2>/dev/null)" || CREDO_BUILTIN_PRESETS_JSON="{}"
 CREDO_SPAWN_LIMITS_JSON="$("$CFG" get default-spawn-limits 2>/dev/null)" || CREDO_SPAWN_LIMITS_JSON="{}"
 export CREDO_PRESETS_JSON CREDO_ACTIVE_RAW CREDO_BUILTIN_PRESETS_JSON CREDO_SPAWN_LIMITS_JSON
+# describe names the layer that sets the preset (global, profile, project; empty = unset)
+CREDO_ACTIVE_LAYER=""
+if [ "${ARGS[0]}" = "describe" ]; then
+    CREDO_ACTIVE_LAYER="$("$CFG" source preset 2>/dev/null | sed -n '1s/:.*//p')" || CREDO_ACTIVE_LAYER=""
+fi
+export CREDO_ACTIVE_LAYER
 
 exec "$CREDO_PYTHON" -I - "$FIELD" "${ARGS[@]}" <<'PY'
 import json
@@ -767,6 +878,87 @@ def show(name_arg):
     sys.stdout.write("\n".join(out) + "\n")
 
 
+# Rough subagent cost of a pair for describe: model weight by price tier, effort weight
+# by thinking tokens. Only the ratio between presets is shown, never an absolute price.
+COST_MODEL = {"claude-haiku-5-5": 1.0, "claude-sonnet-5-5": 3.0, "claude-opus-5-5": 5.0}
+COST_EFFORT = {"low": 1.0, "medium": 1.5, "high": 2.0, "xhigh": 2.5, "max": 3.0}
+LAYER_TEXT = {"global": "global config", "profile": "profile config", "project": "project config"}
+
+
+def rung_label(stage):
+    if stage.get("capped"):
+        model, effort = stage["capped"].split("/", 1)
+        return "%s/%s" % (MODELS.get(model, model), effort)
+    return stage["alias"]
+
+
+def chain_text(role_def):
+    """Escalation rungs of a role in one line, e.g. haiku/xhigh x2 -> opus/medium x5 -> back to you."""
+    stages = role_def["stages"]
+    parts = []
+    for stage in stages:
+        label = rung_label(stage)
+        if stage["attempts"] == UNTIL:
+            parts.append(label + (" until done" if len(stages) > 1 else ""))
+        else:
+            parts.append("%s x%d" % (label, stage["attempts"]))
+    if stages[-1]["attempts"] != UNTIL:
+        parts.append("back to you")
+    return " -> ".join(parts)
+
+
+def subagent_cost(eff):
+    """Sum over the roles of the first rung's pair (the one a first spawn uses)."""
+    total = 0.0
+    for role in ROLES:
+        model, effort = pick_pair(eff["roles"][role]["stages"][0], role, eff["limits"])
+        total += COST_MODEL[model] * COST_EFFORT[effort]
+    return total
+
+
+def describe(arg):
+    presets = load_json("CREDO_PRESETS_JSON")
+    names = sorted(presets)
+    if arg and arg != "--all" and arg not in names:
+        die("unknown preset '%s' (known: %s)" % (arg, ", ".join(names)))
+    current = effective()[0]["name"]
+    resolved = {}
+    for name in names:
+        try:
+            resolved[name] = resolve_named(name)
+        except SystemExit:
+            warn("preset '%s' cannot be resolved - left out" % name)
+    costs = {name: subagent_cost(eff) for name, (eff, _) in resolved.items()}
+    base = min(costs.values()) if costs else 0.0
+    if arg == "--all":
+        shown = [n for n in names if n in resolved]
+    else:
+        shown = [n for n in [arg or current] if n in resolved]
+    layer = os.environ.get("CREDO_ACTIVE_LAYER", "").strip()
+    out = ["current preset: %s (%s)" % (current, LAYER_TEXT.get(layer, "default, no preset set"))]
+    for name in shown:
+        eff, origin = resolved[name]
+        tags = [t for t, on in (("current", name == current), ("custom", origin == "custom")) if on]
+        ratio = int(costs[name] / base * 10 + 0.5) / 10.0 if base else 0.0
+        cheapest = " (cheapest)" if base and costs[name] <= base else ""
+        out.append("")
+        out.append("%s%s - subagent cost ~%.1fx%s" % (
+            name, " (%s)" % ", ".join(tags) if tags else "", ratio, cheapest))
+        main = eff["main"]
+        out.append("  main agent (recommended, set with /model and /effort): %s/%s"
+                   % (MODELS[main["model"]], main["effort"]))
+        for role in ROLES:
+            out.append("  %s: %s" % (role, chain_text(eff["roles"][role])))
+    out.append("")
+    out.append("subagent cost: rough estimate relative to the cheapest preset, from the first rung "
+               "of each role (model weight haiku 1, sonnet 3, opus 5 by price tier; effort weight "
+               "low 1, medium 1.5, high 2, xhigh 2.5, max 3). Escalations add to it; the main agent "
+               "is your own choice and not included. \"low..xhigh\" = any effort in that range, "
+               "\"A or B\" = either pair, \"x4\" = attempts on a rung before the next "
+               "one takes over, \"back to you\" = the item returns to you.")
+    sys.stdout.write("\n".join(out) + "\n")
+
+
 def alias_pairs(pairs):
     return sorted(([MODELS[m], e] for m, e in pairs), key=lambda p: (
         ("haiku", "sonnet", "opus").index(p[0]), EFFORTS.index(p[1])))
@@ -828,8 +1020,13 @@ def main():
     elif cmd == "active":
         eff, _, _ = effective()
         sys.stdout.write("%s\n" % eff["name"])
+    elif cmd == "describe":
+        if len(args) > 2:
+            die("usage: describe [name|--all]")
+        describe(args[1] if len(args) == 2 else "")
     else:
-        die("unknown command '%s' (use stage, mainagent, show, json, list or active)" % cmd)
+        die("unknown command '%s' (use stage, mainagent, show, json, list, active, describe, "
+            "ask-due, set or keep)" % cmd)
 
 
 main()

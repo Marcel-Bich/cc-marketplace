@@ -849,5 +849,83 @@ check "extends: active preset with a cycle fails stage (exit 1)" 1 "$?"
 check "stdlib parser: extends chain" "claude-opus-5-5 / medium" "$(sed -i 's/^preset: loop-a$/preset: child/' "$CREDO_GLOBAL"; CREDO_CONFIG_STDLIB_YAML=1 "$SUT" show child 2>/dev/null | sed -n 's/^mainagent: \(.*\) (recommendation only).*/\1/p')"
 reset_cfg
 
+# --- 17. onboarding preset question: describe, ask-due, set, keep (#266) -------
+# describe is generated from the resolved preset data, so it never drifts from it.
+out="$("$SUT" describe --all 2>"$TMP/err")"
+check "describe --all: no warning" "" "$(err)"
+contains "describe --all: current preset and its source" "current preset: balanced (default, no preset set)" "$out"
+contains "describe --all: balanced header" "balanced (current) - subagent cost ~1.1x" "$out"
+contains "describe --all: budget is the cost base" "budget - subagent cost ~1.0x (cheapest)" "$out"
+contains "describe --all: quality cost" "quality - subagent cost ~3.3x" "$out"
+contains "describe --all: main agent recommendation" "  main agent (recommended, set with /model and /effort): opus/medium" "$out"
+contains "describe --all: balanced build chain" "  build: haiku/xhigh x4 -> opus/medium x2 -> haiku/xhigh x4 -> opus/medium until done" "$out"
+contains "describe --all: balanced hard chain" "  hard: haiku/xhigh x2 -> opus/medium x5 -> back to you" "$out"
+contains "describe --all: effort range" "  explore: haiku/low..xhigh" "$out"
+contains "describe --all: allowed pairs" "  explore: haiku/xhigh or opus/medium" "$out"
+contains "describe --all: budget hard escalation" "  hard: haiku/xhigh x3 -> opus/medium x1 -> back to you" "$out"
+contains "describe --all: cost footnote" "relative to the cheapest preset" "$out"
+check "describe --all: presets in list order" "balanced budget quality" "$(printf '%s\n' "$out" | sed -n 's/^\([a-z][a-z-]*\)\( (current)\)\{0,1\} - subagent cost.*/\1/p' | tr '\n' ' ' | sed 's/ $//')"
+out="$("$SUT" describe quality 2>/dev/null)"
+contains "describe <name>: that preset" "quality - subagent cost ~3.3x" "$out"
+lacks "describe <name>: no other preset" "budget - subagent" "$out"
+out="$("$SUT" describe 2>/dev/null)"
+contains "describe: the current preset by default" "balanced (current)" "$out"
+"$SUT" describe nosuch >/dev/null 2>&1
+check "describe unknown preset exits 2" 2 "$?"
+printf 'preset: quality\npresets:\n  my-mix:\n    mainagent: {model: claude-opus-5-5, effort: medium}\n    explore: {model: claude-haiku-5-5, effort: low}\n    build: {model: claude-haiku-5-5, effort: low}\n    review: {model: claude-haiku-5-5, effort: low}\n    hard: {model: claude-haiku-5-5, effort: low}\n' | write_global
+out="$("$SUT" describe --all 2>/dev/null)"
+contains "describe --all: global source named" "current preset: quality (global config)" "$out"
+contains "describe --all: custom preset listed and cheapest" "my-mix (custom) - subagent cost ~1.0x (cheapest)" "$out"
+contains "describe --all: costs relative to the custom one" "quality (current) - subagent cost ~6.3x" "$out"
+
+# ask-due: due until the project layer sets preset or preset_onboarded
+reset_cfg
+"$SUT" ask-due; check "ask-due: no project config -> due" 0 "$?"
+printf 'preset: quality\n' | write_global
+"$SUT" ask-due; check "ask-due: a global preset alone -> still due" 0 "$?"
+printf '# preset: budget\nhub: false\n' | write_project
+"$SUT" ask-due; check "ask-due: a commented preset line -> still due" 0 "$?"
+printf 'preset: budget\n' | write_project
+"$SUT" ask-due; check "ask-due: project preset -> not due" 1 "$?"
+printf 'preset_onboarded: kept\n' | write_project
+"$SUT" ask-due; check "ask-due: kept recorded -> not due" 1 "$?"
+
+# set / keep write the project config
+reset_cfg
+printf '# credo per-project config (YAML).\nprobe: x\n' | write_project
+out="$("$SUT" set quality 2>&1)"; check "set: exit 0" 0 "$?"
+contains "set: confirms the file" "preset: quality ->" "$out"
+check "set: active is the new preset" "quality" "$("$SUT" active 2>/dev/null)"
+check "set: other lines kept" "probe: x" "$(grep '^probe:' "$CREDO_PROJECT")"
+"$SUT" set budget >/dev/null 2>&1
+check "set: replaces the line, no duplicate" "preset: budget" "$(grep '^preset:' "$CREDO_PROJECT")"
+"$SUT" ask-due; check "set: no longer due" 1 "$?"
+"$SUT" set nosuch >/dev/null 2>"$TMP/err"; check "set unknown preset exits 2" 2 "$?"
+contains "set unknown preset: names the known ones" "known: balanced, budget, quality" "$(err)"
+check "set unknown preset: file unchanged" "preset: budget" "$(grep '^preset:' "$CREDO_PROJECT")"
+"$SUT" set >/dev/null 2>&1; check "set without a name exits 2" 2 "$?"
+reset_cfg
+printf 'preset: quality\n' | write_global
+"$SUT" keep >/dev/null 2>&1; check "keep: exit 0" 0 "$?"
+check "keep: recorded" "preset_onboarded: kept" "$(grep '^preset_onboarded:' "$CREDO_PROJECT")"
+check "keep: no preset line written (global keeps applying)" "" "$(grep '^preset:' "$CREDO_PROJECT")"
+check "keep: active unchanged" "quality" "$("$SUT" active 2>/dev/null)"
+"$SUT" ask-due; check "keep: no longer due" 1 "$?"
+"$SUT" keep >/dev/null 2>&1
+check "keep twice: one line" "1" "$(grep -c '^preset_onboarded:' "$CREDO_PROJECT")"
+
+# set without CREDO_PROJECT: a new repo gets its .credo via credo-init; a hub is refused
+NEWREPO="$TMP/newrepo"
+rm -rf "$NEWREPO"; mkdir -p "$NEWREPO"; git -C "$NEWREPO" init -q
+( cd "$NEWREPO" && env -u CREDO_PROJECT -u CREDO_DIR "$SUT" set budget >/dev/null 2>&1 )
+check "set in a fresh repo: .credo/config created" "preset: budget" "$(grep '^preset:' "$NEWREPO/.credo/config" 2>/dev/null)"
+contains "set in a fresh repo: credo-init excluded .credo from git" ".credo/**" "$(cat "$NEWREPO/.git/info/exclude" 2>/dev/null)"
+HUB2="$TMP/hub2"
+rm -rf "$HUB2"; mkdir -p "$HUB2/.credo"; git -C "$HUB2" init -q; printf 'hub: true\n' > "$HUB2/.credo/config"
+( cd "$HUB2" && env -u CREDO_PROJECT -u CREDO_DIR CREDO_SESSION_PROJECTS_DIR="$TMP/no-pins" "$SUT" set budget >/dev/null 2>&1 )
+check "set from an unpinned hub exits 4" 4 "$?"
+check "set from an unpinned hub: hub config untouched" "hub: true" "$(cat "$HUB2/.credo/config")"
+reset_cfg
+
 printf 'test-credo-preset: %d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

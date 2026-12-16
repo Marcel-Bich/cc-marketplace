@@ -195,6 +195,24 @@ answer with `... optin yes`, `... optin later` (asked again in a few days) or `.
 (never offered automatically); on Yes run `/credo:optimize` after this confirmation. Skip
 the question when it was already asked in this session's onboarding.
 
+Then check whether the model-preset question for this project is due (exit 0 = due: the
+project config sets neither `preset` nor `preset_onboarded`):
+
+```bash
+"${CLAUDE_PLUGIN_ROOT}/scripts/credo-preset.sh" ask-due
+```
+
+If it is due and this is not autonomous work, run
+`"${CLAUDE_PLUGIN_ROOT}/scripts/credo-preset.sh" describe --all`, show its output (the current
+preset and, per preset, the main-agent recommendation, model/effort per role with the
+escalation rungs and a rough relative cost, generated from the preset definitions; keep names
+and numbers exactly, translate only the prose) and ask once via AskUserQuestion whether to keep
+the current preset or pick another (keep first, then the other presets, at most four options).
+Record the answer with `... keep` or `... set <name>` (writes `preset: <name>` into the project
+config). It is never asked again for this project; `/credo:setup` can change it any time. Ask it
+in the same AskUserQuestion round as the optimisation question when both are due, and skip it
+when it was already asked in this session's onboarding.
+
 Then check whether this session runs inside tmux (skip this when the SessionStart hook
 already injected its "does not run inside tmux" line this session, or in autonomous mode):
 
