@@ -2,6 +2,20 @@ Consolidated changelog of all plugins in this marketplace. Newest first. Months 
 
 # 2026-12
 
+## limit
+
+### v2
+
+#### v2.37
+
+##### v2.37.6
+
+###### Fixed
+
+- The statusline shows the credo project pin also when the pinned target is no git repo:
+  instead of no line at all it shows `pin: <parent>/<folder>`. A pinned git repo keeps
+  the `git:` line as before.
+
 ## credo
 
 ### v0

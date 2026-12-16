@@ -1445,10 +1445,13 @@ format_output() {
     #      line follows the agent live even from a non-git hub directory
     #   1. git-discovery from cwd (git rev-parse --show-toplevel)
     #   2. hub fallback: credo session-pin (soft dependency on the credo plugin)
-    # When none resolves a repo, the git line is omitted entirely.
+    # When none resolves a repo but the credo pin points at a folder that is no
+    # git repo, a "pin: <parent>/<folder>" line shows the pinned place instead.
+    # Otherwise the git line is omitted entirely.
     if [[ "$SHOW_GIT" == "true" ]]; then
         local git_line=""
         local repo_root=""
+        local pin_dir=""
 
         # 0. Work-repo state file (highest priority). The heavy derivation happens
         #    in the hook; here we only read the file and do ONE rev-parse to keep
@@ -1500,6 +1503,9 @@ format_output() {
                     # a non-git credo project has no git info to show.
                     if git -C "$__candidate" rev-parse --git-dir >/dev/null 2>&1; then
                         repo_root="$__candidate"
+                    elif [[ -d "$__candidate" ]]; then
+                        # Non-git credo project: show the pinned place as a fallback.
+                        pin_dir="$__candidate"
                     fi
                 fi
             fi
@@ -1571,6 +1577,17 @@ format_output() {
             local git_prefix="${prefix_color}git: ${repo_label}${prefix_color_reset} "
 
             lines+=("${git_prefix}${git_line}")
+        elif [[ -n "$pin_dir" ]]; then
+            # Pinned credo project without git: "pin: <parent>/<folder>".
+            local pin_label
+            pin_label="$(basename "$(dirname "$pin_dir")")/$(basename "$pin_dir")"
+            local pin_color=""
+            local pin_color_reset=""
+            if [[ "$SHOW_COLORS" == "true" ]]; then
+                pin_color="$COLOR_GRAY"
+                pin_color_reset="$COLOR_RESET"
+            fi
+            lines+=("${pin_color}pin: ${pin_label}${pin_color_reset}")
         fi
     fi
 

@@ -401,6 +401,34 @@ hasnt "highscore view: no resets-in note for an idle window" "resets in n/a" "$h
 write_cache 50 "$(iso $((NOW + 7200)))" 30
 echo "$(date +%s)" > "$DATA_DIR/history-last-write_${FAKE_PROFILE}"
 
+echo ">>> credo pin fallback without a git repo"
+# credo pin fallback (#258): a pinned credo project that is no git repo shows
+# "pin: <parent>/<folder>"; a pinned git repo keeps the "git:" line. The render
+# runs from a copy of the scripts with a stub credo-config.sh next to it, as in
+# the marketplace layout (plugins/limit/scripts, plugins/credo/scripts).
+PIN_TREE="$TEST_DIR/pintree"
+mkdir -p "$PIN_TREE/plugins/limit" "$PIN_TREE/plugins/credo/scripts" "$TEST_DIR/hub" \
+    "$TEST_DIR/notes/acme-notes/.credo" "$TEST_DIR/repos/acme-app"
+cp -R "$SCRIPT_DIR" "$PIN_TREE/plugins/limit/scripts"
+git -C "$TEST_DIR/repos/acme-app" init -q 2>/dev/null
+pin_stub() {
+    printf '#!/usr/bin/env bash\n[ "$1" = resolve-project ] || exit 2\necho "%s/.credo"\n' "$1" \
+        > "$PIN_TREE/plugins/credo/scripts/credo-config.sh"
+    chmod +x "$PIN_TREE/plugins/credo/scripts/credo-config.sh"
+}
+pin_render() {
+    printf '%s\n' "$STDIN" | jq -c --arg cwd "$TEST_DIR/hub" '.cwd = $cwd | .workspace.current_dir = $cwd' \
+        | CLAUDE_MB_LIMIT_GIT=true bash "$PIN_TREE/plugins/limit/scripts/usage-statusline.sh" 2>&1
+}
+pin_stub "$TEST_DIR/notes/acme-notes"
+out=$(pin_render)
+has "non-git pin shows the pinned place" "pin: notes/acme-notes" "$out"
+hasnt "non-git pin shows no git line" "git: notes/acme-notes" "$out"
+pin_stub "$TEST_DIR/repos/acme-app"
+out=$(pin_render)
+has "git pin keeps the git line" "git: repos/acme-app" "$out"
+hasnt "git pin shows no pin line" "pin: " "$out"
+
 echo ">>> show-highscores uses the device label"
 out=$(bash "$SCRIPT_DIR/show-highscores.sh" 2>&1)
 has "device label instead of hostname" "**Device:** box-1" "$out"
