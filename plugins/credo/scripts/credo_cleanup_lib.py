@@ -2042,7 +2042,7 @@ def _statx_birth(path):
 def win_tree_times(p, anchor):
     """(listing, reason) of one read-only PowerShell call: listing = {"t_a", "t_b": WSL clock
     before and after the call, "now": the Windows clock during it, "anchor": (creation, attrs) of
-    the created path, "entries": {WSL path: (creation, attrs)} of p and everything below it}
+    the created path, "entries": {WSL path: (creation, attrs, kind)} of p and everything below it}
     (creation times in epoch seconds on the Windows clock). reason (report only) when the
     Windows side is unreachable, slow, or its answer is incomplete or unreadable: never a guess."""
     stub = ov("win_times")

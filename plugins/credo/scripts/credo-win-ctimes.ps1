@@ -20,7 +20,8 @@
     ANCHOR  <creation time, FILETIME UTC> <attributes>          the created directory (-Anchor)
     E       <creation time, FILETIME UTC> <attributes> <kind> <path below -Path, \ separated; empty for -Path>
   kind: - no reparse point, S a symbolic link (NT symlink, file or directory), J a junction or
-  mount point, R any other reparse point (a WSL symlink, a cloud placeholder, an app alias, ...).
+  mount point, R any other reparse point (a WSL symlink, a cloud placeholder, an app alias, ...,
+  also an NT symlink whose link type cannot be read, e.g. C:\Users\All Users: LinkType is empty).
     END     <number of E lines>
   Exit codes: 0 complete listing, 2 more than -Max entries, 3 an error (an ERR line follows).
 #>
