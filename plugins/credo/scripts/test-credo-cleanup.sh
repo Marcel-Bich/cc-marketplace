@@ -1100,7 +1100,7 @@ EOF
 contains "parser: mkdir -p" "mkdir -p /t/a/b => [('/t/a/b', 'mkdir')]" "$o"
 contains "parser: relative mkdir joins the cwd" "mkdir -m 700 rel => [('/w/cw/rel', 'mkdir')]" "$o"
 contains "parser: a variable target never counts" 'mkdir $V/x => []' "$o"
-contains "parser: relative after cd never counts" "cd /q && mkdir rel => []" "$o"
+contains "parser: relative after a literal cd joins the cd dir (#267)" "cd /q && mkdir rel => [('/q/rel', 'mkdir')]" "$o"
 contains "parser: ~ never counts" "mkdir ~/x => []" "$o"
 contains "parser: git clone with a dir" "/t/dir', 'clone')]" "$o"
 contains "parser: git clone without a dir" "repo.git => [('/w/cw/repo', 'clone')]" "$o"
@@ -1233,11 +1233,74 @@ check "the moved-in file kept" yes "$(exists "$D/mixed252/pre-existing2.txt")"
 # variable target, relative after cd: not recorded; relative without cd: recorded
 create_call "X=$D/var252; mkdir \$X" "X=$D/var252; mkdir \$X"
 check "a variable target is not recorded" 0 "$(grep -c "var252" "$LEDGER_FILE")"
-real_call "cd $D && mkdir rel252"
-check "relative after cd is not recorded" 0 "$(grep -c "rel252" "$LEDGER_FILE")"
+real_call "cd $D || mkdir rel252"
+check "relative after cd || is not recorded (#267)" 0 "$(grep -c "rel252" "$LEDGER_FILE")"
 real_call "mkdir rel253"
 o="$(helper own-rm "$CW/rel253")"
 contains "relative mkdir (no cd) removed" "removed $CW/rel253" "$o"
+# #267: relative creation targets follow literal cd steps of a plain top-level &&/;/newline chain
+o="$(python3 -I "$PT" "$SCRIPT_DIR" <<'EOF'
+cd /q && mkdir -p .pr-review/1313 && echo x
+cd /q && cd sub && mkdir x267
+cd /q; mkdir semi267
+mkdir pre267 && cd /q && mkdir post267
+cd /q && mkdir x267 || true
+cd $D && mkdir var267
+cd /q || mkdir or267
+(cd /q && mkdir sub267)
+{ cd /q; } && mkdir brace267
+if cd /q; then mkdir if267; fi
+echo $(cd /q) && mkdir subst267
+cd /q && echo $(mkdir inner267)
+cd - && mkdir dash267
+pushd /q && mkdir push267
+cd /q | cat; mkdir pipe267
+cd ~/q && mkdir tilde267
+cd && mkdir bare267
+cd -P /q && mkdir phys267
+X=1 cd /q && mkdir assign267
+cd /q && mkdir ../up267
+EOF
+)"
+contains "cd chain: relative nested path joins the cd dir" "=> [('/q/.pr-review/1313', 'mkdir')]" "$o"
+contains "cd chain: cd then a relative cd" "cd /q && cd sub && mkdir x267 => [('/q/sub/x267', 'mkdir')]" "$o"
+contains "cd chain: ; counts as a chain step" "cd /q; mkdir semi267 => [('/q/semi267', 'mkdir')]" "$o"
+contains "cd chain: before and after the cd" "=> [('/q/post267', 'mkdir'), ('/w/cw/pre267', 'mkdir')]" "$o"
+contains "cd chain: a || after the mkdir does not matter" "cd /q && mkdir x267 || true => [('/q/x267', 'mkdir')]" "$o"
+for c in 'cd $D && mkdir var267' 'cd /q || mkdir or267' '(cd /q && mkdir sub267)' '{ cd /q; } && mkdir brace267' \
+    'if cd /q; then mkdir if267; fi' 'echo $(cd /q) && mkdir subst267' 'cd /q && echo $(mkdir inner267)' \
+    'cd - && mkdir dash267' 'pushd /q && mkdir push267' 'cd /q | cat; mkdir pipe267' 'cd ~/q && mkdir tilde267' \
+    'cd && mkdir bare267' 'cd -P /q && mkdir phys267' 'X=1 cd /q && mkdir assign267' 'cd /q && mkdir ../up267'; do
+    contains "cd chain: not followed: $c" "$c => []" "$o"
+done
+o="$(python3 -I - "$SCRIPT_DIR" <<'EOF'
+import sys
+sys.path.insert(0, sys.argv[1])
+import credo_write_targets as W
+print(W.literal_moves("cd /q && mv a.txt b.txt", "/w"), W.literal_moves("cd $Q && mv a.txt b.txt", "/w"))
+EOF
+)"
+check "cd chain: a relative mv follows the cd, a variable cd does not" "[(['/q/a.txt'], '/q/b.txt', None)] []" "$o"
+# the peer case: cd <repo> && mkdir -p <relative> && a relative write; content moved out later
+mkdir -p "$D/sub267"
+real_call "cd $D && mkdir -p .pr-review/1313 && echo diff > .pr-review/1313/diff.txt"
+contains "mkdir after a literal cd is recorded (#267)" '"created_by": "mkdir"' "$(rec_of "$D/.pr-review")"
+mv "$D/.pr-review/1313/diff.txt" "$D/kept267.txt"
+o="$(helper own-rm "$D/.pr-review")"
+contains "the emptied dir goes by own-rm without asking" "removed $D/.pr-review" "$o"
+check "the moved-out content kept" yes "$(exists "$D/kept267.txt")"
+real_call "cd $D && cd sub267 && mkdir inner267"
+contains "cd then cd: recorded in the second dir" '"created_by": "mkdir"' "$(rec_of "$D/sub267/inner267")"
+create_call "X=$D; cd \$X && mkdir varcd267" "X=$D; cd \$X && mkdir varcd267"
+check "a variable cd is not followed" 0 "$(grep -c "varcd267" "$LEDGER_FILE")"
+real_call "(cd $D && mkdir subsh267)"
+check "a cd in a subshell is not followed" 0 "$(grep -c "subsh267" "$LEDGER_FILE")"
+real_call "cd $D/nope267 2>/dev/null || mkdir orcd267"
+check "cd || mkdir is not followed (created in the cwd, not recorded)" "yes 0" "$(exists "$CW/orcd267") $(grep -c "orcd267" "$LEDGER_FILE")"
+o="$(helper own-rm "$CW/orcd267")"
+contains "the refusal names the reason class (#267)" "a command credo cannot follow" "$o"
+contains "the refusal says rm/rmdir is no fallback (#267)" "not rm/rmdir" "$o"
+check "the unproven dir kept" yes "$(exists "$CW/orcd267")"
 # git clone: the clone (with its .git) is own; a repo the session only init-ed is not
 real_call "git clone -q file://$SRC $D/clone252"
 contains "git clone recorded with its clone root" "\"clones\": [\"$D/clone252\"]" "$(rec_of "$D/clone252")"
@@ -1721,9 +1784,9 @@ hook pre Bash "$cj" "$SA" /elsewhere
 echo foreign > "$R/test"
 hook post Bash "$cj" "$SA" /elsewhere
 contains "a plain word is no command evidence" '"evidence": "window"' "$(grep "\"$R/test\"" "$LEDGER_FILE")"
-N=$((N + 1)); cj="$(cmdjson "cd $R && mkdir rel1")"
+N=$((N + 1)); cj="$(cmdjson "cd $R && touch rel1")"  # touch: no creation form (a mkdir would be followed, #267)
 hook pre Bash "$cj" "$SA" /elsewhere
-mkdir "$R/rel1"
+touch "$R/rel1"
 hook post Bash "$cj" "$SA" /elsewhere
 contains "relative token resolves only against the call cwd" '"evidence": "window"' "$(grep "\"$R/rel1\"" "$LEDGER_FILE")"
 

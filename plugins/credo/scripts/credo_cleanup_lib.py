@@ -2251,6 +2251,12 @@ def lookup_entry(p, st, entries):
     return None, None
 
 
+# #267: why an own-made path can be missing from the ledger, and that this is no reason for rm
+NOT_FOLLOWED = ("; if this session made it, it was by a command credo cannot follow (a variable or "
+                "conditional cd, a script, python, a subshell): not provable, so list it for the "
+                "owner, not rm/rmdir")
+
+
 def owned_entry(p, st, entries, sid, anywhere=False):
     """(ok, entry_or_None, reason, since, moved_from). p is a real target path, st its lstat. Own
     is only: something inside the session TMPDIR or scratchpad (since = the root's birth), exactly
@@ -2263,7 +2269,7 @@ def owned_entry(p, st, entries, sid, anywhere=False):
             return True, None, "session-bound (%s)" % root, birth_time(root), None
     e, moved_from = lookup_entry(p, st, entries) if anywhere else (entries.get(p), None)
     if e is None:
-        return False, None, "not created by this session (not in its ledger)", None, None
+        return False, None, "not created by this session (not in its ledger)" + NOT_FOLLOWED, None, None
     if e.get("dev") != st.st_dev or e.get("ino") != st.st_ino or not same_birth(e, p):
         return False, e, "replaced since it was recorded (dev/inode/birth differ)", None, None
     if not stat.S_ISREG(st.st_mode) and not (anywhere and stat.S_ISDIR(st.st_mode)):
@@ -2299,7 +2305,8 @@ def ledger_tree_refusal(p, st, entries, sid, caller="", limit_s=30.0):
         e = index.get((pst.st_dev, pst.st_ino))
         if e is None or not same_birth(e, path):
             return ("report only: %s is not provably this session's (not in its ledger; only "
-                    "Write/Edit-created files and directories and proven Bash write targets are)" % path), idents
+                    "Write/Edit-created files and directories and proven Bash write targets are)"
+                    % path + NOT_FOLLOWED), idents
         why = not_deletable_entry(path, e, sid, anywhere=True) or agent_refusal(e, caller)
         if why:
             return "%s: %s" % (path, why), idents

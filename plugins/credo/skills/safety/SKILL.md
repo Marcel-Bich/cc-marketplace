@@ -153,8 +153,11 @@ this), and the helper deletes only in these places:
   only, anywhere: `mkdir [-p]` (the topmost new dir), `git clone <url> [<dir>]`, `curl -o`/`-O`,
   `wget -O`/`-P`, `python -m venv`, `virtualenv`, `uv venv`, `pip install --target`,
   `huggingface-cli download --local-dir`, `tar -x -C`, `unzip -d`, `7z x -o` and `cmake -B`. The
-  path is a literal word of the command (absolute, or relative without a `cd` in the command; never
-  through a variable, glob or `~`), the pre hook saw it missing, it was born during the call as a
+  path is a literal word of the command (absolute, or relative to the call's cwd, moved by each
+  literal `cd <dir>` before it in a plain top-level `&&` / `;` / newline chain (#267); a variable
+  cd, `cd -`, `pushd`/`popd`, a cd in a subshell, brace group, `if` or `$(...)`, or a `||`, pipe
+  or `&` before the command leave relative words unrecorded; never through a variable, glob or
+  `~`), the pre hook saw it missing, it was born during the call as a
   dir or regular file of this user while no other credo session had a tool call open that could
   have made the same path (it named that path, an ancestor or a descendant; or it ran anything
   the parser does not understand, like a script, `uv sync`, `make` or `bash -c`, even with its
@@ -199,6 +202,13 @@ call the command runs (literal helper path or `$CREDO_CLEANUP`), and the helper 
 remove only ledger entries with its own agent id. Without a ticket (a call from inside a script) the
 caller is unknown and no ledger entry goes. The session TMPDIR and the scratchpad stay shared by
 all agents of the session. Whether something is still needed is the agent's judgement.
+
+Owner rule (#267): own, provable material that is surely no longer needed (also an emptied
+directory the session made, e.g. after its content was moved away) is removed through `own-rm`
+without asking, in every mode; that is what the ledger and the helper are for. `rm`/`rmdir` is
+never the fallback: when own-rm refuses a path as not in the ledger (made by a command credo cannot
+follow, like a variable or conditional `cd`, a script or python), it is not provable, so list it
+for the owner (an attended session may ask) instead of deleting it by other means.
 
 What python or shell code created outside the temp dirs on its own (`os.makedirs`, a script's
 output files, a tool not in the list above, a target through a variable, files a background
