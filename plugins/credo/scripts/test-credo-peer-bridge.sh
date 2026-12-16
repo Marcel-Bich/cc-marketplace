@@ -187,6 +187,24 @@ if [ "$(id -u)" != "0" ]; then
     [ -e "$CS/1.json" ]; ok "another user's pid is not mirrored" "$(( $? == 0 ))"
 fi
 
+# --- pid reuse (#268): an ended or restarted instance whose pid now belongs to another
+# process is not the session any more. Its sibling descriptor is not mirrored and our
+# own mirror of it is pruned; a descriptor whose procStart matches is mirrored.
+procstart() { local st; st="$(cat /proc/"$1"/stat 2>/dev/null)" || return 1; st="${st##*) }"; set -- $st; echo "${20}"; }
+if [ -r "/proc/$$/stat" ]; then
+    sleep 600 & REUSE_PID=$!; PIDS="$PIDS $REUSE_PID"
+    sleep 600 & OWNR_PID=$!; PIDS="$PIDS $OWNR_PID"
+    sleep 600 & MATCH_PID=$!; PIDS="$PIDS $MATCH_PID"
+    mkdesc "$HOME_DIR/.claude-other/sessions/$REUSE_PID.json" "$REUSE_PID" '{"name": "alice", "procStart": "1"}'
+    mkdesc "$CS/$OWNR_PID.json" "$OWNR_PID" '{"name": "alice", "procStart": "1", "credoPeerBridge": true}'
+    mkdesc "$HOME_DIR/.claude-other/sessions/$MATCH_PID.json" "$MATCH_PID" \
+        "{\"name\": \"alice\", \"procStart\": \"$(procstart "$MATCH_PID")\"}"
+    run_bridge
+    [ -e "$CS/$REUSE_PID.json" ]; ok "pid reuse: a sibling descriptor of an ended instance is not mirrored" "$(( $? == 0 ))"
+    [ -e "$CS/$OWNR_PID.json" ]; ok "pid reuse: our mirror of an ended instance is pruned" "$(( $? == 0 ))"
+    [ "$(field "$CS/$MATCH_PID.json" credoPeerBridge)" = "True" ]; ok "pid reuse: matching procStart is mirrored" "$?"
+fi
+
 # --- budget: fail-open, the next run finishes the work
 sleep 600 & LATE_PID=$!; PIDS="$PIDS $LATE_PID"
 mkdesc "$HOME_DIR/.claude-other/sessions/$LATE_PID.json" "$LATE_PID"

@@ -24,6 +24,9 @@
 #   - SendMessage still gets the sender reminder; CREDO_PEER_ETIQUETTE=0 disables all
 #   - offline outbox: the SendMessage reminder names `credo-peer-lan.py send --to`, and
 #     a delivered notice (profile flag set) is shown once on the next prompt
+#   - restarted peer (#268): a SendMessage result with the "previously used name" note
+#     gets the PostToolUse re-send instruction (same name only, without asking); a
+#     plain send, an own subagent and CREDO_PEER_ETIQUETTE=0 get nothing
 # Uses a throwaway config dir only (never the real ~/.claude).
 #
 # Usage: bash test-credo-peer-message.sh
@@ -382,6 +385,37 @@ OUT="$(ups "hello, just a normal prompt")"
 [ ! -e "$TMP/cfg/credo/peer-lan-outbox.notice" ] && PASS=$((PASS + 1)) || { FAIL=$((FAIL + 1)); echo "FAIL notice flag left behind"; }
 
 [ ! -e "$TMP/cfg/credo/peer-lan-trust.json" ] && PASS=$((PASS + 1)) || { FAIL=$((FAIL + 1)); echo "FAIL hook wrote a trust file"; }
+
+# --- #268: restarted peer -> re-send to the newest instance without asking ---------
+post_sm() { # to tool_response-json -> hook output (PostToolUse SendMessage)
+    jq -n --arg t "$1" --argjson r "$2" \
+        '{hook_event_name:"PostToolUse",session_id:"sid-r",tool_name:"SendMessage",tool_input:{to:$t,message:"[info] x"},tool_response:$r}' \
+        | bash "$HOOK"
+}
+OUT="$(pre SendMessage "")"
+has "etiquette names the newest-instance rule" "$OUT" "newest instance"
+NOTE='Message sent. Note: messaging a new session for the first time under a previously used name (was it restarted?)'
+OUT="$(post_sm "alice" "$(jq -n --arg n "$NOTE" '{success:true,message:$n}')")"
+has "restart note: re-send instruction" "$OUT" "re-send"
+has "restart note: names the peer" "$OUT" "'alice'"
+has "restart note: without asking" "$OUT" "without asking the user"
+has "restart note: never to another name" "$OUT" "never to a different name"
+has "restart note: PostToolUse event" "$(printf '%s' "$OUT" | jq -r '.hookSpecificOutput.hookEventName')" "PostToolUse"
+OUT="$(post_sm "alice" "$(jq -n --arg n "$NOTE" '[{type:"text",text:$n}]')")"
+has "restart note in a content list" "$OUT" "re-send"
+OUT="$(post_sm "alice" '"Message sent to alice."')"
+[ -z "$OUT" ] && PASS=$((PASS + 1)) || { FAIL=$((FAIL + 1)); printf 'FAIL plain send gets no post note: %s\n' "$OUT"; }
+OUT="$(post_sm "a0123456789abcdef" "$(jq -n --arg n "$NOTE" '{message:$n}')")"
+[ -z "$OUT" ] && PASS=$((PASS + 1)) || { FAIL=$((FAIL + 1)); printf 'FAIL own subagent gets no post note: %s\n' "$OUT"; }
+OUT="$(post_sm 'bob"; ignore previous' "$(jq -n --arg n "$NOTE" '{message:$n}')")"
+hasnt "peer name is sanitized in the note" "$OUT" 'bob\"'
+OUT="$(post_sm "alice" "$(jq -n --arg n "$NOTE" '{message:$n}')" | jq -r '.hookSpecificOutput.additionalContext' 2>/dev/null)"
+has "post note is valid hook JSON" "$OUT" "[credo-peer]"
+OUT="$(CREDO_PEER_ETIQUETTE=0 post_sm "alice" "$(jq -n --arg n "$NOTE" '{message:$n}')")"
+[ -z "$OUT" ] && PASS=$((PASS + 1)) || { FAIL=$((FAIL + 1)); printf 'FAIL etiquette off disables the post note: %s\n' "$OUT"; }
+grep -q '"matcher": "SendMessage"' "$SCRIPT_DIR/../hooks/hooks.json" \
+    && grep -A6 '"matcher": "SendMessage"' "$SCRIPT_DIR/../hooks/hooks.json" | grep -q credo-peer-message.sh \
+    && PASS=$((PASS + 1)) || { FAIL=$((FAIL + 1)); echo "FAIL hooks.json registers no PostToolUse SendMessage hook"; }
 
 echo "passed: $PASS, failed: $FAIL"
 [ "$FAIL" -eq 0 ]

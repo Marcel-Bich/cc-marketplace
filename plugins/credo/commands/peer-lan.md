@@ -200,6 +200,20 @@ mirrors) is skipped, and a `sessionId` already mirrored from another sender is s
 too (first owner wins, logged once). This keeps a bridge that re-announces local
 sessions (e.g. a Codex bridge service) from producing duplicates in ListAgents.
 
+Newest instance of a session name: Claude Code leaves the descriptor of an ended or
+restarted session instance behind (dead pid). A roster announces only LIVE local
+sessions (pid alive, `procStart` and pid namespace matching), newest instance first,
+so every peer drops the mirror row of an old instance with the next roster. A live
+deliver that still reaches an instance without a live descriptor (sent over the old
+row before that roster arrived) goes to its newer instance instead - same profile,
+same user-set caption (case-insensitive), started no earlier, exactly one candidate;
+the relay log names the switch. No caption, no candidate or two candidates: dropped as
+before, never guessed. Two LIVE sessions of one name are separate sessions and both
+stay listed (the newer one first). Queued outbox messages are not redirected; they are
+addressed by session name already. On the sending side the `[credo-peer]` PostToolUse
+hint makes the agent re-send what went to an old instance (see the README, "Peer
+message etiquette").
+
 ## Return channel (one-way reachability)
 
 When only ONE side can open a TCP connection to the other (a router behind a router,

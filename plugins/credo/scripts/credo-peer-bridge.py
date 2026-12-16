@@ -74,6 +74,28 @@ def make_alive():
     return alive
 
 
+def proc_start(pid):
+    """Field 22 (starttime) of /proc/<pid>/stat as a string, None when unknown (no
+    /proc, e.g. native Windows or macOS)."""
+    try:
+        with open("/proc/%d/stat" % int(pid)) as fh:
+            data = fh.read()
+        return data[data.rfind(")") + 2:].split()[19]
+    except Exception:
+        return None
+
+
+def reused(pid, d):
+    """True when the live pid is not the process of descriptor d: d records a
+    procStart and /proc says the pid started at another time (the pid was reused
+    after that session instance ended or restarted). Unknown either way: False."""
+    want = d.get("procStart") if isinstance(d, dict) else None
+    if want in (None, ""):
+        return False
+    cur = proc_start(pid)
+    return cur is not None and cur != str(want)
+
+
 def load_dict(path):
     try:
         with open(path, "rb") as fh:
@@ -150,8 +172,8 @@ def run(cur_cfg, home, deadline):
         if not os.path.isfile(entry) or not has_key(entry, MARK):
             continue
         pid = pid_of(name)
-        if pid is None or alive(pid) is False:
-            remove(entry)
+        if pid is None or alive(pid) is False or reused(pid, load_dict(entry)):
+            remove(entry)               # dead, or an ended instance whose pid was reused
 
     # 2) mirror live sibling descriptors; each sessions/ dir once (a profile whose
     # sessions/ is a symlink to ours or to another sibling's is skipped)
@@ -189,6 +211,8 @@ def run(cur_cfg, home, deadline):
             d = load_dict(src)
             if d is None or any(k in d for k in FOREIGN_MARKS):
                 continue                    # loop-safety, never a LAN / win-bridge copy
+            if reused(pid, d):
+                continue                    # an ended instance whose pid was reused
             dst = os.path.join(cur_sess, name)
             if os.path.lexists(dst):
                 if not has_key(dst, MARK):

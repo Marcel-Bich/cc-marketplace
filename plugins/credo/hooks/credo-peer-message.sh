@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# credo-peer-message.sh - peer-message etiquette (UserPromptSubmit + PreToolUse SendMessage|Bash|Write|Edit|MultiEdit).
+# credo-peer-message.sh - peer-message etiquette (UserPromptSubmit + PreToolUse SendMessage|Bash|Write|Edit|MultiEdit + PostToolUse SendMessage).
 #
 # Peer sessions (ListAgents / SendMessage) tend to over-communicate: every ack,
 # status note or handoff lands as a new turn, and the receiver often spends work
@@ -10,6 +10,11 @@
 #                     handle it (info vs urgent) before the receiver reacts.
 #   PreToolUse        the tool is SendMessage: remind the sender to tag the
 #                     message and bundle instead of sending acks.
+#   PostToolUse       the tool is SendMessage and its result carries Claude Code's
+#                     "new session ... under a previously used name (was it
+#                     restarted?)" note: the peer restarted, so tell the sender to
+#                     re-send what went to the old instance since the restart to the
+#                     new one (same name only), without asking the user.
 #
 # Classes: the sender puts [info] or [urgent] at the start of the message.
 # Untagged counts as info, unless it asks a question or needs a decision.
@@ -313,7 +318,28 @@ case "$event" in
         case "$to" in
             *'`--`'*'`+'*) lan_warn="$(lan_hint_warning)" ;;
         esac
-        emit PreToolUse "[credo-peer] Before sending to a peer: start the message with [info] or [urgent] (urgent only for budget, priority or stop orders and questions that block you). Bundle several points into one message instead of sending them one by one, never send a pure ack or thanks, and end with \"No reply needed\" when you need no answer. Skip the message entirely if it can wait for the next real update. Address: when the user names a peer by a short name (usually its session name) that is not an exact ListAgents name, resolve it yourself - run ListAgents and pick the row whose session part matches (a LAN mirror row is harness--network--device--user--profile--<session>+sid, each part in backticks; send to that full row name, with its [ref] when shown); never make the user type the long name, and ask via the Ask tool only when several rows match. Peer on another machine not reachable (its row is missing from ListAgents or SendMessage says it is not reachable): leave the message in the LAN relay's offline outbox instead - \`$PEER_LAN send --to <session name> \"<text>\"\` - it is delivered automatically once that session is live again and listed as delivered only after the session received it (\`$PEER_LAN outbox\` shows the state, \`outbox cancel <id>\` withdraws it).${lan_warn}"
+        emit PreToolUse "[credo-peer] Before sending to a peer: start the message with [info] or [urgent] (urgent only for budget, priority or stop orders and questions that block you). Bundle several points into one message instead of sending them one by one, never send a pure ack or thanks, and end with \"No reply needed\" when you need no answer. Skip the message entirely if it can wait for the next real update. Always address the newest instance of a session name, never an old one: when SendMessage reports a new session under a previously used name (the peer restarted), re-send what you sent to that name since its restart to the new instance right away, without asking the user. Address: when the user names a peer by a short name (usually its session name) that is not an exact ListAgents name, resolve it yourself - run ListAgents and pick the row whose session part matches (a LAN mirror row is harness--network--device--user--profile--<session>+sid, each part in backticks; send to that full row name, with its [ref] when shown); never make the user type the long name, and ask via the Ask tool only when several rows match. Peer on another machine not reachable (its row is missing from ListAgents or SendMessage says it is not reachable): leave the message in the LAN relay's offline outbox instead - \`$PEER_LAN send --to <session name> \"<text>\"\` - it is delivered automatically once that session is live again and listed as delivered only after the session received it (\`$PEER_LAN outbox\` shows the state, \`outbox cancel <id>\` withdraws it).${lan_warn}"
+        ;;
+    PostToolUse)
+        # Restarted peer (#268): Claude Code's SendMessage result notes "messaging a new
+        # session for the first time under a previously used name (was it restarted?)"
+        # when a name now resolves to another session than before. Messages sent to that
+        # name since the restart most likely reached the old instance; the agent re-sends
+        # them to the new one without asking. Only SendMessage, only that note.
+        tool="$(printf '%s' "$input" | jq -r '.tool_name // empty' 2>/dev/null || true)"
+        [ "$tool" = "SendMessage" ] || exit 0
+        resp="$(printf '%s' "$input" | jq -r '.tool_response | if type == "string" then . else tostring end' 2>/dev/null || true)"
+        case "$(printf '%s' "$resp" | tr '[:upper:]' '[:lower:]')" in
+            *"previously used name"*|*"was it restarted"*) ;;
+            *) exit 0 ;;
+        esac
+        to="$(printf '%s' "$input" | jq -r '.tool_input.to // empty' 2>/dev/null || true)"
+        if [ -z "$to" ] || [ "$to" = "main" ] || printf '%s' "$to" | grep -Eq '^a[0-9a-f]{16}$'; then
+            exit 0
+        fi
+        # display only: the name the agent itself addressed, reduced to a safe charset
+        to="$(printf '%s' "$to" | LC_ALL=C tr -cd 'A-Za-z0-9 ._+`-' | cut -c1-200)"
+        emit PostToolUse "[credo-peer] SendMessage reports that '$to' is now a NEW session under a previously used name: that peer restarted. The message you just sent reached the new instance; earlier messages you sent to '$to' since its restart most likely went to the OLD instance and are lost. Re-send them now to '$to' (the newest instance), without asking the user: only messages this session sent to that name after the new instance started, as far as you can tell (when unsure since when: those the peer has not answered or acknowledged), bundled into one message with the usual [info]/[urgent] tag and marked as a re-send; never to a different name, and never the message you just sent again. Nothing to re-send: carry on."
         ;;
 esac
 exit 0

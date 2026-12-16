@@ -3718,6 +3718,60 @@ def _desc_time(d):
     return 0
 
 
+def _start_time(d):
+    """When the session instance of descriptor d started (ms), 0 when unknown."""
+    for k in ("startedAt", "sessionSince"):
+        v = d.get(k)
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            return v
+    return 0
+
+
+def roster_descriptors(sess_dir):
+    """The real local sessions of one profile a roster announces: only LIVE ones
+    (descriptor_live), newest instance first. Claude Code leaves the descriptor of an
+    ended or restarted instance behind (dead pid); announcing it kept a mirror row of
+    the old instance listed on every peer machine, and a message to that row was
+    dropped here (no live descriptor). A native Windows session mirrored by the WSL
+    bridge (WIN_MARK) has its own liveness handling and is kept as it is. When two LIVE
+    sessions share a name both stay (they are separate sessions); the newer one comes
+    first."""
+    out = [d for d in read_local_sessions(sess_dir) if d.get(WIN_MARK) or descriptor_live(d)]
+    out.sort(key=_start_time, reverse=True)
+    return out
+
+
+def successor_session(sess_dirs, session_id):
+    """The sessionId of the newer instance of a session that has restarted, else None.
+    Used when session_id has no live descriptor: its dead descriptor still names the
+    profile and the user-set caption; exactly one LIVE real session of that profile
+    with the same caption (case-insensitive) that started no earlier is its successor.
+    No caption, no dead descriptor, no successor or 2+ candidates: None (never a
+    guess)."""
+    for sess_dir in sess_dirs:
+        old = [d for d in read_local_sessions(sess_dir, need_socket=False)
+               if d.get("sessionId") == session_id]
+        if not old:
+            continue
+        caption = next((session_name.claude_caption(d) for d in old
+                        if session_name.claude_caption(d)), None)
+        if not caption:
+            return None
+        key, since = session_name.caption_key(caption), max(_start_time(d) for d in old)
+        hits = set()
+        for d in read_local_sessions(sess_dir):
+            sid = d.get("sessionId")
+            if sid == session_id or not descriptor_live(d):
+                continue
+            if session_name.caption_key(session_name.claude_caption(d) or "") != key:
+                continue
+            if _start_time(d) and since and _start_time(d) < since:
+                continue
+            hits.add(sid)
+        return hits.pop() if len(hits) == 1 else None
+    return None
+
+
 def resolve_sockets_all(sess_dirs, session_id):
     """(live candidates, stale count) for a sessionId across every profile's sessions
     dir. After a crash or resume the registry can hold several descriptors of one
@@ -3755,17 +3809,30 @@ def deliver_local(sess_dirs, session_id, from_name, body, reply, trust_for=None,
     trust_for(cfg_dir) returns the trust marker for a target in that profile (None:
     no marker), so a grant is only ever checked against the target's own profile.
     Logs the chosen descriptor. Returns the socket used, or None when nothing was
-    delivered. note: see build_envelope."""
-    return deliver_local_ex(sess_dirs, session_id, from_name, body, reply, trust_for, note)[0]
+    delivered. note: see build_envelope. A session that restarted under the same
+    caption is followed to its newest instance (follow, see deliver_local_ex)."""
+    return deliver_local_ex(sess_dirs, session_id, from_name, body, reply, trust_for, note,
+                            follow=True)[0]
 
 
 def deliver_local_ex(sess_dirs, session_id, from_name, body, reply, trust_for=None, note=None,
-                     queued_id=None):
+                     queued_id=None, follow=False):
     """deliver_local with the outcome: (socket, why). why is "" when delivered, else
     "absent" (no live descriptor), "failed" (every inject failed before any byte was
     sent: nothing reached the session) or "maybe" (an inject failed after sending: the
-    frame may have reached the inbox). queued_id: see build_envelope."""
+    frame may have reached the inbox). queued_id: see build_envelope.
+    follow: when session_id has no live descriptor but restarted as a newer instance
+    of the same profile and caption (successor_session), deliver to that instance
+    instead - a peer always reaches the newest instance of a session name, also over
+    a mirror row of the old one that has not been pruned yet."""
     cands, stale = resolve_sockets_all(sess_dirs, session_id)
+    if not cands and follow:
+        new_sid = successor_session(sess_dirs, session_id)
+        if new_sid:
+            log("deliver: session %r has no live instance; it restarted as %r, delivering "
+                "to the newest instance" % (session_id, new_sid))
+            session_id = new_sid
+            cands, stale = resolve_sockets_all(sess_dirs, session_id)
     if not cands:
         log("deliver: no live local session %r (%d stale descriptor(s) ignored), dropped"
             % (session_id, stale))
@@ -6782,7 +6849,7 @@ class Daemon(object):
         win_seen = set()
         for sess_dir in profile_sessions_dirs():
             profile = profiles.profile_name(os.path.dirname(sess_dir))
-            for d in read_local_sessions(sess_dir):
+            for d in roster_descriptors(sess_dir):
                 entry = {
                     "sessionId": d.get("sessionId"),
                     "name": session_name.claude_name(d, snap),
