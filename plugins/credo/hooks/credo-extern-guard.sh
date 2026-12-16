@@ -11,12 +11,18 @@
 #   - Bash: git push (not --dry-run / -n); gh pr create|comment|review|merge|edit|
 #     close|reopen|ready|lock|unlock; gh issue create|comment|edit|close|reopen|
 #     delete|transfer|lock|unlock|pin|unpin|develop; gh release create|upload|edit|
-#     delete; gh repo create|edit|delete|rename|archive|fork; gh api with a non-GET
-#     method or with field/input flags (which make gh send a POST); glab mr|issue
-#     create|note|merge|close|reopen|update|approve.
+#     delete; gh repo create|edit|delete|rename|archive|unarchive|fork|sync; gh
+#     workflow run|enable|disable; gh run rerun|cancel|delete; gh gist|label|secret|
+#     variable create|edit|delete|set; gh api with a non-GET method or with
+#     field/input flags (which make gh send a POST; a GraphQL query without
+#     "mutation" reads); glab mr|issue create|note|merge|close|reopen|update|approve.
+#     Also behind wrappers (env, command, nice, timeout, sudo, ...), shell keywords
+#     (if, !, {), `bash -c "..."` and a binary path (/usr/bin/git). Not covered
+#     (accident net, not a sandbox): aliases, scripts, npx/curl to an API.
 #   - MCP tools (mcp__<server>__<tool>) whose tool name holds a write verb (create,
 #     update, delete, comment, merge, ...); read tools (get, list, search, ...) pass.
-#     A regex in `extern.mcp_allow` names MCP tools that always pass.
+#     A regex in `extern.mcp_allow` names MCP tools that always pass. Playwright
+#     browser_* tools (local browser automation) are not classified.
 # Everything else (status, fetch, local commits, read-only gh and MCP reads) passes.
 #
 # Which item: a `CREDO_ITEM=<id>` assignment in the Bash command (a plain env prefix,
@@ -132,19 +138,22 @@ check_item() {
         deny "credo extern mode (local-dev): '$label' leaves an external trace, and item #$id was not found in $dir/items. Name an existing item (CREDO_ITEM=<id>) that has the owner's go-live (History line - <date> (GO-LIVE: \"<owner quote>\"))."
     fi
     if ! credo_extern_has_golive "$file"; then
-        deny "credo extern mode (local-dev): '$label' leaves an external trace, and item #$id has no go-live. Ask the owner for the go-live of this item, record it verbatim as a History line - <date> (GO-LIVE: \"<owner quote>\"), then retry. Read-only actions stay allowed."
+        deny "credo extern mode (local-dev): '$label' leaves an external trace, and item #$id has no go-live. Ask the owner for the go-live of this item, record it verbatim as a History line - <date> (GO-LIVE: \"<owner quote>\"), then retry. Never write that line without the owner's explicit go-live words for this item: a build GO or an earlier approval is no go-live. Read-only actions stay allowed."
     fi
 }
 
 # --- MCP tools ------------------------------------------------------------------------
 if [[ "$tool_name" == mcp__* ]]; then
+    # Local browser automation (Playwright) is not classified: closing a tab or
+    # uploading a file into a local page is no remote API write.
+    case "$tool_name" in mcp__*playwright*__browser_*) exit 0 ;; esac
     tool="${tool_name##*__}"
     words=$(printf '%s' "$tool" | sed 's/\([a-z0-9]\)\([A-Z]\)/\1_\2/g' | tr '[:upper:]-' '[:lower:]_')
     write=0
     IFS='_' read -ra toks <<< "$words"
     for t in "${toks[@]}"; do
         case "$t" in
-            create | add | update | edit | delete | remove | merge | comment | reply | post | send | submit | publish | write | push | upload | transfer | archive | close | reopen | assign | label | approve | forward | trash | move | rename | set | start | apply | insert | patch | put | modify | unpublish | schedule | rollback | revoke | share | invite | resolve)
+            create | add | update | edit | delete | remove | merge | comment | reply | post | send | submit | publish | write | push | upload | transfer | archive | close | reopen | assign | label | approve | forward | trash | move | rename | set | start | apply | insert | patch | put | modify | unpublish | schedule | rollback | revoke | share | invite | resolve | report | save | fork | transition | answer | mark | untrash | upsert | sync | trigger | dispatch | restore | purge | cancel | rerun | respond | reassign | lock | unlock | pin | unpin | accept | reject | request | deploy)
                 write=1
                 break
                 ;;
@@ -172,11 +181,44 @@ segments=$(printf '%s\n' "$cmd" | tr ';&|()' '\n\n\n\n\n')
 curdir="$cwd"
 while IFS= read -r seg; do
     read -ra w <<< "$seg"
-    # strip leading env assignments (CREDO_ITEM=12 git push)
-    while [ "${#w[@]}" -gt 0 ] && [[ "${w[0]}" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; do
-        w=("${w[@]:1}")
+    # Normalise the command word (an accident net, not a parser): strip env
+    # assignments (CREDO_ITEM=12 git push), wrapper words and their options
+    # (command, env, exec, time, nice -n 19, nohup, sudo, timeout 30, xargs), shell
+    # keywords (if, then, !, {), and unwrap `bash -c "..."`; a path to the binary
+    # counts by its name (/usr/bin/git).
+    wrapped=0
+    while [ "${#w[@]}" -gt 0 ]; do
+        first="${w[0]}"
+        if [[ "$first" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; then
+            w=("${w[@]:1}")
+            continue
+        fi
+        if [ "$wrapped" = 1 ] && [[ "$first" =~ ^(-.*|[0-9][0-9.]*[smhd]?)$ ]]; then
+            w=("${w[@]:1}")
+            continue
+        fi
+        wrapped=0
+        case "${first##*/}" in
+            command | builtin | exec | time | nice | nohup | sudo | env | timeout | xargs | stdbuf | ionice)
+                w=("${w[@]:1}")
+                wrapped=1
+                ;;
+            if | then | elif | else | do | while | until | '!' | '{' | '}')
+                w=("${w[@]:1}")
+                ;;
+            bash | sh | zsh | dash | ksh)
+                if [[ "${w[1]:-}" =~ ^-[a-z]*c$ ]]; then
+                    w=("${w[@]:2}")
+                    for k in "${!w[@]}"; do w[k]="${w[k]//[\"\']/}"; done
+                else
+                    break
+                fi
+                ;;
+            *) break ;;
+        esac
     done
     [ "${#w[@]}" -gt 0 ] || continue
+    w[0]="${w[0]##*/}"
     label=""
     target="$curdir"
     case "${w[0]}" in
@@ -196,7 +238,7 @@ while IFS= read -r seg; do
                         i=$((i + 1))
                         target=$(abs_dir "$curdir" "${w[$i]:-.}")
                         ;;
-                    -c) i=$((i + 1)) ;;
+                    -c | --git-dir | --work-tree | --namespace | --config-env | --exec-path) i=$((i + 1)) ;;
                     -*) ;;
                     *) break ;;
                 esac
@@ -223,24 +265,42 @@ while IFS= read -r seg; do
                     case "$verb" in create | upload | edit | delete) label="gh release $verb" ;; esac
                     ;;
                 repo)
-                    case "$verb" in create | edit | delete | rename | archive | fork) label="gh repo $verb" ;; esac
+                    case "$verb" in create | edit | delete | rename | archive | unarchive | fork | sync) label="gh repo $verb" ;; esac
+                    ;;
+                workflow)
+                    case "$verb" in run | enable | disable) label="gh workflow $verb" ;; esac
+                    ;;
+                run)
+                    case "$verb" in rerun | cancel | delete) label="gh run $verb" ;; esac
+                    ;;
+                gist | label | secret | variable)
+                    case "$verb" in create | edit | delete | set) label="gh $sub $verb" ;; esac
                     ;;
                 api)
-                    method="" fields=0 j=2
+                    method="" fields=0 input=0 graphql=0 j=2
                     while [ "$j" -lt "${#w[@]}" ]; do
                         case "${w[$j]}" in
                             -X | --method) j=$((j + 1)); method="${w[$j]:-}" ;;
                             -X*) method="${w[$j]#-X}" ;;
                             --method=*) method="${w[$j]#--method=}" ;;
-                            -f | -F | --field | --raw-field | --input | -f* | -F* | --field=* | --raw-field=* | --input=*) fields=1 ;;
+                            --input | --input=*) fields=1 input=1 ;;
+                            -f | -F | --field | --raw-field | -f* | -F* | --field=* | --raw-field=*) fields=1 ;;
+                            graphql) graphql=1 ;;
                         esac
                         j=$((j + 1))
                     done
                     method=$(printf '%s' "$method" | tr '[:lower:]' '[:upper:]')
+                    [[ "$cmd" != *=@* ]] || input=1 # -F query=@file.graphql: body not visible
                     if [ -n "$method" ]; then
                         [ "$method" = GET ] || label="gh api $method"
                     elif [ "$fields" = 1 ]; then
-                        label="gh api POST"
+                        # a GraphQL query is sent as POST but reads; only a mutation (or a
+                        # body from --input, which is not visible here) counts as a write
+                        if [ "$graphql" = 1 ] && [ "$input" = 0 ] && [[ "$cmd" != *mutation* ]]; then
+                            :
+                        else
+                            label="gh api POST"
+                        fi
                     fi
                     ;;
             esac
