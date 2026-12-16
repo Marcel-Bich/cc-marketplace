@@ -38,7 +38,7 @@ section "Handoff and brief references".
 ## Owner rule - when the agent may use it
 
 Owner rule (item #270): a self-restart never asks via the Ask tool, in any session mode.
-It still never surprises the user: it waits until no own background work is left, it is
+It still never surprises the user. It waits until no own background work is left, it is
 announced, it stays cancellable for a while, and the worker stops the session only once
 the pane is idle with an empty input field (a prompt the user is typing is never lost).
 
@@ -55,7 +55,7 @@ the pane is idle with an empty input field (a prompt the user is typing is never
   The worker waits a cancellable window of at least 20 s (`--announce`, default and minimum
   20; no ntfy push, the user is at the keyboard), then restarts only once the pane is idle
   with an EMPTY input field and no dialog, Ask question, permission prompt or menu open
-  (the pane guard below). This needs the tmux method: without a tmux pane the worker
+  (the pane guard below). This needs the tmux method, because without a tmux pane the worker
   cannot see the input field, so `--auto` is refused there; then ask the user once and use
   `--user-confirmed` after the explicit yes.
 - **`--user-confirmed`** - the user asked for the restart himself (typed
