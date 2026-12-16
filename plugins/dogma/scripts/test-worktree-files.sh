@@ -48,6 +48,7 @@ capture() {
 }
 
 DEFAULT_OUT='link CLAUDE.md
+link CLAUDE.local.md
 link CLAUDE/
 link GUIDES/
 link DOGMA-PERMISSIONS.md
@@ -85,7 +86,7 @@ else
     run_test "no file: exit 0" "0" "$RC"
     run_test "no file: default list" "$DEFAULT_OUT" "$OUT"
     capture "$WF" --json "$NOFILE_DIR"
-    run_test "no file: json source default, file null" "default None 5" \
+    run_test "no file: json source default, file null" "default None 6" \
         "$(printf '%s' "$OUT" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["source"], d["file"], len(d["entries"]))')"
 fi
 

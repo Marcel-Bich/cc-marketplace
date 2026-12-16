@@ -1,6 +1,6 @@
 #!/bin/bash
-# worktree-setup - bring excluded files (CLAUDE.md, CLAUDE/, GUIDES/,
-# DOGMA-PERMISSIONS.md, .credo/, ...) into a fresh git worktree.
+# worktree-setup - bring excluded files (CLAUDE.md, CLAUDE.local.md, CLAUDE/,
+# GUIDES/, DOGMA-PERMISSIONS.md, .credo/, ...) into a fresh git worktree.
 #
 # A new worktree only contains versioned files, so an agent working there misses the
 # project rules and the credo items. Run this right after `git worktree add`. It
@@ -10,7 +10,8 @@
 #
 # The list comes from dogma's worktree-files.sh (the "Worktree files" list in the
 # "### Hydra" subsection of DOGMA-PERMISSIONS.md) when dogma is installed, else from
-# the built-in default: link CLAUDE.md, CLAUDE/, GUIDES/, DOGMA-PERMISSIONS.md, .credo/.
+# the built-in default: link CLAUDE.md, CLAUDE.local.md, CLAUDE/, GUIDES/,
+# DOGMA-PERMISSIONS.md, .credo/.
 # credo ships the same logic as scripts/credo-worktree-setup.sh (its native fallback
 # when hydra is not used); keep both in sync.
 #
@@ -85,6 +86,7 @@ fi
 
 # --- the list -----------------------------------------------------------------
 DEFAULT_LIST="link CLAUDE.md
+link CLAUDE.local.md
 link CLAUDE/
 link GUIDES/
 link DOGMA-PERMISSIONS.md

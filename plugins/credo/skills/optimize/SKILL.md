@@ -172,7 +172,7 @@ recommended option. The user confirms every value there. If dogma is not install
 
 - Worktree files list: the effective list (dogma's `### Hydra` "Worktree files" list when
   present, else the credo default in `scripts/credo-worktree-setup.sh`: link `CLAUDE.md`,
-  `CLAUDE/`, `GUIDES/`, `DOGMA-PERMISSIONS.md`, `.credo/`) against the excluded or ignored
+  `CLAUDE.local.md`, `CLAUDE/`, `GUIDES/`, `DOGMA-PERMISSIONS.md`, `.credo/`) against the excluded or ignored
   files that an agent in a fresh worktree would need (names only, from
   `git status --porcelain --ignored` and `.git/info/exclude`; never read their contents).
   Missing entries -> propose adding them (`link:` by default, `copy:` for files that must

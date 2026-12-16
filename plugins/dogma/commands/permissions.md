@@ -155,7 +155,7 @@ Ask: "Clean up merged worktrees automatically when an item is closed?" (3 option
 Default: `[x] clean up merged worktrees automatically`. A file without this checkbox behaves as `[?]` (older files predate the setting).
 
 Ask: "Which excluded files should a new worktree get?" A fresh worktree only contains versioned files; excluded ones (rules, credo items, local config) are missing there. Offer:
-- default (recommended): leave the list out - links CLAUDE.md, CLAUDE/, GUIDES/, DOGMA-PERMISSIONS.md and everything unversioned under .credo/, each only if it exists
+- default (recommended): leave the list out - links CLAUDE.md, CLAUDE.local.md, CLAUDE/, GUIDES/, DOGMA-PERMISSIONS.md and everything unversioned under .credo/, each only if it exists
 - custom: free text, one entry per line as `link: <path>` (symlink to the main checkout, the default kind) or `copy: <path>` (separate copy, for files that must differ per worktree such as `.env.local`)
 
 Only list excluded/ignored paths - versioned files come with `git checkout` and are skipped with a warning. Write the "Worktree files" list only when the user chose custom.
