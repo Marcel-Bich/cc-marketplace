@@ -128,7 +128,7 @@ The team's CLAUDE.md is never merged into. The dogma rules come as topic files i
 
 Ask (multiSelect, pre-selected from `extern_setup.rules_pack`) which parts go into the local `.credo/RULES.md`; show a one-line summary of each (the full texts are in `${CLAUDE_PLUGIN_ROOT}/templates/extern/`):
 
-- **local-dev** - local-dev mode as the default, go-live per single item as a History line `(GO-LIVE: "<owner quote>")`, trace-free remote reads allowed.
+- **local-dev** - local-dev mode as the default, go-live per single item as a History line `- <date> (GO-LIVE: "<owner quote>")` (a date after the quote, `(GO-LIVE: "<owner quote>" <YYYY-MM-DD>)`, is accepted too), trace-free remote reads allowed.
 - **clean-output** - nothing that goes out carries traces of credo, items, verbatim quotes, local paths, timestamps or Q/T/V codes, and no personal, customer or sensitive data (fictitious examples instead).
 - **precedence** - credo wins over conflicting project rules for local work; in go-live every conflict is asked each time with a short note how the result differs.
 - **items-draft** - per item local storage outside the status tree: `.credo/items-draft/<id>-<slug>/{local,draft,draft/build}`.

@@ -160,6 +160,21 @@ printf -- '---\nid: 8\n---\n\n## History\n\n- created\n' > "$P/.credo/items/1_to
 check "go-live yes -> 0" 0 "$(rc_of bash "$SUT" go-live "$P" 7)"
 check "go-live no -> 1" 1 "$(rc_of bash "$SUT" go-live "$P" 8)"
 check "go-live unknown item -> 3" 3 "$(rc_of bash "$SUT" go-live "$P" 9)"
+golive_item() { # id, history line
+    printf -- '---\nid: %s\n---\n\n## History\n\n- created\n%s\n' "$1" "$2" > "$P/.credo/items/1_todo/2_go/$1-g.md"
+}
+golive_item 31 '- (GO-LIVE: "go" 2026-01-02)'
+golive_item 32 '- 2026-01-02 (GO-LIVE: "go" 2026-01-02)'
+golive_item 33 '- (GO-LIVE: "go" later)'
+golive_item 34 '- (GO-LIVE: go 2026-01-02)'
+golive_item 35 '- (GO-LIVE: "go" 2026-01-02 extra)'
+golive_item 36 '- (GO-LIVE: "go" 26-01-02)'
+check "go-live with a date after the quote -> 0" 0 "$(rc_of bash "$SUT" go-live "$P" 31)"
+check "go-live with dates before and after the quote -> 0" 0 "$(rc_of bash "$SUT" go-live "$P" 32)"
+check "go-live with other text after the quote -> 1" 1 "$(rc_of bash "$SUT" go-live "$P" 33)"
+check "go-live without a quote -> 1" 1 "$(rc_of bash "$SUT" go-live "$P" 34)"
+check "go-live with text after the date -> 1" 1 "$(rc_of bash "$SUT" go-live "$P" 35)"
+check "go-live with a short date -> 1" 1 "$(rc_of bash "$SUT" go-live "$P" 36)"
 
 # --- claude-local ----------------------------------------------------------------------
 mkdir -p "$P/CLAUDE"
@@ -211,8 +226,8 @@ contains "guide without a guide names the default" "default write path gh/git, n
 contains "status: no guide" "go_live_guide: none" "$(bash "$SUT" status "$P")"
 contains "guide-steps without a guide -> default note" "no hand-over steps" "$(bash "$SUT" guide-steps "$P" review)"
 mkdir -p "$P/.credo/items/1_todo/2_go"
-printf -- '---\nid: 7\n---\n\n## History\n\n- created\n' > "$P/.credo/items/1_todo/2_go/7-pr-review.md"
-check "guide-check without a guide -> 0 (default)" 0 "$(rc_of bash "$SUT" guide-check "$P" 7 review)"
+printf -- '---\nid: 17\n---\n\n## History\n\n- created\n' > "$P/.credo/items/1_todo/2_go/17-pr-review.md"
+check "guide-check without a guide -> 0 (default)" 0 "$(rc_of bash "$SUT" guide-check "$P" 17 review)"
 check "guide-set before guide-init -> 4" 4 "$(rc_of bash "$SUT" guide-set "$P" review path gh)"
 bash "$SUT" guide-init "$P" >/dev/null
 check "guide-init writes the template" "$(cat "$SCRIPT_DIR/../templates/extern/go-live-guide.md")" "$(cat "$G")"
@@ -260,19 +275,19 @@ contains "bug has its own section" "bug.path: write through mcp__acme__bug_repor
 contains "idea falls back to the issue section" "issue.path: write through gh issue create" "$(bash "$SUT" guide-steps "$P" idea)"
 lacks "handover action has no marking" "marking." "$(bash "$SUT" guide-steps "$P" handover)"
 # guide-check: the item ticks the steps
-I7="$P/.credo/items/1_todo/2_go/7-pr-review.md"
-check "guide-check, nothing ticked -> 1" 1 "$(rc_of bash "$SUT" guide-check "$P" 7 review --decision request-changes)"
+I17="$P/.credo/items/1_todo/2_go/17-pr-review.md"
+check "guide-check, nothing ticked -> 1" 1 "$(rc_of bash "$SUT" guide-check "$P" 17 review --decision request-changes)"
 check "guide-check unknown item -> 3" 3 "$(rc_of bash "$SUT" guide-check "$P" 99 review)"
-printf '\n## GO-LIVE steps\n\n- [x] review.path: posted\n- [x] handover.1: done\n- [-] handover.2: board (skipped: no board rights)\n- [x] marking.footer: added\n' >> "$I7"
-check "guide-check, all ticked, optional skipped with a note -> 0" 0 "$(rc_of bash "$SUT" guide-check "$P" 7 review --decision request-changes)"
-contains "guide-check reports the skipped optional step" "skipped: handover.2 (optional)" "$(bash "$SUT" guide-check "$P" 7 review --decision request-changes)"
-contains "guide-check without a decision names conditional steps" "conditional: handover.1" "$(bash "$SUT" guide-check "$P" 7 review)"
-sed -i 's/^- \[x\] handover.1: done$/- [-] handover.1: (skipped: later)/' "$I7"
-check "guide-check, required step skipped -> 1" 1 "$(rc_of bash "$SUT" guide-check "$P" 7 review --decision request-changes)"
-sed -i 's/^- \[-\] handover.1: (skipped: later)$/- [x] handover.1: done/; s/^- \[-\] handover.2: board (skipped: no board rights)$/- [-] handover.2: board/' "$I7"
-check "guide-check, optional skipped without a note -> 1" 1 "$(rc_of bash "$SUT" guide-check "$P" 7 review --decision request-changes)"
-sed -i 's/^- \[x\] review.path: posted$/- [x] review.pathology/' "$I7"
-contains "guide-check needs the exact step id" "missing: review.path" "$(bash "$SUT" guide-check "$P" 7 review --decision request-changes)"
+printf '\n## GO-LIVE steps\n\n- [x] review.path: posted\n- [x] handover.1: done\n- [-] handover.2: board (skipped: no board rights)\n- [x] marking.footer: added\n' >> "$I17"
+check "guide-check, all ticked, optional skipped with a note -> 0" 0 "$(rc_of bash "$SUT" guide-check "$P" 17 review --decision request-changes)"
+contains "guide-check reports the skipped optional step" "skipped: handover.2 (optional)" "$(bash "$SUT" guide-check "$P" 17 review --decision request-changes)"
+contains "guide-check without a decision names conditional steps" "conditional: handover.1" "$(bash "$SUT" guide-check "$P" 17 review)"
+sed -i 's/^- \[x\] handover.1: done$/- [-] handover.1: (skipped: later)/' "$I17"
+check "guide-check, required step skipped -> 1" 1 "$(rc_of bash "$SUT" guide-check "$P" 17 review --decision request-changes)"
+sed -i 's/^- \[-\] handover.1: (skipped: later)$/- [x] handover.1: done/; s/^- \[-\] handover.2: board (skipped: no board rights)$/- [-] handover.2: board/' "$I17"
+check "guide-check, optional skipped without a note -> 1" 1 "$(rc_of bash "$SUT" guide-check "$P" 17 review --decision request-changes)"
+sed -i 's/^- \[x\] review.path: posted$/- [x] review.pathology/' "$I17"
+contains "guide-check needs the exact step id" "missing: review.path" "$(bash "$SUT" guide-check "$P" 17 review --decision request-changes)"
 bash "$SUT" guide-unset "$P" handover step >/dev/null
 lacks "guide-unset removes all steps" "handover step" "$(bash "$SUT" guide "$P")"
 contains "guide-unset keeps other keys" "handover path:" "$(bash "$SUT" guide "$P")"

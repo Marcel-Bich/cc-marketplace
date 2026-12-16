@@ -100,7 +100,8 @@ the project's rules, item drafts, the workflow type) are stricter than credo's d
 purpose. Honor them like any rule; a stricter extern rule wins over a wider default or grant
 (the safety direction). Outside the extern mode RULES.md stays a grants-only file.
 
-- **Go-live** of an item is a History line `- <date> (GO-LIVE: "<owner quote>")`, written only
+- **Go-live** of an item is a History line `- <date> (GO-LIVE: "<owner quote>")` (a date after the quote,
+  `(GO-LIVE: "<owner quote>" <YYYY-MM-DD>)`, is accepted too), written only
   with the owner's own words (an agent decision is no go-live). It is only meaningful in
   extern mode.
 - **Guard.** With `local_dev: true` the `credo-extern-guard.sh` hook denies remote writes

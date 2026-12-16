@@ -56,6 +56,10 @@ EXT="$TMP/ext"; make_repo "$EXT"; extern_block "$EXT/.credo" true
 write_item "$EXT/.credo" 1 '- 2026-01-02 (GO-LIVE: "ship it")'
 write_item "$EXT/.credo" 2 ''
 write_item "$EXT/.credo" 3 '' 'quoted elsewhere (GO-LIVE: "not in history")'
+write_item "$EXT/.credo" 5 '- (GO-LIVE: "ship it" 2026-01-02)'
+write_item "$EXT/.credo" 6 '- 2026-01-02 (GO-LIVE: "ship it" 2026-01-02)'
+write_item "$EXT/.credo" 8 '- (GO-LIVE: "ship it" tomorrow)'
+write_item "$EXT/.credo" 9 '' 'quoted elsewhere (GO-LIVE: "not in history" 2026-01-02)'
 # a hub dir that is no git repo
 HUB="$TMP/hub"; mkdir -p "$HUB"
 
@@ -107,6 +111,10 @@ allow "non-Bash non-MCP tool" Read "git push" "$EXT"
 deny "push, no item named" Bash "git push origin main" "$EXT"
 deny "push, item without go-live" Bash "CREDO_ITEM=2 git push" "$EXT"
 deny "push, go-live outside History does not count" Bash "CREDO_ITEM=3 git push" "$EXT"
+allow "push, go-live with a date after the quote" Bash "CREDO_ITEM=5 git push" "$EXT"
+allow "push, go-live with dates before and after the quote" Bash "CREDO_ITEM=6 git push" "$EXT"
+deny "push, go-live with other text after the quote" Bash "CREDO_ITEM=8 git push" "$EXT"
+deny "push, go-live date outside History does not count" Bash "CREDO_ITEM=9 git push" "$EXT"
 deny "push, unknown item" Bash "CREDO_ITEM=99 git push" "$EXT"
 deny "push with -C option" Bash "git -C . push" "$EXT"
 deny "push chained after commit" Bash "git commit -m x && git push" "$EXT"
@@ -181,7 +189,7 @@ GD="$TMP/guided"; make_repo "$GD"; extern_block "$GD/.credo" true
 write_item "$GD/.credo" 1 '- 2026-01-02 (GO-LIVE: "ship it")'
 write_item "$GD/.credo" 2 ''
 write_item "$GD/.credo" 4 '- 2026-01-02 (GO-LIVE: "ship it")
-- 2026-01-03 (GUIDE-FALLBACK: "use gh, the project server is down")'
+- (GUIDE-FALLBACK: "use gh, the project server is down" 2026-01-03)'
 cat > "$GD/.credo/go-live-guide.md" <<'EOF'
 # GO-LIVE guide
 <!--

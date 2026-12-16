@@ -75,13 +75,14 @@ credo_extern_item_file() {
 
 # credo_extern_has_golive <item file> - the item's History holds a go-live line:
 #   - <date or time> ... (GO-LIVE: "<owner quote>")
+# A date right after the quote is accepted too: (GO-LIVE: "<owner quote>" 2026-01-02).
 credo_extern_has_golive() {
     local file="$1"
     [ -f "$file" ] || return 1
     awk '
         /^## History[[:space:]]*$/ { inh = 1; next }
         /^## / { inh = 0 }
-        inh && /^[[:space:]]*-[[:space:]].*\(GO-LIVE: ".+"\)/ { found = 1; exit }
+        inh && /^[[:space:]]*-[[:space:]].*\(GO-LIVE: ".+"([[:space:]]+[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9])?\)/ { found = 1; exit }
         END { exit(found ? 0 : 1) }
     ' "$file" 2>/dev/null
 }
@@ -205,7 +206,7 @@ credo_extern_path_is_cli() {
 }
 
 # credo_extern_history_mark <item file> <MARK> - the History holds a line with
-# (<MARK>: "<quote>"), e.g. GO-LIVE or GUIDE-FALLBACK.
+# (<MARK>: "<quote>") or (<MARK>: "<quote>" <YYYY-MM-DD>), e.g. GO-LIVE or GUIDE-FALLBACK.
 credo_extern_history_mark() {
     local file="$1" mark="$2"
     [ -f "$file" ] || return 1
@@ -214,7 +215,7 @@ credo_extern_history_mark() {
         /^## / { inh = 0 }
         inh && /^[[:space:]]*-[[:space:]]/ {
             p = index($0, m)
-            if (p && substr($0, p + length(m)) ~ /^.+"\)/) { found = 1; exit }
+            if (p && substr($0, p + length(m)) ~ /^.+"([[:space:]]+[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9])?\)/) { found = 1; exit }
         }
         END { exit(found ? 0 : 1) }
     ' "$file" 2>/dev/null

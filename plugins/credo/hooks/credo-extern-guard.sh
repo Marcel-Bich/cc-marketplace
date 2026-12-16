@@ -6,6 +6,7 @@
 # and `local_dev: true`, an action that leaves an external trace is denied unless
 # the credo item it belongs to has a go-live line in its History:
 #   - <date> (GO-LIVE: "<owner quote>")
+# (a date after the quote is accepted too: (GO-LIVE: "<owner quote>" <YYYY-MM-DD>))
 #
 # Guarded actions:
 #   - Bash: git push (not --dry-run / -n); gh pr create|comment|review|merge|edit|
@@ -213,7 +214,7 @@ check_item() {
     fi
     [ -z "$action" ] || guide_gate_cli "$dir" "$label" "$action" "$id" "$file"
     if ! credo_extern_has_golive "$file"; then
-        deny "credo extern mode (local-dev): '$label' leaves an external trace, and item #$id has no go-live. Ask the owner for the go-live of this item, record it verbatim as a History line - <date> (GO-LIVE: \"<owner quote>\"), then retry. Never write that line without the owner's explicit go-live words for this item: a build GO or an earlier approval is no go-live. Read-only actions stay allowed."
+        deny "credo extern mode (local-dev): '$label' leaves an external trace, and item #$id has no go-live. Ask the owner for the go-live of this item, record it verbatim as a History line - <date> (GO-LIVE: \"<owner quote>\") (a date after the quote is accepted too), then retry. Never write that line without the owner's explicit go-live words for this item: a build GO or an earlier approval is no go-live. Read-only actions stay allowed."
     fi
 }
 
