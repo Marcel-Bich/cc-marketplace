@@ -107,9 +107,24 @@ fi
 # then writes a fresh block for the current mode. This makes toggling default<->tracked
 # actually take effect on re-run and stays idempotent. Foreign entries in
 # .git/info/exclude are never touched.
+#
+# Local-only mode (extern projects, /credo:setup-for-extern): set CREDO_LOCAL_ONLY=1, or
+# have the managed extern block (`extern: enabled: true`) in the project config, which
+# keeps the mode on every later re-run. It writes ONE root-anchored line, /.credo/, and
+# re-includes nothing, so not even RULES.md shows up in a team repo where a blanket
+# `git add -A` could commit it. It beats CREDO_VERSION_TRACKED.
 CREDO_BLOCK_BEGIN="# >>> credo (managed - do not edit)"
 CREDO_BLOCK_END="# <<< credo (managed)"
-if [ "${CREDO_VERSION_TRACKED:-}" = "1" ]; then
+LOCAL_ONLY=0
+[ "${CREDO_LOCAL_ONLY:-}" = "1" ] && LOCAL_ONLY=1
+if [ "$LOCAL_ONLY" = 0 ] && [ -f "$SCRIPT_DIR/credo-extern-lib.sh" ]; then
+    # shellcheck source=credo-extern-lib.sh
+    . "$SCRIPT_DIR/credo-extern-lib.sh"
+    credo_extern_enabled "$CREDO_DIR" && LOCAL_ONLY=1
+fi
+if [ "$LOCAL_ONLY" = 1 ]; then
+    EXCLUDE_LINES=("/.credo/")
+elif [ "${CREDO_VERSION_TRACKED:-}" = "1" ]; then
     # Tracked mode versions .credo/** EXCEPT these. sandbox-tmp is WIP sandbox work:
     # it stays local even in a version-tracked repo, while the promoted sandbox/ folder
     # is versioned. See the credo `sandbox` skill for the two-folder model.

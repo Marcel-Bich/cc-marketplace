@@ -23,6 +23,7 @@ credo is built from small, composable pieces:
 | `/credo:psalm` | Interactive guide to available topics and workflows |
 | `/credo:setup` | Interactive setup wizard: install plugins, sync instructions, init project, detect tmux and help install it (strongly recommended) |
 | `/credo:migrate` | Migrate an existing repo into the `.credo/` structure |
+| `/credo:setup-for-extern` | Set up credo as a local, non-invasive layer in a project that has its own workflow (extern mode): targeted root-anchored excludes, local-only `.credo/`, workflow type (cloud-agent or local), DOGMA-PERMISSIONS and `CLAUDE.local.md` only when dogma is wanted, a local RULES.md pack and an optional guard that blocks remote writes of items without go-live - see [Extern mode](#extern-mode-credo-in-projects-with-their-own-workflow) |
 | `/credo:project` | Pin the target repo for credo's project layer (hub-aware), or show the resolved target; a pin carries the typed codes the conversation already drew into the repo's counter |
 | `/credo:session-init` | Load the main-agent delegation-first workflow instructions |
 | `/credo:session-active` | Set the session mode to active |
@@ -49,7 +50,7 @@ credo is built from small, composable pieces:
 - **[A] harmless, no question in any mode** - nothing is lost, so the agent runs these itself whenever useful and never asks first: `/credo:session-init`, `/credo:project` (show only), `/credo:explain`, `/credo:self-reload` (`run --auto [--update]`), `/credo:self-restart` (`run --auto --no-background-work [--update]`; the one caveat: a restart ends background work, so only once no own background subagent, shell or monitor is running), the read-only `check` / `status` of `/credo:self-reload`, `/credo:self-compact` and `/credo:self-restart`, `status` / `check --no-install` / `whoami` / `netinfo` / `pairs` of `/credo:peer-lan` and `status` of `/credo:peer-remote`.
 - **[A only in autonomous mode]** - `/credo:self-compact` (in interactive modes one Ask first).
 - **[B] only on explicit user request** - `/credo:session-active`, `/credo:session-passive`, `/credo:psalm`, `/credo:project <path>`, `/credo:optimize`, `/credo:pr-review`.
-- **[C] never autonomously** - `/credo:session-autonomous`, `/credo:setup`, `/credo:migrate`, `/credo:session-move`.
+- **[C] never autonomously** - `/credo:session-autonomous`, `/credo:setup`, `/credo:setup-for-extern`, `/credo:migrate`, `/credo:session-move`.
 
 Skills and hooks are auto-discovered by Claude Code from the `skills/` and `hooks/` directories, so they are not hand-listed in the manifest.
 
@@ -127,6 +128,24 @@ Turn off only the legend with `CREDO_SESSION_START_SHORTHANDS=false`; `CREDO_SES
 `.credo/**` is deliberately kept out of git, with ONE exception: `RULES.md` (per-repo special rules) is versioned by default, because those rules are meant to travel with the repo. Everything else's persistence across a compact is disk plus your normal backups, not commits.
 
 **Opt-in versioning (per project).** The default (all of `.credo/**` excluded except `RULES.md`) is right for solo or private work. If you want the items and process visible in the team's history, run `credo-init.sh` with `CREDO_VERSION_TRACKED=1`: it then versions `.credo/**` in the repo except the per-project `config` and the `screenshots/`, which stay local always. The exclude entries are kept in a marker-delimited managed block in `.git/info/exclude`, so re-running switches the mode cleanly in either direction (drop the variable to go back to fully unversioned). This is a deliberate per-project decision; the default is unversioned.
+
+**Local-only mode (extern projects).** `CREDO_LOCAL_ONLY=1 credo-init.sh` writes one root-anchored line, `/.credo/`, and re-includes nothing, not even `RULES.md`. A project in extern mode (below) keeps this mode on every later run, and it beats `CREDO_VERSION_TRACKED`.
+
+### Extern mode (credo in projects with their own workflow)
+
+`/credo:setup-for-extern [path]` sets credo up in a repo that has its own system without credo (team rules, own agent files, an issue or cloud-agent workflow), so credo works there locally only. It asks one question per block, with pre-selected answers from `extern_setup:` in the config (neutral in the plugin; personal preferences go into your global `~/.claude/credo/config` under the same key):
+
+- read-only pre-flight: tracked AI files, broad exclude lines that would hide team AI files, dogma and hydra installed, local cloud-agent signals (agent workflows, agent branches, agent commits; no network)
+- pin plus local-only init; targeted root-anchored lines in `.git/info/exclude` only (`/DOGMA-PERMISSIONS.md`, `/CLAUDE/`, `/GUIDES/`, `/CLAUDE.local.md`), never `.gitignore`, never broad patterns; broad lines already there can be commented out after a yes
+- workflow type: cloud-agent (prepare a complete issue locally, no versioned local development) or local development (recommended from the local signals)
+- the model preset question of the onboarding
+- dogma only when wanted: a DOGMA-PERMISSIONS preset and the rules as `@imports` in the excluded `CLAUDE.local.md`, merged into an existing one (own content kept); without dogma it says what is missing
+- a local `RULES.md` pack: local-dev mode with go-live per item, the clean-output rule, precedence against the project's rules, the items-draft layout `.credo/items-draft/<id>-<slug>/{local,draft,draft/build}`, plus the workflow part
+- a final check that `git status --porcelain` has no new entries
+
+The extern state lives only in the project's `.credo/config` (managed `extern:` block with `enabled`, `workflow`, `local_dev`); normal credo projects never see any of it. The helper is `scripts/credo-extern.sh` (`preflight`, `snapshot`, `verify`, `excludes`, `unexclude`, `enable`, `disable`, `status`, `active`, `go-live`, `claude-local`, `items-draft`, `rules-pack`).
+
+**Local-dev guard.** With `local_dev: true` the `credo-extern-guard.sh` PreToolUse hook (Bash and MCP tools) denies actions that leave an external trace - `git push`, `gh pr`/`gh issue` writes (create, comment, review, merge, edit, close, ...), `gh release`/`gh repo`/`gh workflow`/`gh run`/`gh label`/`gh gist`/`gh secret`/`gh variable` writes, `gh api` with a non-GET method or fields (a GraphQL query without a mutation reads), `glab mr`/`glab issue` writes and MCP tools whose name holds a write verb, also behind wrappers like `env`, `nice`, `timeout` or `bash -c` - unless the item they belong to has a go-live line in its History: `- <date> (GO-LIVE: "<owner quote>")`. It is an accident net, not a sandbox: aliases, scripts and API calls through `curl` or `npx` are not inspected. The item comes from a `CREDO_ITEM=<id>` prefix of the command (it never leaves the machine) or the session's active item (`credo-extern.sh active <repo> <id>`); when neither names one, the guard denies and asks for the item. Read-only actions (status, fetch, local commits, `gh pr list`/`view`, `gh api` GET, MCP get/list/search tools) always pass. An `mcp_allow` regex in the extern block names MCP tools that always pass. Outside the extern mode the guard never acts.
 
 ### Config cascade
 

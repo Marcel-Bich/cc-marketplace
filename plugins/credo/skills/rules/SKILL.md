@@ -90,6 +90,27 @@ From highest to lowest:
 So RULES.md sits between DOGMA-PERMISSIONS and the defaults: it WIDENS latitude within the
 safety floor, and never overrides safety or a stricter DOGMA-PERMISSIONS rule.
 
+## Extern mode: stricter rules are allowed
+
+In a project set up with `/credo:setup-for-extern` (the project's `.credo/config` holds the
+managed `extern:` block with `enabled: true`; `credo-extern.sh status` shows it) RULES.md is
+local only (git-excluded, never versioned) and may also RESTRICT credo: its managed
+`credo extern:` parts (local-dev mode with go-live per item, clean output, precedence against
+the project's rules, item drafts, the workflow type) are stricter than credo's defaults on
+purpose. Honor them like any rule; a stricter extern rule wins over a wider default or grant
+(the safety direction). Outside the extern mode RULES.md stays a grants-only file.
+
+- **Go-live** of an item is a History line `- <date> (GO-LIVE: "<owner quote>")`, written only
+  with the owner's own words (an agent decision is no go-live). It is only meaningful in
+  extern mode.
+- **Guard.** With `local_dev: true` the `credo-extern-guard.sh` hook denies remote writes
+  (push, pull request and issue writes, mutating `gh api`, MCP write tools) of an item without
+  go-live. Name the item with a `CREDO_ITEM=<id>` command prefix or
+  `credo-extern.sh active <repo> <id>`; when the guard asks which item, and you cannot tell,
+  ask the owner.
+- Own rules outside the managed blocks stay the owner's; re-running the setup only replaces
+  the managed parts.
+
 ## Handoff rules (temporary) vs RULES.md
 
 Within the safety floor and DOGMA-PERMISSIONS, the instruction sources rank:

@@ -160,6 +160,7 @@ You can type a few short shorthands in chat; credo's SessionStart hook teaches t
 | --------------------------- | -------------------------------------------------------------- |
 | `/credo:setup`              | Initialize the framework and offer recommended/optional tools  |
 | `/credo:migrate`            | Migrate an existing repo into the `.credo/` structure          |
+| `/credo:setup-for-extern`   | Local-only credo in a project with its own workflow            |
 | `/credo:project`            | Pin the active repo credo targets (hub-aware) or show it       |
 | `/credo:optimize`           | Opt-in optimisation audit: read-only scan, findings one by one |
 | `/credo:pr-review`          | Opinionated PR review: principles, real bugs, real risks       |
