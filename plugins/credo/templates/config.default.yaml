@@ -520,6 +520,36 @@ remote:
 #     marcel-bich-claude-marketplace: "*"
 #     some-other-marketplace: [plugin-a, plugin-b]
 
+# Defaults for /credo:setup-for-extern (credo as a local layer in a project that has
+# its own workflow). Each value is only the PRE-SELECTED answer of a question; the
+# command still asks every block. Put your own preferences into your global config
+# (~/.claude/credo/config) under the same key; a project never needs it. The extern
+# STATE of a project (extern: enabled/workflow/local_dev) lives only in that project's
+# .credo/config, written by the command.
+extern_setup:
+  # cloud-agent | local | detect (detect = recommend from local repo signals)
+  workflow: detect
+  # targeted, root-anchored .git/info/exclude lines (credo-extern.sh excludes)
+  excludes: [dogma-permissions, claude-dir, guides-dir, claude-local]
+  # dogma rules through CLAUDE.local.md: ask | yes | no
+  dogma: ask
+  # DOGMA-PERMISSIONS.md preset: x = allowed, "?" = ask first, " " = never.
+  # A cloud-agent workflow always writes commit and push as " ".
+  permissions:
+    inherit: x
+    git_add: x
+    commit: x
+    push: "?"
+    delete: "?"
+    discard: "?"
+    hydra: x
+    worktree_cleanup: x
+  # RULES.md parts (credo-extern.sh rules-pack); the workflow part is added from the
+  # workflow answer
+  rules_pack: [local-dev, clean-output, precedence, items-draft]
+  # the local-dev guard (deny remote writes of items without a GO-LIVE History line)
+  local_dev_guard: true
+
 # --- personal / environment fields (left EMPTY, filled just-in-time) ---------
 # Never committed with real values in the shipped template. The global config
 # holds the user's real values; those live in ~/.claude/credo/config, not here.

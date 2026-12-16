@@ -1,0 +1,164 @@
+#!/bin/bash
+# Tests for hooks/credo-extern-guard.sh (PreToolUse, Bash + MCP): in a project set up
+# with /credo:setup-for-extern (extern mode with the local-dev guard on) an action that
+# leaves an external trace (git push, gh pr/issue writes, mutating gh api, MCP write
+# tools) is denied unless the item it belongs to carries a GO-LIVE History line. Outside
+# the extern mode the guard never acts.
+# Usage: bash test-credo-extern-guard.sh
+
+set -uo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SUT="$SCRIPT_DIR/../hooks/credo-extern-guard.sh"
+
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/credo-extern-guard-test.XXXXXX")"
+trap 'rm -rf -- "$TMP"' EXIT
+
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid
+export CREDO_SESSION_PROJECTS_DIR="$TMP/pins"
+unset CREDO_SESSION_ID CLAUDE_CODE_SESSION_ID
+mkdir -p "$CREDO_SESSION_PROJECTS_DIR"
+
+PASS=0
+FAIL=0
+check() { # name expected actual
+    if [ "$2" = "$3" ]; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); printf 'FAIL %s\n  expected: %s\n  actual:   %s\n' "$1" "$2" "$3"; fi
+}
+
+make_repo() { # dir -> git repo with one commit
+    mkdir -p "$1"
+    git -C "$1" init -q -b main
+    echo x > "$1/README.md"
+    git -C "$1" add README.md
+    git -C "$1" commit -q -m init
+}
+write_item() { # credo dir, id, history line (may be empty), [requirement text]
+    mkdir -p "$1/items/1_todo/2_go"
+    {
+        printf -- '---\nid: %s\n---\n\n## Requirement (verbatim)\n\n%s\n\n## History\n\n- created 2026-01-01\n' "$2" "${4:-text}"
+        [ -n "$3" ] && printf '%s\n' "$3"
+    } > "$1/items/1_todo/2_go/$2-item.md"
+}
+extern_block() { # credo dir, local_dev value
+    mkdir -p "$1"
+    printf '# project config\n# >>> credo extern (managed - do not edit)\nextern:\n  enabled: true\n  workflow: cloud-agent\n  local_dev: %s\n# <<< credo extern (managed)\n' "$2" > "$1/config"
+}
+
+# plain repo, no credo at all
+PLAIN="$TMP/plain"; make_repo "$PLAIN"
+# credo repo without extern mode
+NORMAL="$TMP/normal"; make_repo "$NORMAL"; mkdir -p "$NORMAL/.credo"; printf 'preset: balanced\n' > "$NORMAL/.credo/config"
+# extern repo with the guard off
+OFF="$TMP/off"; make_repo "$OFF"; extern_block "$OFF/.credo" false
+# extern repo with the guard on
+EXT="$TMP/ext"; make_repo "$EXT"; extern_block "$EXT/.credo" true
+write_item "$EXT/.credo" 1 '- 2026-01-02 (GO-LIVE: "ship it")'
+write_item "$EXT/.credo" 2 ''
+write_item "$EXT/.credo" 3 '' 'quoted elsewhere (GO-LIVE: "not in history")'
+# a hub dir that is no git repo
+HUB="$TMP/hub"; mkdir -p "$HUB"
+
+verdict() { # tool, command (or ""), cwd, [session id] -> deny | allow | exit-N
+    local payload out rc
+    payload="$(jq -n --arg t "$1" --arg c "$2" --arg d "$3" --arg s "${4:-sess-1}" \
+        '{tool_name:$t, tool_input:{command:$c}, cwd:$d, session_id:$s}')"
+    out="$(printf '%s' "$payload" | bash "$SUT" 2>/dev/null)"; rc=$?
+    [ "$rc" = 0 ] || { echo "exit-$rc"; return; }
+    [ -n "$out" ] || { echo allow; return; }
+    printf '%s' "$out" | jq -r '.hookSpecificOutput.permissionDecision // "allow"'
+}
+reason() { # tool, command, cwd -> deny reason text
+    local payload
+    payload="$(jq -n --arg t "$1" --arg c "$2" --arg d "$3" '{tool_name:$t, tool_input:{command:$c}, cwd:$d, session_id:"sess-none"}')"
+    printf '%s' "$payload" | bash "$SUT" 2>/dev/null | jq -r '.hookSpecificOutput.permissionDecisionReason // ""'
+}
+allow() { check "$1" allow "$(verdict "$2" "$3" "$4" "${5:-sess-1}")"; }
+deny() { check "$1" deny "$(verdict "$2" "$3" "$4" "${5:-sess-1}")"; }
+
+# --- not extern -> never acts ---------------------------------------------------------
+allow "plain repo: git push" Bash "git push origin main" "$PLAIN"
+allow "plain repo: gh pr create" Bash "gh pr create --fill" "$PLAIN"
+allow "plain repo: mcp write" mcp__github__create_pull_request "" "$PLAIN"
+allow "credo repo without extern: git push" Bash "git push" "$NORMAL"
+allow "credo repo without extern: mcp write" mcp__github__create_issue "" "$NORMAL"
+allow "extern with local_dev false: git push" Bash "git push" "$OFF"
+allow "extern with local_dev false: gh issue create" Bash "gh issue create -t x -b y" "$OFF"
+allow "hub without pin: mcp write" mcp__github__create_issue "" "$HUB"
+
+# --- extern, read-only or local actions pass ------------------------------------------
+allow "status" Bash "git status" "$EXT"
+allow "fetch" Bash "git fetch origin" "$EXT"
+allow "local commit" Bash "git commit -m x" "$EXT"
+allow "push dry-run" Bash "git push --dry-run origin main" "$EXT"
+allow "gh pr list" Bash "gh pr list --state all" "$EXT"
+allow "gh pr view" Bash "gh pr view 12 --json title" "$EXT"
+allow "gh pr diff" Bash "gh pr diff 12" "$EXT"
+allow "gh issue view" Bash "gh issue view 3" "$EXT"
+allow "gh api GET" Bash "gh api repos/acme/app/pulls" "$EXT"
+allow "gh api explicit GET with field" Bash "gh api -X GET search/issues -f q=x" "$EXT"
+allow "echo quoting a push" Bash "echo \"git push\"" "$EXT"
+allow "mcp read tool" mcp__github__get_issue "" "$EXT"
+allow "mcp list tool" mcp__github__list_pull_requests "" "$EXT"
+allow "mcp search tool" mcp__acme__searchIssues "" "$EXT"
+allow "non-Bash non-MCP tool" Read "git push" "$EXT"
+
+# --- extern, writes without go-live are denied ----------------------------------------
+deny "push, no item named" Bash "git push origin main" "$EXT"
+deny "push, item without go-live" Bash "CREDO_ITEM=2 git push" "$EXT"
+deny "push, go-live outside History does not count" Bash "CREDO_ITEM=3 git push" "$EXT"
+deny "push, unknown item" Bash "CREDO_ITEM=99 git push" "$EXT"
+deny "push with -C option" Bash "git -C . push" "$EXT"
+deny "push chained after commit" Bash "git commit -m x && git push" "$EXT"
+deny "gh pr create" Bash "gh pr create --fill" "$EXT"
+deny "gh pr comment" Bash "gh pr comment 4 -b hi" "$EXT"
+deny "gh pr review" Bash "gh pr review 4 --approve" "$EXT"
+deny "gh pr merge" Bash "gh pr merge 4" "$EXT"
+deny "gh issue create" Bash "gh issue create -t x -b y" "$EXT"
+deny "gh issue comment" Bash "gh issue comment 4 -b hi" "$EXT"
+deny "gh api POST" Bash "gh api -X POST repos/acme/app/issues -f title=x" "$EXT"
+deny "gh api field implies POST" Bash "gh api repos/acme/app/issues -f title=x" "$EXT"
+deny "gh api --method PATCH" Bash "gh api --method PATCH repos/acme/app/issues/1" "$EXT"
+deny "mcp create tool" mcp__github__create_pull_request "" "$EXT"
+deny "mcp camelCase write tool" mcp__acme__createIssue "" "$EXT"
+deny "mcp comment tool" mcp__acme__comment_create "" "$EXT"
+deny "push from a sub dir" Bash "git push" "$EXT/.credo"
+deny "push via cd from a hub" Bash "cd $EXT && git push" "$HUB"
+deny "push via git -C from a hub" Bash "git -C $EXT push" "$HUB"
+
+# --- extern, writes with go-live pass --------------------------------------------------
+allow "push, item with go-live" Bash "CREDO_ITEM=1 git push origin main" "$EXT"
+allow "gh pr create, item with go-live" Bash "CREDO_ITEM=1 gh pr create --fill" "$EXT"
+mkdir -p "$EXT/.credo/extern/active"
+echo 1 > "$EXT/.credo/extern/active/sess-1"
+allow "mcp write, active item with go-live" mcp__github__create_pull_request "" "$EXT" sess-1
+allow "push, active item with go-live" Bash "git push" "$EXT" sess-1
+deny "mcp write, other session without active item" mcp__github__create_pull_request "" "$EXT" sess-2
+echo 2 > "$EXT/.credo/extern/active/sess-1"
+deny "mcp write, active item without go-live" mcp__github__create_pull_request "" "$EXT" sess-1
+deny "explicit CREDO_ITEM wins over the active item" Bash "CREDO_ITEM=2 git push" "$EXT" sess-1
+echo 1 > "$EXT/.credo/extern/active/sess-1"
+deny "explicit CREDO_ITEM without go-live, active one has it" Bash "CREDO_ITEM=2 git push" "$EXT" sess-1
+
+# --- pin fallback ----------------------------------------------------------------------
+printf '%s\n' "$EXT" > "$CREDO_SESSION_PROJECTS_DIR/sess-pin"
+deny "hub with pin to extern repo: mcp write" mcp__github__create_issue "" "$HUB" sess-pin
+allow "hub with pin to extern repo: mcp read" mcp__github__get_issue "" "$HUB" sess-pin
+allow "pinned session, explicit non-extern target" Bash "git -C $NORMAL push" "$HUB" sess-pin
+
+# --- deny messages say what to do -----------------------------------------------------
+msg="$(reason Bash "git push" "$EXT")"
+case "$msg" in *CREDO_ITEM=*GO-LIVE*) PASS=$((PASS + 1)) ;; *) FAIL=$((FAIL + 1)); echo "FAIL unknown-item message: $msg" ;; esac
+msg="$(reason Bash "CREDO_ITEM=2 git push" "$EXT")"
+case "$msg" in *"#2"*GO-LIVE*) PASS=$((PASS + 1)) ;; *) FAIL=$((FAIL + 1)); echo "FAIL no-go-live message: $msg" ;; esac
+
+# --- registration ------------------------------------------------------------------------
+check "hooks.json registers the guard for Bash and MCP tools" "Bash|mcp__.*" \
+    "$(jq -r '.hooks.PreToolUse[] | select(any(.hooks[]; .command | contains("credo-extern-guard.sh"))) | .matcher' "$SCRIPT_DIR/../hooks/hooks.json")"
+
+# --- robustness ------------------------------------------------------------------------
+check "empty stdin -> allow" allow "$(out="$(printf '' | bash "$SUT" 2>/dev/null)"; [ -z "$out" ] && echo allow || echo deny)"
+check "garbage stdin -> allow" allow "$(out="$(printf 'not json' | bash "$SUT" 2>/dev/null)"; [ -z "$out" ] && echo allow || echo deny)"
+
+printf '%d passed, %d failed\n' "$PASS" "$FAIL"
+[ "$FAIL" -eq 0 ]
