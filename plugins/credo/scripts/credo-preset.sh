@@ -953,7 +953,8 @@ def describe(arg):
     out.append("subagent cost: rough estimate relative to the cheapest preset, from the first rung "
                "of each role (model weight haiku 1, sonnet 3, opus 5 by price tier; effort weight "
                "low 1, medium 1.5, high 2, xhigh 2.5, max 3). Escalations add to it; the main agent "
-               "is your own choice and not included. \"x4\" = attempts on a rung before the next "
+               "is your own choice and not included. \"low..xhigh\" = any effort in that range, "
+               "\"A or B\" = either pair, \"x4\" = attempts on a rung before the next "
                "one takes over, \"back to you\" = the item returns to you.")
     sys.stdout.write("\n".join(out) + "\n")
 
