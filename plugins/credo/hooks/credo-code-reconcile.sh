@@ -7,7 +7,8 @@
 # "credo-code-next.sh reconcile". That finds the code headings (### <emoji> Q12 <dot> topic,
 # also T and V, also the older "Q12)" form; same heading rule as the counter's floor, lines in
 # a fenced code block never count) and, under the counter's lock, raises each type to at least
-# the highest code found. Owner prompts, tool results and quoted text (blockquotes start with
+# the highest code found; before that it carries the codes this conversation already drew
+# (session ledger, also from before a /credo:project pin) into the target, item #261. Owner prompts, tool results and quoted text (blockquotes start with
 # ">", not "#") are never scanned. A code above the old counter was issued by hand: the hook
 # then shows a short note (systemMessage) and queues the same note for the agent, which gets
 # it as context with the next prompt (a Stop hook cannot add context without blocking).

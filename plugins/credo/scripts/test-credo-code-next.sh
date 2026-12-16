@@ -336,5 +336,115 @@ check "hook: unknown mode -> no output" "" "$(hook_input sid-a "### $QMARK Q50 $
 check "hook: a broken code-next fails open" "0:" "$(hook_input sid-c "### $QMARK Q60 $DOT x" | CREDO_CODE_NEXT=/nonexistent "$HOOK" stop >"$TMP/b.out" 2>&1; echo "$?:$(cat "$TMP/b.out")")"
 check "hook: a missing transcript still scans the last message" "yes" "$(jq -n -c --arg m "### $QMARK Q70 $DOT x" '{session_id:"sid-d",transcript_path:"/nonexistent",last_assistant_message:$m}' | "$HOOK" stop >/dev/null 2>&1; grep -qx 'Q 70' "$CREDO_DIR/code-counters" && echo yes || echo no)"
 
+# --- 11. resolution order and carry-over (item #261) ------------------------------
+# Wanted order: CREDO_DIR > session pin > cwd .credo/ > a git repo without .credo/ gets its
+# own counter in its git dir > the profile counter only for a hub or a folder without a repo.
+unset CREDO_DIR CREDO_CODE_TOPICS_DIR
+if command -v git >/dev/null 2>&1; then
+    export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+    PROF="$TMP/p261"
+    export CREDO_CODE_SESSIONS_DIR="$TMP/p261-sessions"
+    REPO="$TMP/plain-repo"
+    mkdir -p "$REPO/sub"
+    git -C "$REPO" init -q
+    (cd "$REPO/sub" && CLAUDE_CONFIG_DIR="$PROF" "$SUT" Q > "$TMP/r1.out" 2> "$TMP/r1.err")
+    check "repo without .credo: own counter starts at 1" "1" "$(cat "$TMP/r1.out")"
+    has "repo without .credo: the note names the repo counter" "repo counter" "$(cat "$TMP/r1.err")"
+    check "repo without .credo: counter lives in the git dir" "$(printf 'T 0\nQ 1\nV 0')" "$(cat "$REPO/.git/credo/code-counters" 2>/dev/null)"
+    check "repo without .credo: the profile counter is not used" "no" "$([ -e "$PROF/credo/code-counters" ] && echo yes || echo no)"
+    check "repo without .credo: no .credo dir created, worktree stays clean" "no:" "$([ -e "$REPO/.credo" ] && echo yes || echo no):$(git -C "$REPO" status --porcelain)"
+
+    # a linked worktree of the same repo shares the counter (git common dir)
+    git -C "$REPO" -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m init
+    git -C "$REPO" worktree add -q "$TMP/plain-repo-wt" 2>/dev/null
+    (cd "$TMP/plain-repo-wt" && CLAUDE_CONFIG_DIR="$PROF" "$SUT" Q > "$TMP/r2.out" 2>/dev/null)
+    check "repo without .credo: a linked worktree shares the counter (2)" "2" "$(cat "$TMP/r2.out")"
+
+    # a hub that is a git repo (hub: true) and a folder without a repo keep the profile counter
+    HUBREPO="$TMP/hub-repo"
+    mkdir -p "$HUBREPO/.credo"
+    git -C "$HUBREPO" init -q
+    printf 'hub: true\n' > "$HUBREPO/.credo/config"
+    (cd "$HUBREPO" && CLAUDE_CONFIG_DIR="$PROF" "$SUT" V > "$TMP/r3.out" 2>/dev/null)
+    check "hub repo: the profile counter is used" "yes:1" "$([ -e "$PROF/credo/code-counters" ] && echo yes || echo no):$(cat "$TMP/r3.out")"
+    check "hub repo: no counter in its git dir" "no" "$([ -e "$HUBREPO/.git/credo/code-counters" ] && echo yes || echo no)"
+
+    # the repo counter is a floor once the repo gets its own .credo/ (numbers never run back)
+    mkdir -p "$REPO/.credo"
+    (cd "$REPO" && CLAUDE_CONFIG_DIR="$PROF" "$SUT" Q > "$TMP/r4.out" 2>/dev/null)
+    check "repo gets .credo: continues above its old repo counter (3)" "3" "$(cat "$TMP/r4.out")"
+
+    # carry-over: codes drawn in this conversation before the pin go into the pinned counter
+    HUBDIR="$TMP/hub-folder"
+    mkdir -p "$HUBDIR"
+    printf 'T 0\nQ 67\nV 0\n' > "$PROF/credo/code-counters"
+    (cd "$HUBDIR" && CLAUDE_CONFIG_DIR="$PROF" CREDO_SESSION_ID=sid-carry "$SUT" Q 3 > "$TMP/c1.out" 2>/dev/null)
+    check "carry: hub folder draws Q68-Q70 from the profile counter" "$(printf '68\n69\n70')" "$(cat "$TMP/c1.out")"
+    check "carry: the session ledger holds the highest drawn code" "yes" "$(grep -qx 'Q 70' "$CREDO_CODE_SESSIONS_DIR/sid-carry" && echo yes || echo no)"
+    TGT="$TMP/pin-target"
+    mkdir -p "$TGT"
+    new_credo pin-target >/dev/null
+    PIN_OUT="$(cd "$HUBDIR" && CLAUDE_CONFIG_DIR="$PROF" "$SCRIPT_DIR/../hooks/session-project-set.sh" "$TGT" sid-carry 2>&1)"
+    has "carry: the pin reports the carried code" "carried Q 0 70" "$PIN_OUT"
+    check "carry: the pinned counter holds Q70 right after the pin" "$(printf 'T 0\nQ 70\nV 0')" "$(cat "$TGT/.credo/code-counters" 2>/dev/null)"
+    (cd "$HUBDIR" && CLAUDE_CONFIG_DIR="$PROF" CREDO_SESSION_ID=sid-carry "$SUT" Q > "$TMP/c2.out" 2>/dev/null)
+    check "carry: the next code after the pin is Q71, never Q1" "71" "$(cat "$TMP/c2.out")"
+    (cd "$HUBDIR" && CLAUDE_CONFIG_DIR="$PROF" CREDO_SESSION_ID=sid-other "$SUT" Q > "$TMP/c3.out" 2>/dev/null)
+    check "carry: another session's ledger does not leak into a hub draw" "71" "$(cat "$TMP/c3.out")"
+
+    # draw: the ledger is a floor even without the pin's carry (pin file written by hand)
+    TGT2="$TMP/pin-target2"
+    mkdir -p "$TGT2"
+    new_credo pin-target2 >/dev/null
+    printf '%s\n' "$TGT2" > "$PROF/credo/session-projects/sid-carry"
+    (cd "$HUBDIR" && CLAUDE_CONFIG_DIR="$PROF" CREDO_SESSION_ID=sid-carry "$SUT" Q > "$TMP/c4.out" 2> "$TMP/c4.err")
+    check "carry: a draw continues above the conversation's codes (72)" "72" "$(cat "$TMP/c4.out")"
+    has "carry: the draw names the carry" "this conversation" "$(cat "$TMP/c4.err")"
+
+    # reconcile carries the ledger too, and a carried code is no hand-issued code
+    TGT3="$TMP/pin-target3"
+    mkdir -p "$TGT3"
+    new_credo pin-target3 >/dev/null
+    printf '%s\n' "$TGT3" > "$PROF/credo/session-projects/sid-carry"
+    ROUT="$(printf '%s\n' "### $QMARK Q72 $DOT shown again" "#### 🧪 T4) new test" | (cd "$HUBDIR" && CLAUDE_CONFIG_DIR="$PROF" CREDO_SESSION_ID=sid-carry "$SUT" reconcile 2>/dev/null))"
+    has "reconcile: carries the conversation's codes" "carried Q 0 72" "$ROUT"
+    check "reconcile: a carried code is not reported as hand-issued" "0" "$(printf '%s\n' "$ROUT" | grep -c '^raised Q')"
+    has "reconcile: a really hand-written code is still raised" "raised T 0 4 4" "$ROUT"
+    check "reconcile: the pinned counter holds the carried and raised codes" "$(printf 'T 4\nQ 72\nV 0')" "$(cat "$TGT3/.credo/code-counters" 2>/dev/null)"
+    check "reconcile: the ledger learns the hand-written code" "yes" "$(grep -qx 'T 4' "$CREDO_CODE_SESSIONS_DIR/sid-carry" && echo yes || echo no)"
+
+    # carry without a session id or ledger: nothing to do, nothing created
+    TGT4="$TMP/pin-target4"
+    mkdir -p "$TGT4"
+    (CLAUDE_CONFIG_DIR="$PROF" "$SCRIPT_DIR/../hooks/session-project-set.sh" "$TGT4" sid-fresh > "$TMP/c5.out" 2>&1)
+    check "carry: a session without codes creates no .credo in the pinned repo" "no" "$([ -e "$TGT4/.credo" ] && echo yes || echo no)"
+    has "carry: the pin itself still works" "credo project pinned" "$(cat "$TMP/c5.out")"
+
+    # a pin on a git repo without .credo/ carries into the repo's git-dir counter instead
+    # of creating an untracked .credo/ in its working tree
+    TGT5="$TMP/pin-plain-repo"
+    mkdir -p "$TGT5"
+    git -C "$TGT5" init -q
+    PIN5="$(cd "$HUBDIR" && CLAUDE_CONFIG_DIR="$PROF" "$SCRIPT_DIR/../hooks/session-project-set.sh" "$TGT5" sid-carry 2>&1)"
+    has "carry: a pin on a plain repo reports the carry" "carried Q 0 72" "$PIN5"
+    check "carry: a pin on a plain repo creates no .credo, worktree stays clean" "no:" "$([ -e "$TGT5/.credo" ] && echo yes || echo no):$(git -C "$TGT5" status --porcelain)"
+    check "carry: a pin on a plain repo fills its git-dir counter" "$(printf 'T 4\nQ 72\nV 0')" "$(cat "$TGT5/.git/credo/code-counters" 2>/dev/null)"
+
+    # a read-only git dir falls back to the profile counter instead of failing the draw
+    if [ "$(id -u)" != "0" ]; then
+        RO="$TMP/ro-repo"
+        mkdir -p "$RO"
+        git -C "$RO" init -q
+        chmod a-w "$RO/.git"
+        (cd "$RO" && CLAUDE_CONFIG_DIR="$PROF" "$SUT" V > "$TMP/ro.out" 2> "$TMP/ro.err"; echo "rc=$?" >> "$TMP/ro.out")
+        chmod u+w "$RO/.git"
+        check "read-only git dir: the draw still succeeds (V1)" "$(printf '1\nrc=0')" "$(cat "$TMP/ro.out")"
+        has "read-only git dir: falls back to the profile counter" "profile counter" "$(cat "$TMP/ro.err")"
+    fi
+    unset CREDO_CODE_SESSIONS_DIR GIT_CONFIG_NOSYSTEM GIT_CONFIG_GLOBAL
+else
+    echo "SKIP section 11: git not available"
+fi
+
 echo "test-credo-code-next: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

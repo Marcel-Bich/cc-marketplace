@@ -53,3 +53,12 @@ printf '%s\n' "$target_abs" > "$tmp"
 mv -f "$tmp" "$state_file"
 
 echo "credo project pinned = $target_abs (session $session_id)"
+
+# Carry the typed codes this conversation already drew (e.g. Q68-Q70 from the profile
+# counter in a hub) into the pinned target's counter, so numbering never runs backwards
+# after the pin (item #261). Best effort: the pin above stands even if this fails.
+code_next="$(cd "$(dirname "${BASH_SOURCE[0]}")/../scripts" 2>/dev/null && pwd)/credo-code-next.sh"
+if [ -f "$code_next" ]; then
+    CREDO_SESSION_ID="$session_id" bash "$code_next" carry 2>/dev/null \
+        | sed -n 's/^carried \([TQV]\) \([0-9]*\) \([0-9]*\)$/credo code counter: carried \1 \2 \3 (next \1 is above \3)/p' || true
+fi
