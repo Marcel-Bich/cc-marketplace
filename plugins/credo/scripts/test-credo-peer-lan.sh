@@ -61,6 +61,8 @@
 #     MAC or records a refusal (never asked again), the Windows category has its own hint,
 #   - bind overrides (BO): bind --adapter / --subnet change the fingerprint and are checked,
 #   - installer output (WI): the elevated -Install prints a success or a failure line.
+#   - newest instance (NW): rosters announce only live sessions (newest first), and a
+#     deliver to a restarted instance follows to its newer instance (never a guess).
 #
 # Usage: bash test-credo-peer-lan.sh
 
@@ -6393,7 +6395,7 @@ spec.loader.exec_module(mod)
 mod.log = lambda m: None
 def res(name, cond, detail=""):
     print(("PASS " if cond else "FAIL ") + name + ("" if cond else " %r" % (detail,)))
-json.dump({"pid": 4242, "sessionId": "sid-l", "name": "local-one", "status": "busy",
+json.dump({"pid": os.getpid(), "pidDomain": "linux:x:" + os.readlink("/proc/self/ns/pid"), "sessionId": "sid-l", "name": "local-one", "status": "busy",
            "messagingSocketPath": os.path.join(root, "x.sock"), "cwd": "/home/myuser/proj-l"},
           open(os.path.join(cfg, "sessions", "4242.json"), "w"))
 open(os.path.join(cfg, "credo", "session-modes", "sid-l"), "w").write("autonomous\n")
@@ -8134,6 +8136,128 @@ case "$WA_OUT" in *WA_OK*) PASS=$((PASS + 1)) ;; *) FAIL=$((FAIL + 1)); printf '
 NI_OUT="$(CREDO_PEER_LAN_CONFIG="$TMP/wa/no-config/peer-lan.json" "$PY" "$DAEMON" check --no-install 2>&1)"; NI_RC=$?
 check "WA check --no-install is accepted by the CLI (exit 0)" "0" "$NI_RC"
 case "$NI_OUT" in *"No config"*) PASS=$((PASS + 1)) ;; *) FAIL=$((FAIL + 1)); printf 'FAIL WA check --no-install output: %s\n' "$NI_OUT" ;; esac
+
+# --- NW: the newest instance of a session name (#268) -------------------------------
+# Claude Code leaves the descriptor of an ended or restarted instance behind. A roster
+# announces only LIVE sessions (newest first), so peers drop the mirror row of the old
+# instance; a live deliver to an instance without a live descriptor follows it to its
+# newer instance (same profile, same caption, started no earlier) and never guesses.
+mkdir -p "$TMP/NW/sessions"
+cat > "$TMP/NW/nw.py" <<'PYEOF'
+import importlib.util, inspect, json, os, socket, subprocess, sys, threading, time
+daemon_path, root = sys.argv[1], sys.argv[2]
+spec = importlib.util.spec_from_file_location("credo_peer_lan", daemon_path)
+mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+logs = []
+mod.log = lambda m: logs.append(m)
+sess = os.path.join(root, "sessions")
+NS = "linux:testhost:" + os.readlink("/proc/self/ns/pid")
+def res(name, cond, extra=""):
+    print("%s NW %s%s" % ("PASS" if cond else "FAIL", name, (" " + repr(extra)) if not cond else ""))
+def inbox(path, got):
+    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    srv.bind(path); srv.listen(4)
+    def serve():
+        while True:
+            try:
+                c, _ = srv.accept()
+            except OSError:
+                return
+            buf = b""
+            while True:
+                ch = c.recv(65536)
+                if not ch:
+                    break
+                buf += ch
+            c.close(); got.append(buf.decode())
+    threading.Thread(target=serve, daemon=True).start()
+def clear():
+    for n in os.listdir(sess):
+        os.unlink(os.path.join(sess, n))
+def dead_pid():
+    p = subprocess.Popen(["true"]); p.wait()
+    return p.pid
+procs = []
+def live_pid():
+    p = subprocess.Popen(["sleep", "60"]); procs.append(p)
+    return p.pid
+def desc(pid, sid, name, started, live=True, **extra):
+    d = {"pid": pid, "sessionId": sid, "name": name, "nameSource": "user", "startedAt": started,
+         "messagingSocketPath": os.path.join(root, "%s.sock" % sid), "pidDomain": NS}
+    if live:
+        d["procStart"] = mod.proc_start(pid)
+    d.update(extra)
+    with open(os.path.join(sess, "%d.json" % pid), "w") as fh:
+        json.dump(d, fh)
+
+# roster: the dead old instance is not announced, the live new one is
+desc(dead_pid(), "sid-old", "alice", 100, live=False)
+desc(live_pid(), "sid-new", "alice", 200)
+ids = [d["sessionId"] for d in mod.roster_descriptors(sess)]
+res("roster leaves out the dead old instance", ids == ["sid-new"], ids)
+res("the roster tick uses the live filter",
+    "roster_descriptors(" in inspect.getsource(mod.Daemon._roster_sessions))
+# two LIVE instances of one name: both stay (separate sessions), the newest first
+desc(live_pid(), "sid-older-live", "alice", 50)
+ids = [d["sessionId"] for d in mod.roster_descriptors(sess)]
+res("two live sessions of one name: both kept, newest first", ids == ["sid-new", "sid-older-live"], ids)
+# a native Windows session mirrored by the WSL bridge keeps its own liveness handling
+desc(dead_pid(), "sid-win", "box-1", 10, live=False, credoWinBridge=True)
+ids = [d["sessionId"] for d in mod.roster_descriptors(sess)]
+res("a win-bridge session is kept", "sid-win" in ids, ids)
+
+# successor: the restarted instance
+clear()
+desc(dead_pid(), "sid-old", "alice", 100, live=False)
+desc(live_pid(), "sid-new", "Alice", 200)
+desc(live_pid(), "sid-bob", "bob", 300)
+res("successor of a restarted session", mod.successor_session([sess], "sid-old") == "sid-new")
+got = []
+inbox(os.path.join(root, "sid-new.sock"), got)
+logs.clear()
+used = mod.deliver_local([sess], "sid-old", "peer", "hello newest", None)
+for _ in range(40):
+    if got:
+        break
+    time.sleep(0.05)
+res("a deliver to the old instance reaches the newest one",
+    used == os.path.join(root, "sid-new.sock") and any("hello newest" in g for g in got), (used, got, logs))
+res("the follow is logged", any("restarted as 'sid-new'" in m for m in logs), logs)
+sock, why = mod.deliver_local_ex([sess], "sid-old", "peer", "no follow", None)
+res("deliver_local_ex follows only on request (queued outbox delivers do not)",
+    sock is None and why == "absent", (sock, why))
+# never a guess
+desc(live_pid(), "sid-new2", "alice", 250)
+res("two live successors: none", mod.successor_session([sess], "sid-old") is None)
+clear()
+desc(dead_pid(), "sid-old", "alice", 300, live=False)
+desc(live_pid(), "sid-new", "alice", 200)
+res("a live session older than the dead one is no successor", mod.successor_session([sess], "sid-old") is None)
+clear()
+desc(dead_pid(), "sid-old", "alice", 100, live=False, nameSource="derived")
+desc(live_pid(), "sid-new", "alice", 200)
+res("no user-set caption: none", mod.successor_session([sess], "sid-old") is None)
+clear()
+desc(live_pid(), "sid-new", "alice", 200)
+res("no descriptor of the old instance: none", mod.successor_session([sess], "sid-gone") is None)
+other = os.path.join(root, "other-sessions"); os.makedirs(other, exist_ok=True)
+clear()
+desc(dead_pid(), "sid-old", "alice", 100, live=False)
+os.replace(os.path.join(sess, os.listdir(sess)[0]), os.path.join(other, "1.json"))
+desc(live_pid(), "sid-new", "alice", 200)
+res("never into another profile", mod.successor_session([other, sess], "sid-old") is None)
+for p in procs:
+    p.kill(); p.wait()
+PYEOF
+NW_OUT="$("$PY" "$TMP/NW/nw.py" "$DAEMON" "$TMP/NW" 2>&1)"
+while IFS= read -r line; do
+    case "$line" in
+        PASS\ *) PASS=$((PASS + 1)) ;;
+        FAIL\ *) FAIL=$((FAIL + 1)); printf '%s\n' "$line" ;;
+    esac
+done <<< "$NW_OUT"
+case "$NW_OUT" in *Traceback*) FAIL=$((FAIL + 1)); printf 'FAIL NW: traceback\n%s\n' "$NW_OUT" ;; esac
+check "NW: expected number of results" "13" "$(printf '%s\n' "$NW_OUT" | grep -cE '^(PASS|FAIL) ')"
 
 echo "passed: $PASS, failed: $FAIL"
 [ "$FAIL" -eq 0 ]

@@ -304,6 +304,16 @@
         ]
       },
       {
+        "matcher": "SendMessage",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/credo-peer-message.sh\"",
+            "timeout": 10
+          }
+        ]
+      },
+      {
         "matcher": ".*browser_take_screenshot",
         "hooks": [
           {
