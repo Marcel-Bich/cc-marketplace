@@ -920,7 +920,9 @@ def plugin_dir(inner, rest):
         name = os.path.basename(candidate.rstrip("/"))
         if not PLUGIN_VERSION_RE.fullmatch(name):
             return None
-        versions.append((tuple(int(number) for number in name.split(".")), candidate))
+        # ls -d prints each directory with a trailing "/", and sort -V orders "/" after ".": a version that is
+        # a prefix of another one sorts last (1.10/ after 1.10.0/), which the closing infinity mirrors
+        versions.append((tuple(int(number) for number in name.split(".")) + (float("inf"),), candidate))
     if not versions:
         return None
     versions.sort()

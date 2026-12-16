@@ -141,6 +141,9 @@ def fill(root):
             (plugin.parent.parent / "kit" / version / folder / "run.py").write_text("", encoding="utf-8")
     for version in ("1.0.0", "main"):
         (plugin.parent.parent / "odd" / version / "scripts").mkdir(parents=True)
+    # a version that is a prefix of another one: sort -V on the "ls -d" output ("1.10/" after "1.10.0/") picks 1.10
+    for version in ("1.9", "1.10.0", "1.10"):
+        (plugin.parent.parent / "prefix" / version / "scripts").mkdir(parents=True)
     # the installed plugin under a name that does not mention the config home (a path with ".claude" is
     # refused as agent configuration before the own-file rule applies)
     (home / "dogma-link").symlink_to(plugin)
@@ -650,6 +653,8 @@ def unit_plugin_dir(runner):
         (config + "/../.claude", 'python3 "%sscripts/run.py"' % (resolver % "kit"), None),
         ("relative/dir", 'python3 "%sscripts/run.py"' % (resolver % "kit"), None),
         (config, 'python3 "%sscripts/run.py"' % (resolver % "odd"), None),
+        (config, 'python3 "%sscripts/run.py"' % (resolver % "prefix"),
+         config + "/plugins/cache/test-market/prefix/1.10/scripts/run.py"),
         (config, 'python3 "%sscripts/a/../run.py"' % (resolver % "kit"), None),
     )
     saved = {key: os.environ.get(key) for key in ("HOME", "CLAUDE_CONFIG_DIR")}
