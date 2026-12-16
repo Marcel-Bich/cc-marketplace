@@ -1513,16 +1513,43 @@ mv "$G7/pre-existing.bin" "$G7/m3/a/moved.bin"
 o="$(helper own-rm "$G7/m3")"
 contains "a pre-existing file moved in refuses the tree" "$G7/m3/a/moved.bin: older than the created directory" "$o"
 check "  (the moved-in file kept)" yes "$(exists "$G7/m3/a/moved.bin")"
-# reparse points: a stubbed junction, and a real symlink (a reparse point on NTFS)
+# reparse points: a junction (stubbed) refuses; symlinks WSL made (an LX symlink without the
+# directory flag, an NT symlink to a file or a directory) go as links, their targets stay
 real_call "mkdir -p $G7/m4/j && echo j > $G7/m4/j/x"
 wt "{\"mode\": \"ok\", \"reparse\": [\"$G7/m4/j\"]}"
 o="$(helper own-rm "$G7/m4")"
-contains "a reparse point (junction) refuses the tree" "refused $G7/m4: $G7/m4/j is a reparse point on the Windows side" "$o"
+contains "a junction refuses the tree" "refused $G7/m4: $G7/m4/j is a junction or mount point on the Windows side" "$o"
 check "  (nothing deleted)" yes "$(exists "$G7/m4/j/x")"
 wt '{"mode": "ok"}'
-real_call "mkdir $G7/m5 && ln -s /etc $G7/m5/link"
+mkdir -p "$TMP/out257/d"; echo keep > "$TMP/out257/f.txt"; echo keep > "$TMP/out257/d/x"
+real_call "mkdir $G7/m5 && echo f > $G7/m5/f.txt && ln -s f.txt $G7/m5/fl && ln -s $TMP/out257/f.txt $G7/m5/abs"
 o="$(helper own-rm "$G7/m5")"
-contains "a symlink inside refuses the tree" "$G7/m5/link is a reparse point on the Windows side" "$o"
+contains "file symlinks (LX, relative) inside a proven tree are removed as links" "removed $G7/m5" "$o"
+check "  (the link target outside stays)" yes "$(exists "$TMP/out257/f.txt")"
+# a venv as python -m venv makes it on POSIX: lib64 -> lib (an NT directory symlink on NTFS),
+# bin/python3 -> /usr/bin/python3 and bin/python -> python3 (LX symlinks)
+real_call "mkdir -p $G7/venv/lib/python3/site-packages $G7/venv/bin $G7/venv/include && echo c > $G7/venv/pyvenv.cfg && ln -s lib $G7/venv/lib64 && ln -s /usr/bin/python3 $G7/venv/bin/python3 && ln -s python3 $G7/venv/bin/python && ln -s $TMP/out257/d $G7/venv/ext"
+o="$(helper own-rm "$G7/venv")"
+contains "a venv-shaped tree (directory and file symlinks) is removed" "removed $G7/venv" "$o"
+check "  (gone)" no "$(exists "$G7/venv")"
+check "  (a linked directory outside is not followed)" yes "$(exists "$TMP/out257/d/x")"
+# a directory reparse point that is no symlink (cloud folder), a cloud placeholder attribute on
+# a symlink, a reparse point WSL shows as a plain file (app alias, placeholder file)
+real_call "mkdir -p $G7/m11/real && ln -s real $G7/m11/dl && echo a > $G7/m11/alias.exe"
+wt "{\"mode\": \"ok\", \"kinds\": {\"$G7/m11/dl\": \"R\"}}"
+o="$(helper own-rm "$G7/m11")"
+contains "a directory reparse point that is no symlink refuses" "$G7/m11/dl is a directory reparse point that is no symbolic link" "$o"
+wt "{\"mode\": \"ok\", \"attrs_or\": {\"$G7/m11/dl\": 4194304}}"
+o="$(helper own-rm "$G7/m11")"
+contains "a symlink with a cloud placeholder attribute (recall on data access) refuses" "$G7/m11/dl is a reparse point with unusual attributes (0x400410" "$o"
+wt "{\"mode\": \"ok\", \"attrs_or\": {\"$G7/m11/alias.exe\": 1024}, \"kinds\": {\"$G7/m11/alias.exe\": \"R\"}}"
+o="$(helper own-rm "$G7/m11")"
+contains "a reparse point WSL shows as a plain file refuses" "$G7/m11/alias.exe is a reparse point WSL does not show as a symbolic link" "$o"
+wt "{\"mode\": \"ok\", \"kinds\": {\"$G7/m11/dl\": \"-\"}}"
+o="$(helper own-rm "$G7/m11")"
+contains "a symlink the Windows side lists without a reparse point refuses" "$G7/m11/dl is listed inconsistently by the Windows side" "$o"
+check "  (nothing deleted)" yes "$(exists "$G7/m11/real")"
+wt '{"mode": "ok"}'
 # an entry the Windows side did not list (appeared or changed during the check)
 real_call "mkdir $G7/m6 && echo h > $G7/m6/h.bin"
 wt "{\"mode\": \"ok\", \"hide\": [\"$G7/m6/h.bin\"]}"
@@ -1579,14 +1606,16 @@ import sys
 sys.path.insert(0, sys.argv[1])
 import credo_cleanup_lib as L
 L.OVERRIDES.update({"wsl": True, "drvfs_root": "/mnt"})
-ok = b"NOW\t134000000000000000\nANCHOR\t133999999990000000\t16\nE\t133999999990000000\t16\t\nE\t133999999995000000\t32\tsub\\f.bin\nE\t133999999995000000\t16\tsub\nEND\t3\n"
+ok = b"NOW\t134000000000000000\nANCHOR\t133999999990000000\t16\nE\t133999999990000000\t16\t-\t\nE\t133999999995000000\t32\t-\tsub\\f.bin\nE\t133999999995000000\t16\t-\tsub\nEND\t3\n"
 res, why = L.parse_win_times(ok, 0, "/mnt/c/G/x", "C:\\G\\x", 1.0, 2.0)
 print("ok", why, sorted(res["entries"]) if res else None, round(res["anchor"][0] - L._ft_epoch(133999999990000000), 3) if res else None)
 for name, raw, rc in (("count", ok.replace(b"END\t3", b"END\t4"), 0), ("dotdot", ok.replace(b"sub\\f.bin", b"..\\f.bin"), 0),
                       ("slash", ok.replace(b"sub\\f.bin", b"sub/f.bin"), 0), ("noanchor", ok.replace(b"ANCHOR", b"ANCHR"), 0),
                       ("dup", ok.replace(b"\tsub\n", b"\tsub\\f.bin\n"), 0), ("utf", b"\xff\xfe", 0),
                       ("err", b"ERR\tAccess denied\n", 3), ("crlf", ok.replace(b"\n", b"\r\n"), 0),
-                      ("tdot", ok.replace(b"sub\\f.bin", b"sub\\f."), 0), ("tspace", ok.replace(b"\tsub\n", b"\tsub \n"), 0)):
+                      ("tdot", ok.replace(b"sub\\f.bin", b"sub\\f."), 0), ("tspace", ok.replace(b"\tsub\n", b"\tsub \n"), 0),
+                      ("kind", ok.replace(b"\t-\tsub\n", b"\tQ\tsub\n"), 0), ("nokind", ok.replace(b"\t-\tsub\n", b"\tsub\n"), 0),
+                      ("link", ok.replace(b"\t16\t-\tsub\n", b"\t1040\tS\tsub\n"), 0)):
     res, why = L.parse_win_times(raw, rc, "/mnt/c/G/x", "C:\\G\\x", 1.0, 2.0)
     print(name, "listing" if res else why)
 for p in ("/mnt/c/Games/m", "/mnt/d/a b/c", "/mnt/c/a:b", "/mnt/c/a\\b", "/home/x", "/mnt/cc/x", "/mnt/c/G/m.", "/mnt/c/G /m"):
@@ -1595,7 +1624,8 @@ print("call", L.valid_call_window([1.0, 2.0]), L.valid_call_window([2.0, 1.0]), 
 EOF
 o="$(python3 -I "$PW" "$SCRIPT_DIR")"
 contains "parser: a complete listing" "ok None ['/mnt/c/G/x', '/mnt/c/G/x/sub', '/mnt/c/G/x/sub/f.bin'] 0.0" "$o"
-for name in count dotdot slash noanchor dup utf tdot tspace; do
+contains "parser: a directory symlink line (kind S) parses" "link listing" "$o"
+for name in count dotdot slash noanchor dup utf tdot tspace kind nokind; do
     contains "parser refuses: $name" "$name Windows side gave an unreadable listing" "$o"
 done
 contains "parser: a failed call with its error" "err Windows side failed (exit 3): Access denied" "$o"

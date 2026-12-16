@@ -1812,7 +1812,7 @@ def clone_local_work(repo, timeout=20):
     return None
 
 
-def created_tree_refusal(p, st, since, entries, limit_s=30.0, births=None, idents=None):
+def created_tree_refusal(p, st, since, entries, limit_s=30.0, births=None, idents=None, links=None):
     """(reason, TreeInfo) for a directory or file of a "created" entry (#252): the whole tree (p
     included) must be born at or after since (the recorded birth of the created path), owned by
     this user, on one file system with no mount at or below p, hold no linked worktree, no
@@ -1823,8 +1823,9 @@ def created_tree_refusal(p, st, since, entries, limit_s=30.0, births=None, ident
 
     #257, a tree on a Windows drive: births maps every path to its NTFS creation time read on the
     Windows side (since is then the created path's NTFS creation time, same clock); a path the
-    Windows side did not list and any symbolic link refuse. idents (a dict) collects
-    {path: (dev, ino)} of every walked entry."""
+    Windows side did not list refuses, and a symbolic link only goes when it is in links (the
+    reparse points the Windows side listed as symlinks WSL made, see win_link_refusal) and the
+    other way round. idents (a dict) collects {path: (dev, ino)} of every walked entry."""
     info = TreeInfo()
     if since is None:
         return "no recorded birth time of the created path", info
@@ -1847,8 +1848,11 @@ def created_tree_refusal(p, st, since, entries, limit_s=30.0, births=None, ident
         if idents is not None:
             idents[path] = (pst.st_dev, pst.st_ino)
         if births is not None:
-            if stat.S_ISLNK(pst.st_mode):
-                return "%s is a symbolic link (a reparse point on the Windows drive)" % path, info
+            if stat.S_ISLNK(pst.st_mode) and path not in (links or ()):
+                return "%s is a symbolic link the Windows side does not list as one" % path, info
+            if not stat.S_ISLNK(pst.st_mode) and path in (links or ()):
+                return ("%s is a reparse point WSL does not show as a symbolic link (a cloud "
+                        "placeholder, an app alias or similar)" % path), info
             if path not in births:
                 return "%s was not listed by the Windows side (changed during the check)" % path, info
         why = foreign_inode(pst, births.get(path) if births is not None else birth_time(path), since,
@@ -1899,6 +1903,11 @@ WIN_SLACK = 10.0  # seconds the created path's NTFS creation time may lie outsid
 _FT_EPOCH = 116444736000000000  # FILETIME ticks (100 ns since 1601) at 1970-01-01 UTC
 _WIN_REPARSE = 0x400
 _WIN_DIRECTORY = 0x10
+# attributes a symlink WSL made may carry: read-only, hidden, system, directory, archive, normal,
+# reparse point, not content indexed. Anything else (offline, sparse, pinned, unpinned, recall on
+# open / data access: cloud placeholders and other unusual entries) refuses.
+_WIN_LINK_ATTRS = 0x1 | 0x2 | 0x4 | 0x10 | 0x20 | 0x80 | 0x400 | 0x2000
+_WIN_KINDS = ("-", "S", "J", "R")  # credo-win-ctimes.ps1: none, NT symlink, junction/mount point, other
 _WIN_BAD_CHARS = re.compile(r'[\\:*?"<>|\x00-\x1f]')
 WIN_CTIMES_PS1 = os.path.join(os.path.dirname(os.path.abspath(__file__)), "credo-win-ctimes.ps1")
 
@@ -1963,9 +1972,10 @@ def _ft_epoch(ft):
 def _win_times_stub(p, anchor, stub):
     """Test-only stand-in for the PowerShell call (OVERRIDES["win_times"]): the real statx birth
     times of the fixture tree as "creation times". stub keys: mode (ok | down | timeout |
-    garbage | toomany), older / reparse / hide (absolute paths: 1 day older, reparse attribute,
-    not listed), skew (seconds the Windows clock runs ahead), anchor_shift (seconds added to the
-    anchor's creation time)."""
+    garbage | toomany), older / reparse / hide (absolute paths: 1 day older, a junction, not
+    listed), attrs_or ({path: attribute bits added}), kinds ({path: link kind}), skew (seconds the
+    Windows clock runs ahead), anchor_shift (seconds added to the anchor's creation time). A real
+    symlink of the fixture is listed as WSL stores it on NTFS (see entry)."""
     mode = stub.get("mode", "ok")
     if mode == "down":
         return None, "Windows side not reachable (powershell.exe failed: stub)"
@@ -1984,17 +1994,23 @@ def _win_times_stub(p, anchor, stub):
         if q in (stub.get("older") or ()):
             bt -= 86400
         st = os.lstat(q)
-        a = _WIN_DIRECTORY if stat.S_ISDIR(st.st_mode) else 0x20
-        if q in (stub.get("reparse") or ()) or stat.S_ISLNK(st.st_mode):
-            a |= _WIN_REPARSE
-        return bt + skew, a
+        a, kind = (_WIN_DIRECTORY if stat.S_ISDIR(st.st_mode) else 0x20), "-"
+        if stat.S_ISLNK(st.st_mode):
+            # as WSL makes them: a relative link to an existing directory is an NT directory
+            # symlink (S + directory flag), any other one here an LX symlink (R, no directory flag)
+            a, kind = ((_WIN_DIRECTORY | _WIN_REPARSE, "S") if os.path.isdir(q) else (0x20 | _WIN_REPARSE, "R"))
+        if q in (stub.get("reparse") or ()):
+            a, kind = a | _WIN_DIRECTORY | _WIN_REPARSE, "J"
+        a |= int((stub.get("attrs_or") or {}).get(q, 0))
+        kind = (stub.get("kinds") or {}).get(q, kind)
+        return bt + skew, a, kind
 
     t_a = now()
     out = {"t_a": t_a, "now": t_a + skew + 0.05, "entries": {}}
     an = entry(anchor)
     if an is None:
         return None, "Windows side gave an unreadable listing"
-    out["anchor"] = (an[0] + float(stub.get("anchor_shift", 0.0)), an[1])
+    out["anchor"] = (an[0] + float(stub.get("anchor_shift", 0.0)), an[1] if an[2] == "-" else an[1] | _WIN_REPARSE)
     stack = [p]
     while stack:
         q = stack.pop()
@@ -2087,14 +2103,16 @@ def parse_win_times(raw, rc, p, wp, t_a, t_b):
                 out["now"] = _ft_epoch(int(f[1]))
             elif f[0] == "ANCHOR" and len(f) == 3:
                 out["anchor"] = (_ft_epoch(int(f[1])), int(f[2]))
-            elif f[0] == "E" and len(f) == 4:
-                rel = f[3]
+            elif f[0] == "E" and len(f) == 5:
+                rel = f[4]
+                if f[3] not in _WIN_KINDS:
+                    return bad
                 if rel and (rel.startswith("\\") or "/" in rel or any(c == "" or _win_trailing(c) for c in rel.split("\\"))):
                     return bad
                 q = p if not rel else p + "/" + rel.replace("\\", "/")
                 if q in out["entries"]:
                     return bad
-                out["entries"][q] = (_ft_epoch(int(f[1])), int(f[2]))
+                out["entries"][q] = (_ft_epoch(int(f[1])), int(f[2]), f[3])
             elif f[0] == "END" and len(f) == 2:
                 count = int(f[1])
             else:
@@ -2104,6 +2122,26 @@ def parse_win_times(raw, rc, p, wp, t_a, t_b):
     if "now" not in out or "anchor" not in out or count != len(out["entries"]) or p not in out["entries"]:
         return bad
     return out, None
+
+
+def win_link_refusal(attrs, kind):
+    """Reason (or None) for a reparse point the Windows side listed inside a created tree (#257).
+    Allowed are only the two ways WSL stores a symbolic link on NTFS: an LX symlink (kind R, no
+    directory flag) and an NT symlink (kind S; with the directory flag when it points at a
+    directory, as `python -m venv` makes lib64 -> lib). The caller also demands that WSL sees the
+    entry as a symbolic link; the delete unlinks it and never follows it. A junction or mount
+    point, a directory reparse point that is no symlink (cloud folder), and any unusual attribute
+    (offline, recall on open or data access, pinned, sparse: cloud placeholders) refuse."""
+    if not attrs & _WIN_REPARSE or kind not in ("S", "R", "J"):
+        return "is listed inconsistently by the Windows side (attributes 0x%x, kind %s)" % (attrs, kind)
+    if attrs & ~_WIN_LINK_ATTRS:
+        return ("is a reparse point with unusual attributes (0x%x: a cloud placeholder or similar)"
+                % attrs)
+    if kind == "J":
+        return "is a junction or mount point on the Windows side"
+    if attrs & _WIN_DIRECTORY and kind != "S":
+        return "is a directory reparse point that is no symbolic link (a cloud folder or similar)"
+    return None
 
 
 def _tree_idents(p, st, limit_s):
@@ -2135,7 +2173,9 @@ def win_created_tree_refusal(p, st, e, anchor, entries, limit_s=30.0):
       the whole call duration counts against it), lies inside that window (+-WIN_SLACK): a
       directory that existed before (or got an old creation time back by NTFS name tunneling)
       refuses;
-    - no reparse point (symlink, junction, mount point) anywhere, the anchor included;
+    - no reparse point other than a symbolic link WSL made (win_link_refusal; WSL must see it as a
+      symlink too, the delete unlinks it): no junction, mount point or cloud placeholder, and the
+      anchor itself is no reparse point;
     - every entry of the tree has an NTFS creation time at or after the anchor's (same clock, no
       skew); anything older (moved in, copied with its times, extracted by a Windows tool that
       sets creation times) refuses the whole tree;
@@ -2166,13 +2206,17 @@ def win_created_tree_refusal(p, st, e, anchor, entries, limit_s=30.0):
     if act - skew_lo > call[1] + WIN_SLACK:
         return ("%s: its NTFS creation time lies after the call that created it (not the recorded "
                 "directory)" % anchor), info, None
-    births = {}
-    for q, (ct, attrs_) in lst["entries"].items():
-        if attrs_ & _WIN_REPARSE:
-            return "%s is a reparse point on the Windows side (symlink or junction)" % q, info, None
+    births, links = {}, set()
+    for q, (ct, attrs_, kind) in lst["entries"].items():
+        if attrs_ & _WIN_REPARSE or kind != "-":
+            why = win_link_refusal(attrs_, kind)
+            if why:
+                return "%s %s" % (q, why), info, None
+            links.add(q)
         births[q] = ct
     idents = {}
-    reason, info = created_tree_refusal(p, st, act, entries, limit_s, births=births, idents=idents)
+    reason, info = created_tree_refusal(p, st, act, entries, limit_s, births=births, idents=idents,
+                                        links=links)
     if reason:
         return reason, info, None
     if set(idents) != set(births):

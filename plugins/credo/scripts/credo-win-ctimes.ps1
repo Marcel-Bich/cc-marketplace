@@ -9,14 +9,18 @@
   creation times itself. The delete always happens on the WSL side through drvfs.
 
   Windows PowerShell 5.1 and .NET Framework only; nothing to install, no admin rights. It only
-  reads attributes and creation times: it never changes, moves or deletes anything, and it
-  never enters a reparse point (symlink, junction, mount point): such an entry is listed with
-  its own attributes and not followed.
+  reads attributes, creation times and the link type of reparse points: it never changes, moves
+  or deletes anything, and it never enters a reparse point (symlink, junction, mount point):
+  such an entry is listed with its own attributes and not followed. Every path is opened with
+  the \\?\ prefix: no MAX_PATH (260 characters) limit, whatever the LongPathsEnabled setting,
+  and no Win32 normalization (a trailing dot or space is not stripped).
 
   Output (UTF-8, one record per line, fields separated by a tab):
     NOW     <current time, FILETIME UTC>
     ANCHOR  <creation time, FILETIME UTC> <attributes>          the created directory (-Anchor)
-    E       <creation time, FILETIME UTC> <attributes> <path below -Path, \ separated; empty for -Path>
+    E       <creation time, FILETIME UTC> <attributes> <kind> <path below -Path, \ separated; empty for -Path>
+  kind: - no reparse point, S a symbolic link (NT symlink, file or directory), J a junction or
+  mount point, R any other reparse point (a WSL symlink, a cloud placeholder, an app alias, ...).
     END     <number of E lines>
   Exit codes: 0 complete listing, 2 more than -Max entries, 3 an error (an ERR line follows).
 #>
@@ -36,22 +40,35 @@ $reparseFlag = [int][System.IO.FileAttributes]::ReparsePoint
 function Get-Record([string]$full) {
     $attr = [int][System.IO.File]::GetAttributes($full)
     $ct = [System.IO.File]::GetCreationTimeUtc($full).ToFileTimeUtc()
-    return @($ct, $attr)
+    $kind = '-'
+    if ($attr -band $reparseFlag) {
+        # LinkType: SymbolicLink for an NT symlink, Junction for a junction or mount point;
+        # anything else is R. Get-Item reads the link itself, it never follows it.
+        $lt = (Get-Item -Force -LiteralPath $full).LinkType
+        if ($lt -eq 'SymbolicLink') { $kind = 'S' } elseif ($lt -eq 'Junction') { $kind = 'J' } else { $kind = 'R' }
+    }
+    return @($ct, $attr, $kind)
+}
+
+function Get-Long([string]$p) {
+    if ($p.StartsWith('\\?\')) { return $p }
+    return '\\?\' + $p
 }
 
 try {
     [void]$sb.Append('NOW').Append($tab).Append([DateTime]::UtcNow.ToFileTimeUtc()).Append("`n")
-    $a = Get-Record $Anchor
+    $a = Get-Record (Get-Long $Anchor)
     [void]$sb.Append('ANCHOR').Append($tab).Append($a[0]).Append($tab).Append($a[1]).Append("`n")
-    $root = $Path.TrimEnd('\')
+    $top = Get-Long $Path
+    $root = $top.TrimEnd('\')
     $stack = New-Object System.Collections.Stack
     $stack.Push('')
     $n = 0
     while ($stack.Count -gt 0) {
         $rel = [string]$stack.Pop()
-        if ($rel -eq '') { $full = $Path } else { $full = $root + '\' + $rel }
+        if ($rel -eq '') { $full = $top } else { $full = $root + '\' + $rel }
         $r = Get-Record $full
-        [void]$sb.Append('E').Append($tab).Append($r[0]).Append($tab).Append($r[1]).Append($tab).Append($rel).Append("`n")
+        [void]$sb.Append('E').Append($tab).Append($r[0]).Append($tab).Append($r[1]).Append($tab).Append($r[2]).Append($tab).Append($rel).Append("`n")
         $n++
         if ($n -gt $Max) { exit 2 }
         if (($r[1] -band $dirFlag) -and -not ($r[1] -band $reparseFlag)) {

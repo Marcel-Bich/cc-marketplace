@@ -170,10 +170,13 @@ this), and the helper deletes only in these places:
   nothing of the owner's lies inside. On a Windows drive through
   drvfs (no birth time) a single downloaded file goes (change time inside the call, NTFS file
   id unchanged). A created directory there (or a path inside it, #257) goes when one bounded,
-  read-only PowerShell call (`credo-win-ctimes.ps1`, 60 s) lists the NTFS creation times: the
-  directory's own lies inside the recorded call window (clocks compared during the call), every
-  entry is at least as new as the directory, no reparse point (symlink, junction) lies inside, the
-  WSL walk sees exactly the listed entries with the same inodes, and the #252 rules above hold
+  read-only PowerShell call (`credo-win-ctimes.ps1`, 60 s, `\\?\` paths, so over 260 characters
+  works) lists the NTFS creation times: the directory's own lies inside the recorded call window
+  (clocks compared during the call), every entry is at least as new as the directory, every
+  reparse point inside is a symlink WSL made (LX symlink, or NT symlink also to a directory like a
+  venv's `lib64 -> lib`; WSL sees it as a symlink too, it is unlinked, never followed) while a
+  junction, mount point, cloud placeholder or other reparse point refuses, the WSL walk sees
+  exactly the listed entries with the same inodes, and the #252 rules above hold
   (ambiguity counts every other call open during the whole window). Interop down, a timeout, more
   than 200000 entries, an unreadable listing or a record from before #257: report-only, never a
   guess. A Windows process holding a file open is not visible to the in-use check (no /proc on

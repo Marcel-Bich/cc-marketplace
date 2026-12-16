@@ -148,8 +148,9 @@ may take. A single file a literal download command of the session made (`curl -o
 `wget -O`, #252) also goes by an explicit own-rm on any drive path, deleted through drvfs. A
 directory a well-known creating Bash command made there (`mkdir`, `git clone`, venvs, extracts,
 `--local-dir` downloads) goes by an explicit own-rm too when one read-only PowerShell call proves
-every entry by its NTFS creation time (#257, see the safety skill); with interop down it stays
-report-only. Files created by `powershell.exe` or other Bash commands, other directories and
+every entry by its NTFS creation time (#257, see the safety skill; symlinks WSL made, like a
+venv's `lib64 -> lib`, go as links, a junction or cloud placeholder refuses); with interop down
+it stays report-only. Files created by `powershell.exe` or other Bash commands, other directories and
 every other Windows path stay report-only. Hand them to
 the user, never `Remove-Item`. If the Windows clock (which stamps drvfs
 files) lags behind the WSL clock by more than about 2 seconds, a Write there can go unrecorded; the file is then only
