@@ -103,3 +103,119 @@ credo_extern_active_item() {
     case "$id" in '' | *[!0-9]*) return 0 ;; esac
     printf '%s\n' "$id"
 }
+
+# --- GO-LIVE guide ---------------------------------------------------------------------
+# The project's GO-LIVE guide is the local file <repo>/.credo/go-live-guide.md (inside
+# the git-excluded .credo/, written by `credo-extern.sh guide-init` / `guide-set`). It
+# says through which write path and with which steps every outward action of the
+# project runs. Format (template: templates/extern/go-live-guide.md):
+#
+#   ## review                          one section per action: review, comment, issue,
+#   - path: mcp__acme__review_post     idea, bug, handover, marking, fallback
+#   - decisions: approve, request-changes, comment
+#   - step: tell the author in the team chat (optional, if allowed)
+#   - step [request-changes]: start rework with mcp__acme__rework_start
+#
+# HTML comments and fenced code blocks are ignored; "(optional...)" in a value marks the
+# step as optional; "[kind, ...]" after the key limits a step to those decision kinds.
+
+# credo_extern_guide_file <credo dir> - print the guide path when it exists.
+credo_extern_guide_file() {
+    [ -f "$1/go-live-guide.md" ] && printf '%s\n' "$1/go-live-guide.md"
+    return 0
+}
+
+# credo_extern_guide_entries <guide file> - one TSV line per entry:
+#   <section> <key> <conditions> <optional 0|1> <value>
+credo_extern_guide_entries() {
+    [ -f "$1" ] || return 0
+    awk '
+        BEGIN { OFS = "\t" }
+        /^[[:space:]]*```/ { fence = !fence; next }
+        fence { next }
+        {
+            line = $0; out = ""
+            while (1) {
+                if (cm) {
+                    p = index(line, "-->")
+                    if (!p) { line = ""; break }
+                    line = substr(line, p + 3); cm = 0
+                }
+                p = index(line, "<!--")
+                if (!p) { out = out line; break }
+                out = out substr(line, 1, p - 1); line = substr(line, p + 4); cm = 1
+            }
+        }
+        out ~ /^##[[:space:]]+[A-Za-z]/ {
+            s = out; sub(/^##[[:space:]]+/, "", s); sub(/[^A-Za-z-].*$/, "", s)
+            sec = tolower(s); next
+        }
+        out ~ /^#[[:space:]]/ { sec = ""; next }
+        sec == "" { next }
+        out ~ /^[[:space:]]*-[[:space:]]+[a-z][a-z-]*([[:space:]]*\[[^]]*\])?:/ {
+            e = out; sub(/^[[:space:]]*-[[:space:]]+/, "", e)
+            c = index(e, ":"); k = substr(e, 1, c - 1); v = substr(e, c + 1)
+            cond = ""
+            b = index(k, "[")
+            if (b) {
+                cond = substr(k, b + 1); sub(/\].*$/, "", cond)
+                gsub(/[[:space:]]/, "", cond); cond = tolower(cond)
+                k = substr(k, 1, b - 1)
+            }
+            gsub(/[[:space:]]+$/, "", k)
+            opt = 0
+            lv = tolower(v)
+            if (match(lv, /\(optional[^)]*\)/)) {
+                opt = 1
+                v = substr(v, 1, RSTART - 1) substr(v, RSTART + RLENGTH)
+            }
+            gsub(/^[[:space:]]+|[[:space:]]+$/, "", v)
+            gsub(/\t/, " ", v)
+            if (v == "") next
+            print sec, k, cond, opt, v
+        }
+    ' "$1" 2>/dev/null
+}
+
+# credo_extern_guide_paths <guide file> <section>... - the write paths of these sections,
+# one per line (a path value is a comma-separated list; backticks are stripped).
+credo_extern_guide_paths() {
+    local file="$1"
+    shift
+    credo_extern_guide_entries "$file" | awk -F '\t' -v secs=" $* " '
+        $2 == "path" && index(secs, " " $1 " ") {
+            n = split($5, parts, ",")
+            for (i = 1; i <= n; i++) {
+                p = parts[i]; gsub(/`/, "", p); gsub(/^[[:space:]]+|[[:space:]]+$/, "", p)
+                if (p != "" && tolower(p) != "none") print p
+            }
+        }
+    '
+}
+
+# credo_extern_guide_mcp_tools <guide file> - every MCP tool name the guide mentions
+# (paths, steps, fallback), sorted, one per line.
+credo_extern_guide_mcp_tools() {
+    credo_extern_guide_entries "$1" | cut -f5 | grep -oE 'mcp__[A-Za-z0-9_.-]+' | sed 's/[.-]*$//' | LC_ALL=C sort -u
+}
+
+# credo_extern_path_is_cli <path> - the path is a CLI write path (gh, glab, git).
+credo_extern_path_is_cli() {
+    case "${1%% *}" in gh | glab | git) return 0 ;; *) return 1 ;; esac
+}
+
+# credo_extern_history_mark <item file> <MARK> - the History holds a line with
+# (<MARK>: "<quote>"), e.g. GO-LIVE or GUIDE-FALLBACK.
+credo_extern_history_mark() {
+    local file="$1" mark="$2"
+    [ -f "$file" ] || return 1
+    awk -v m="($mark: \"" '
+        /^## History[[:space:]]*$/ { inh = 1; next }
+        /^## / { inh = 0 }
+        inh && /^[[:space:]]*-[[:space:]]/ {
+            p = index($0, m)
+            if (p && substr($0, p + length(m)) ~ /^.+"\)/) { found = 1; exit }
+        }
+        END { exit(found ? 0 : 1) }
+    ' "$file" 2>/dev/null
+}

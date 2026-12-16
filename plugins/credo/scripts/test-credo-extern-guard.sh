@@ -176,6 +176,77 @@ case "$msg" in *CREDO_ITEM=*GO-LIVE*) PASS=$((PASS + 1)) ;; *) FAIL=$((FAIL + 1)
 msg="$(reason Bash "CREDO_ITEM=2 git push" "$EXT")"
 case "$msg" in *"#2"*GO-LIVE*) PASS=$((PASS + 1)) ;; *) FAIL=$((FAIL + 1)); echo "FAIL no-go-live message: $msg" ;; esac
 
+# --- GO-LIVE guide: only the guide's write paths pass ------------------------------------
+GD="$TMP/guided"; make_repo "$GD"; extern_block "$GD/.credo" true
+write_item "$GD/.credo" 1 '- 2026-01-02 (GO-LIVE: "ship it")'
+write_item "$GD/.credo" 2 ''
+write_item "$GD/.credo" 4 '- 2026-01-02 (GO-LIVE: "ship it")
+- 2026-01-03 (GUIDE-FALLBACK: "use gh, the project server is down")'
+cat > "$GD/.credo/go-live-guide.md" <<'EOF'
+# GO-LIVE guide
+<!--
+## review
+- path: gh pr review
+-->
+## review
+- path: `mcp__acme__review_post`
+- decisions: approve, request-changes, comment
+## comment
+- path: gh pr comment, gh issue comment
+## issue
+- path: mcp__acme__create_issue
+## handover
+- path: mcp__acme__issue_update
+- step: set board field owner=agent with mcp__acme__board_set (optional, if allowed)
+- step [request-changes]: start rework with mcp__acme__rework_start
+## fallback
+- path: none
+EOF
+deny "guide: gh pr review denied when the guide names an MCP" Bash "CREDO_ITEM=1 gh pr review 4 --approve" "$GD"
+deny "guide: gh issue create denied when the guide names an MCP" Bash "CREDO_ITEM=1 gh issue create -t x -b y" "$GD"
+deny "guide: gh pr edit (hand-over) denied" Bash "CREDO_ITEM=1 gh pr edit 4 --remove-label x" "$GD"
+deny "guide: gh issue edit (hand-over) denied" Bash "CREDO_ITEM=1 gh issue edit 4 --add-label x" "$GD"
+deny "guide: glab mr approve denied" Bash "CREDO_ITEM=1 glab mr approve 4" "$GD"
+deny "guide: wrapped gh pr review denied" Bash "CREDO_ITEM=1 nice -n 19 gh pr review 4 --approve" "$GD"
+allow "guide: gh pr comment passes (the guide names gh)" Bash "CREDO_ITEM=1 gh pr comment 4 -b hi" "$GD"
+allow "guide: git push is no guide action" Bash "CREDO_ITEM=1 git push" "$GD"
+allow "guide: gh pr merge is no guide action" Bash "CREDO_ITEM=1 gh pr merge 4" "$GD"
+deny "guide: gh pr comment still needs the go-live" Bash "CREDO_ITEM=2 gh pr comment 4 -b hi" "$GD"
+mkdir -p "$GD/.credo/extern/active"; echo 1 > "$GD/.credo/extern/active/sess-g"
+allow "guide: named MCP path passes after go-live" mcp__acme__review_post "" "$GD" sess-g
+allow "guide: MCP tool named in a step passes" mcp__acme__board_set "" "$GD" sess-g
+allow "guide: MCP tool named in a conditional step passes" mcp__acme__rework_start "" "$GD" sess-g
+deny "guide: unnamed write tool of the guide's server denied" mcp__acme__merge_pull "" "$GD" sess-g
+deny "guide: other server's review write denied" mcp__github__create_pull_request_review "" "$GD" sess-g
+deny "guide: other server's issue create denied" mcp__github__create_issue "" "$GD" sess-g
+deny "guide: other server comment denied (the guide names gh for comments)" mcp__github__add_issue_comment "" "$GD" sess-g
+allow "guide: unrelated MCP write passes after go-live" mcp__calendar__create_event "" "$GD" sess-g
+allow "guide: MCP read of the guide's server passes" mcp__acme__get_issue "" "$GD" sess-g
+echo 2 > "$GD/.credo/extern/active/sess-g"
+deny "guide: named MCP path still needs the go-live" mcp__acme__review_post "" "$GD" sess-g
+deny "guide: commented-out gh path does not count" Bash "CREDO_ITEM=1 gh pr review 4 --approve" "$GD"
+deny "guide: GUIDE-FALLBACK line without a CLI fallback in the guide" Bash "CREDO_ITEM=4 gh pr review 4 --approve" "$GD"
+sed -i 's/^- path: none$/- path: gh/' "$GD/.credo/go-live-guide.md"
+allow "guide: CLI fallback with the owner's GUIDE-FALLBACK line" Bash "CREDO_ITEM=4 gh pr review 4 --approve" "$GD"
+deny "guide: CLI fallback without a GUIDE-FALLBACK line" Bash "CREDO_ITEM=1 gh pr review 4 --approve" "$GD"
+msg="$(reason Bash "CREDO_ITEM=1 gh pr review 4 --approve" "$GD")"
+case "$msg" in *"GO-LIVE guide"*mcp__acme__review_post*GUIDE-FALLBACK*) PASS=$((PASS + 1)) ;; *) FAIL=$((FAIL + 1)); echo "FAIL guide message: $msg" ;; esac
+# a guide with an issue path for bugs only, gh for issues: gh issue create passes
+cat > "$GD/.credo/go-live-guide.md" <<'EOF'
+## issue
+- path: gh issue create
+## bug
+- path: mcp__acme__bug_report
+EOF
+allow "guide: gh issue create passes when one issue kind names gh" Bash "CREDO_ITEM=1 gh issue create -t x -b y" "$GD"
+# the guard stays inactive outside extern mode and with the guard off, guide or not
+cp "$GD/.credo/go-live-guide.md" "$OFF/.credo/go-live-guide.md"
+allow "guide in a project with local_dev false: no effect" Bash "gh pr review 4 --approve" "$OFF"
+mkdir -p "$NORMAL/.credo"; cp "$GD/.credo/go-live-guide.md" "$NORMAL/.credo/go-live-guide.md"
+allow "guide in a normal credo project: no effect" Bash "gh issue create -t x -b y" "$NORMAL"
+# no guide -> default (the earlier EXT cases): gh pr review with go-live passes
+allow "no guide: gh pr review with go-live passes" Bash "CREDO_ITEM=1 gh pr review 4 --approve" "$EXT"
+
 # --- registration ------------------------------------------------------------------------
 check "hooks.json registers the guard for Bash and MCP tools" "Bash|mcp__.*" \
     "$(jq -r '.hooks.PreToolUse[] | select(any(.hooks[]; .command | contains("credo-extern-guard.sh"))) | .matcher' "$SCRIPT_DIR/../hooks/hooks.json")"

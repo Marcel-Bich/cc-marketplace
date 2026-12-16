@@ -61,7 +61,7 @@ Ask: "Use credo here as a local layer (pin this repo for the session and create 
 CREDO_DIR=<repo>/.credo CREDO_LOCAL_ONLY=1 "${CLAUDE_PLUGIN_ROOT}/scripts/credo-init.sh"
 ```
 
-The local-only init writes one root-anchored line, `/.credo/`, into the managed credo block of `.git/info/exclude` and re-includes nothing (not even `RULES.md`), so a blanket `git add -A` of the team can never pick it up. Once extern mode is on (Step 7), every later `credo-init.sh` run keeps this mode. The code counter needs no setup: a repo without `.credo/` counts in its git dir, and from now on the project counter continues above that.
+The local-only init writes one root-anchored line, `/.credo/`, into the managed credo block of `.git/info/exclude` and re-includes nothing (not even `RULES.md`), so a blanket `git add -A` of the team can never pick it up. Once extern mode is on (Step 8), every later `credo-init.sh` run keeps this mode. The code counter needs no setup: a repo without `.credo/` counts in its git dir, and from now on the project counter continues above that.
 
 ## Step 2: Targeted excludes
 
@@ -143,7 +143,28 @@ Own rules outside the managed blocks stay as they are. These rules are stricter 
 
 Then ask about the **local-dev guard** (default `extern_setup.local_dev_guard`, only offered with the local-dev part): a credo hook that denies push, pull request, issue and comment writes, mutating `gh api` calls and MCP write tools for items without a GO-LIVE History line. It acts only in this project.
 
-## Step 7: Switch extern mode on
+## Step 7: GO-LIVE guide (how this project writes to the outside)
+
+The guide is the local file `.credo/go-live-guide.md` (inside the excluded `.credo/`, never versioned). It says, per outward action, through which write path and with which steps the project wants it done: post a review (write path, decision kinds), comment, create an issue, idea or bug (write path, template or format source, mandatory fields, labels), hand-over after a decision (set or remove a label, board field, trigger rework), marking or footer, and the fallback when the write path is unavailable. Template and format: `${CLAUDE_PLUGIN_ROOT}/templates/extern/go-live-guide.md`.
+
+1. **Gather (reads only, no network):**
+   - `X guide-sources <repo>` lists the tracked team docs (CLAUDE.md, AGENTS.md, contributing, issue and PR templates, agent skills and commands, `.mcp.json`). Read them for rules on reviews, issues, labels, boards, markings and hand-overs.
+   - List the tool names of the MCP servers connected in this session (your own tool list, `mcp__<server>__<tool>`), and pick the ones that belong to the project (a server the team docs or `.mcp.json` name). Only names, no calls.
+2. **Propose** one entry per field, with its source (doc file and line, or the MCP tool name). A field without a source keeps the default (`gh`/`git`, `none`, no step). A step the person may lack the rights for (for example a board write) gets `(optional, if allowed)`; a step that applies only to one decision kind gets `step [<kind>]`.
+3. **Ask** the owner to confirm or change the proposal (one AskUserQuestion: take it, change single fields, or no guide). Then write it:
+   ```bash
+   X guide-init <repo>
+   X guide-set <repo> <section> <key> "<value>"    # per confirmed entry; "step" appends
+   X guide <repo>                                   # show the result
+   ```
+   `guide-unset <repo> <section> <key>` removes an entry; `guide-init --force` starts over.
+4. **No guide** (the owner declines, or nothing project-specific was found): write nothing and say so: the default applies, `gh`/`git` as write path and no hand-over steps. The guide can be added later with the same commands.
+
+Decision: the guide is its own file, not a managed `RULES.md` block. It is structured data that the guard, `guide-steps` and `guide-check` parse, and the owner edits it without touching the managed rule blocks.
+
+With the local-dev guard on, the guide is enforced after GO-LIVE: a direct `gh pr review`, `gh pr|issue comment`, `gh issue create` or `gh pr|issue edit` is denied when the guide names an MCP tool (and no CLI) for that action; MCP write tools of a server the guide names pass only when the guide names them. A CLI fallback from the guide's `fallback` section is allowed only after the owner's words for that item, recorded as `- <date> (GUIDE-FALLBACK: "<owner quote>")`.
+
+## Step 8: Switch extern mode on
 
 ```bash
 X enable <repo> --workflow <cloud-agent|local> --local-dev <on|off>
@@ -152,14 +173,15 @@ CREDO_DIR=<repo>/.credo "${CLAUDE_PLUGIN_ROOT}/scripts/credo-init.sh"
 
 `enable` writes the managed `extern:` block into the local `.credo/config` (the only place extern mode lives; normal credo projects are never affected). The init re-run confirms the local-only exclude stays.
 
-## Step 8: Notes (no question)
+## Step 9: Notes (no question)
 
 - **Item drafts:** create the folder of an item with `X items-draft <repo> <id> <slug>` when its work starts.
 - **Item sections:** the optional sections Abstract, Current state and Risks and trade-offs exist for every credo item; the main agent decides per item which make sense. Nothing to set up.
 - **Worktrees:** hydra when installed, else credo's plain-git flow (`credo-worktree-flow.sh`). With the cloud-agent workflow only throwaway worktrees, removed after the experiment.
+- **GO-LIVE steps:** at go-live, work through the guide step by step: `X guide-steps <repo> <action> [--decision <kind>]` prints the checklist (`review`, `comment`, `issue`, `idea`, `bug`, `handover`) for the item's `## GO-LIVE steps` section; tick each step `[x]` when done, an optional step may be `[-] ... (skipped: <note>)`. `X guide-check <repo> <id> <action> [--decision <kind>]` is what the audit and the done gate run.
 - **Remote writes of an item:** name the item with a `CREDO_ITEM=<id>` prefix (for example `CREDO_ITEM=12 git push`) or `X active <repo> <id>`; `X go-live <repo> <id>` shows whether the go-live is recorded.
 
-## Step 9: Final check and summary
+## Step 10: Final check and summary
 
 ```bash
 X verify <repo> "${TMPDIR:-/tmp}/credo-extern-snapshot.txt"
@@ -168,4 +190,4 @@ X verify <repo> "${TMPDIR:-/tmp}/credo-extern-snapshot.txt"
 - Exit 0: `git status` has no new entries. `hidden:` lines are local files that are now excluded; list them.
 - Exit 1: every `new:` entry is a trace of this setup. Fix it (add the missing targeted exclude after asking, or undo the write) and run the check again until it passes.
 
-Summary for the user: what was written where (exclude lines, `.credo/config` extern block, `RULES.md` parts, `DOGMA-PERMISSIONS.md`, `CLAUDE.local.md` imports), the workflow type, whether the guard is on, and how to leave extern mode again (`X disable <repo>` removes the extern block and with it the guard; the exclude block stays, and a later `credo-init.sh` run in this repo needs `CREDO_LOCAL_ONLY=1` to keep `.credo/` fully hidden; the local files stay until the user removes them).
+Summary for the user: what was written where (exclude lines, `.credo/config` extern block, `RULES.md` parts, the GO-LIVE guide or the note that the default applies, `DOGMA-PERMISSIONS.md`, `CLAUDE.local.md` imports), the workflow type, whether the guard is on, and how to leave extern mode again (`X disable <repo>` removes the extern block and with it the guard; the exclude block stays, and a later `credo-init.sh` run in this repo needs `CREDO_LOCAL_ONLY=1` to keep `.credo/` fully hidden; the local files stay until the user removes them).

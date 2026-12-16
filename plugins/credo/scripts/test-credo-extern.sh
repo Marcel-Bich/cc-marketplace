@@ -204,6 +204,84 @@ check "rules-pack one local-dev block" 1 "$(grep -c '^<!-- >>> credo extern: loc
 check "rules-pack unknown part -> 2" 2 "$(rc_of bash "$SUT" rules-pack "$P" nope)"
 check "rules-pack both workflows -> 2" 2 "$(rc_of bash "$SUT" rules-pack "$P" workflow-local workflow-cloud-agent)"
 
+# --- GO-LIVE guide -----------------------------------------------------------------------------
+G="$P/.credo/go-live-guide.md"
+check "guide without a guide -> 3" 3 "$(rc_of bash "$SUT" guide "$P")"
+contains "guide without a guide names the default" "default write path gh/git, no hand-over steps" "$(bash "$SUT" guide "$P")"
+contains "status: no guide" "go_live_guide: none" "$(bash "$SUT" status "$P")"
+contains "guide-steps without a guide -> default note" "no hand-over steps" "$(bash "$SUT" guide-steps "$P" review)"
+mkdir -p "$P/.credo/items/1_todo/2_go"
+printf -- '---\nid: 7\n---\n\n## History\n\n- created\n' > "$P/.credo/items/1_todo/2_go/7-pr-review.md"
+check "guide-check without a guide -> 0 (default)" 0 "$(rc_of bash "$SUT" guide-check "$P" 7 review)"
+check "guide-set before guide-init -> 4" 4 "$(rc_of bash "$SUT" guide-set "$P" review path gh)"
+bash "$SUT" guide-init "$P" >/dev/null
+check "guide-init writes the template" "$(cat "$SCRIPT_DIR/../templates/extern/go-live-guide.md")" "$(cat "$G")"
+check "guide-init twice -> 5" 5 "$(rc_of bash "$SUT" guide-init "$P")"
+check "guide-init --force -> 0" 0 "$(rc_of bash "$SUT" guide-init "$P" --force)"
+contains "status: guide present" "go_live_guide: present" "$(bash "$SUT" status "$P")"
+contains "preflight: guide present" "go_live_guide: present" "$(bash "$SUT" preflight "$P")"
+out="$(bash "$SUT" guide "$P")"
+contains "template default review path is gh" "review path: gh pr review" "$out"
+lacks "template comment examples are not parsed" "mcp__acme" "$out"
+contains "template default fallback" "fallback note: stop and ask the owner" "$out"
+bash "$SUT" guide-set "$P" review path 'mcp__acme__review_post' >/dev/null
+bash "$SUT" guide-set "$P" issue format docs/ISSUE-FORMAT.md >/dev/null
+bash "$SUT" guide-set "$P" issue labels 'type:feature' >/dev/null
+bash "$SUT" guide-set "$P" handover 'step [request-changes]' 'remove label `needs-human` with mcp__acme__issue_update' >/dev/null
+bash "$SUT" guide-set "$P" handover step 'set board field owner=agent with mcp__acme__board_set (optional, if allowed)' >/dev/null
+bash "$SUT" guide-set "$P" marking footer 'posted for the reviewer' >/dev/null
+bash "$SUT" guide-set "$P" bug path mcp__acme__bug_report >/dev/null
+out="$(bash "$SUT" guide "$P")"
+contains "guide-set replaces a value" "review path: mcp__acme__review_post" "$out"
+lacks "guide-set leaves no old value" "review path: gh pr review" "$out"
+check "guide-set keeps one path line in review" 1 "$(printf '%s\n' "$out" | grep -c '^review path:')"
+contains "guide-set conditional step" "handover step [request-changes]: remove label" "$out"
+contains "guide-set optional step" "owner=agent with mcp__acme__board_set (optional, if allowed)" "$out"
+contains "guide-set new section" "bug path: mcp__acme__bug_report" "$out"
+check "guide-set unknown section -> 2" 2 "$(rc_of bash "$SUT" guide-set "$P" nope path x)"
+check "guide-set unknown key -> 2" 2 "$(rc_of bash "$SUT" guide-set "$P" review color x)"
+bash "$SUT" guide-set "$P" comment note 'see a\\nb & c' >/dev/null
+contains "guide-set keeps backslashes and ampersands" 'comment note: see a\\nb & c' "$(bash "$SUT" guide "$P")"
+out="$(bash "$SUT" guide-steps "$P" review)"
+contains "steps: write path first" "- [ ] review.path: write through mcp__acme__review_post" "$out"
+contains "steps: hand-over steps follow a review" "- [ ] handover.1: remove label" "$out"
+contains "steps: conditional step named without a decision" "(only for: request-changes)" "$out"
+contains "steps: optional step marked" "- [ ] handover.2: set board field owner=agent with mcp__acme__board_set (optional, if allowed)" "$out"
+contains "steps: marking footer" "- [ ] marking.footer: add the marking: posted for the reviewer" "$out"
+lacks "steps: approve drops the request-changes step" "handover.1" "$(bash "$SUT" guide-steps "$P" review --decision approve)"
+check "steps: unknown decision kind -> 2" 2 "$(rc_of bash "$SUT" guide-steps "$P" review --decision maybe)"
+check "steps: unknown action -> 2" 2 "$(rc_of bash "$SUT" guide-steps "$P" deploy)"
+out="$(bash "$SUT" guide-steps "$P" issue)"
+contains "issue steps: format" "issue.format: follow the format of docs/ISSUE-FORMAT.md" "$out"
+contains "issue steps: fields" "issue.fields: fill the mandatory fields: title, body" "$out"
+contains "issue steps: labels" "issue.labels: set the labels: type:feature" "$out"
+lacks "issue steps: no hand-over steps" "handover." "$out"
+contains "bug has its own section" "bug.path: write through mcp__acme__bug_report" "$(bash "$SUT" guide-steps "$P" bug)"
+contains "idea falls back to the issue section" "issue.path: write through gh issue create" "$(bash "$SUT" guide-steps "$P" idea)"
+lacks "handover action has no marking" "marking." "$(bash "$SUT" guide-steps "$P" handover)"
+# guide-check: the item ticks the steps
+I7="$P/.credo/items/1_todo/2_go/7-pr-review.md"
+check "guide-check, nothing ticked -> 1" 1 "$(rc_of bash "$SUT" guide-check "$P" 7 review --decision request-changes)"
+check "guide-check unknown item -> 3" 3 "$(rc_of bash "$SUT" guide-check "$P" 99 review)"
+printf '\n## GO-LIVE steps\n\n- [x] review.path: posted\n- [x] handover.1: done\n- [-] handover.2: board (skipped: no board rights)\n- [x] marking.footer: added\n' >> "$I7"
+check "guide-check, all ticked, optional skipped with a note -> 0" 0 "$(rc_of bash "$SUT" guide-check "$P" 7 review --decision request-changes)"
+contains "guide-check reports the skipped optional step" "skipped: handover.2 (optional)" "$(bash "$SUT" guide-check "$P" 7 review --decision request-changes)"
+contains "guide-check without a decision names conditional steps" "conditional: handover.1" "$(bash "$SUT" guide-check "$P" 7 review)"
+sed -i 's/^- \[x\] handover.1: done$/- [-] handover.1: (skipped: later)/' "$I7"
+check "guide-check, required step skipped -> 1" 1 "$(rc_of bash "$SUT" guide-check "$P" 7 review --decision request-changes)"
+sed -i 's/^- \[-\] handover.1: (skipped: later)$/- [x] handover.1: done/; s/^- \[-\] handover.2: board (skipped: no board rights)$/- [-] handover.2: board/' "$I7"
+check "guide-check, optional skipped without a note -> 1" 1 "$(rc_of bash "$SUT" guide-check "$P" 7 review --decision request-changes)"
+sed -i 's/^- \[x\] review.path: posted$/- [x] review.pathology/' "$I7"
+contains "guide-check needs the exact step id" "missing: review.path" "$(bash "$SUT" guide-check "$P" 7 review --decision request-changes)"
+bash "$SUT" guide-unset "$P" handover step >/dev/null
+lacks "guide-unset removes all steps" "handover step" "$(bash "$SUT" guide "$P")"
+contains "guide-unset keeps other keys" "handover path:" "$(bash "$SUT" guide "$P")"
+# guide-sources lists tracked team docs
+out="$(bash "$SUT" guide-sources "$T")"
+contains "guide-sources: CLAUDE.md" "source: CLAUDE.md" "$out"
+contains "guide-sources: AGENTS.md" "source: AGENTS.md" "$out"
+lacks "guide-sources: workflows are no docs" "claude.yml" "$out"
+
 # --- public plugin ships neutral templates -----------------------------------------------
 for f in "$SCRIPT_DIR"/../templates/extern/*.md; do
     lacks "template $(basename "$f") has no em dash" "$(printf '\xe2\x80\x94')" "$(cat "$f")"

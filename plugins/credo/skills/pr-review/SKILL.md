@@ -62,7 +62,8 @@ no execution of PR code, the item workflow) follows those defaults.
 - Get the PR facts as `pr-vetting` Step 0 does (`gh pr view <N> --repo <owner>/<repo> --json
   ...`, `gh pr diff`).
 - Read the target repo's rules that shape the output: CLAUDE.md, `.credo/RULES.md`, contributing
-  docs, and (once it exists) the setup-for-extern config. Note any rule for the output
+  docs, and the setup-for-extern config (its GO-LIVE guide `.credo/go-live-guide.md`, see
+  "GO-LIVE: work through the guide step by step" below). Note any rule for the output
   location, report section headings and their language, and clean-draft rules.
 
 ### Step B - Resolve the output location (before anything is written)
@@ -169,6 +170,38 @@ Merge into `review-00-REPORT.md` (raw notes) and the clean draft:
   Item IDs and verbatim owner quotes are checked by reading the draft too (a grep cannot tell a
   PR number from an item id).
 
+## GO-LIVE: work through the guide step by step
+
+This section is the shared hook point for every credo skill that writes outward (this one,
+`pr-vetting`, and issue preparation): they follow it at go-live instead of repeating it.
+
+When the owner gives the go-live for the outward action (posting the review, a comment, an
+issue, idea or bug, the hand-over), and the project is in extern mode
+(`credo-extern.sh status <repo>` says `enabled: true`):
+
+1. Read the project's GO-LIVE guide: `credo-extern.sh guide <repo>`. Exit 3 means no guide:
+   the default applies (`gh`/`git` as write path, no hand-over steps); say so in the report.
+2. Put the checklist of the action into the item:
+   `credo-extern.sh guide-steps <repo> <action> [--decision <kind>]` (action `review`,
+   `comment`, `issue`, `idea`, `bug` or `handover`; for a review the decision kind is the
+   chosen option, for example `approve` or `request-changes`, from the guide's `decisions`).
+   It goes into the item's `## GO-LIVE steps` section.
+3. Work through the guide step by step, in order: write only through the guide's write path
+   (for example the project MCP tool it names, never a direct `gh pr review` instead), follow
+   its format source, mandatory fields and labels, add its marking, then do its hand-over
+   steps. Tick each step `[x]` right after it is done. A step marked "optional, if allowed"
+   that fails for missing rights is written as `[-] <step id>: ... (skipped: <reason>)`; a
+   required step is never skipped.
+4. Write path unavailable: follow the guide's `fallback` section. A CLI fallback is used only
+   after the owner said so for this item, recorded verbatim as a History line
+   `- <date> (GUIDE-FALLBACK: "<owner quote>")`.
+5. Before reporting done: `credo-extern.sh guide-check <repo> <id> <action> [--decision <kind>]`
+   must exit 0. The audit and the done gate run the same check.
+
+The credo extern guard enforces the write paths: with a guide, a direct `gh`/`glab` write the
+guide does not name for the action is denied, and so is an MCP write tool of the guide's
+server that the guide does not name.
+
 ## NITs
 
 NITs (from the review and from its audits) are logged only in the resolved output folder's
@@ -188,4 +221,5 @@ this exception into the brief of every audit subagent you start.
 
 Same as `pr-vetting`. In addition: posting a review, approving, requesting changes, commenting
 or labelling happens only after the owner confirms that exact action (one confirmation per
-action; an earlier yes does not carry over).
+action; an earlier yes does not carry over). In an extern project it then runs through the
+GO-LIVE guide, step by step (section above).

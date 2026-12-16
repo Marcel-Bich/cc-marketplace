@@ -25,6 +25,18 @@
 #     browser_* tools (local browser automation) are not classified.
 # Everything else (status, fetch, local commits, read-only gh and MCP reads) passes.
 #
+# GO-LIVE guide (.credo/go-live-guide.md, optional): when the project's guide names
+# write paths for an action, only those pass, before the go-live check:
+#   - gh pr review / glab mr approve (review), gh pr|issue comment / glab mr|issue note
+#     (comment), gh issue create / glab issue create (issue, idea, bug), gh pr|issue edit
+#     / glab mr|issue update (handover) are denied when the action's paths name no CLI
+#     (gh, glab, git) - unless the guide's fallback is a CLI and the item's History holds
+#     the owner's (GUIDE-FALLBACK: "<quote>") line.
+#   - an MCP write tool the guide does not name is denied when its server is one the
+#     guide names, or when its name maps to an action whose paths the guide sets.
+#   MCP tools the guide names pass on to the go-live check. Without a guide nothing
+#   changes (default gh/git, no hand-over steps).
+#
 # Which item: a `CREDO_ITEM=<id>` assignment in the Bash command (a plain env prefix,
 # e.g. `CREDO_ITEM=12 git push`; it never leaves the machine), else the session's
 # active item (`credo-extern.sh active <repo> <id>`). When neither names an item, the
@@ -123,9 +135,71 @@ abs_dir() { # base, path -> absolute path (lexical)
     esac
 }
 
-# check_item <credo dir> <action label> - deny unless the item has a go-live.
+# guide_gate_cli <credo dir> <label> <action> <id> <item file> - with a GO-LIVE guide
+# that names write paths for <action> and none of them is a CLI (gh, glab, git), deny the
+# CLI command, unless the guide's fallback is a CLI and the item holds the owner's
+# fallback words (GUIDE-FALLBACK History line).
+guide_gate_cli() {
+    local dir="$1" label="$2" action="$3" id="$4" file="$5" g secs paths p fb fbcli=0
+    g=$(credo_extern_guide_file "$dir")
+    [ -n "$g" ] || return 0
+    case "$action" in issue) secs="issue idea bug" ;; *) secs="$action" ;; esac
+    # shellcheck disable=SC2086 # secs is a word list
+    paths=$(credo_extern_guide_paths "$g" $secs)
+    [ -n "$paths" ] || return 0
+    while IFS= read -r p; do
+        credo_extern_path_is_cli "$p" && return 0
+    done <<< "$paths"
+    fb=$(credo_extern_guide_paths "$g" fallback)
+    while IFS= read -r p; do
+        [ -n "$p" ] && credo_extern_path_is_cli "$p" && fbcli=1
+    done <<< "$fb"
+    if [ "$fbcli" = 1 ] && credo_extern_history_mark "$file" GUIDE-FALLBACK; then
+        return 0
+    fi
+    deny "credo extern mode (GO-LIVE guide): '$label' is not a write path of this project for '$action'. The project's guide ($g) names: $(printf '%s' "$paths" | paste -sd, - | sed 's/,/, /g'). Use that write path and work through the guide's steps (credo's scripts/credo-extern.sh guide-steps <repo> $action). If it is unavailable, follow the guide's fallback section; a CLI fallback is allowed only after the owner said so for item #$id, recorded as a History line - <date> (GUIDE-FALLBACK: \"<owner quote>\")."
+}
+
+# guide_gate_mcp <credo dir> - with a GO-LIVE guide, an MCP write tool the guide does not
+# name is denied when its server is one the guide names, or when its name maps to an
+# action (review, comment, issue, handover) for which the guide names write paths.
+guide_gate_mcp() {
+    local dir="$1" g tools server t act="" secs paths
+    g=$(credo_extern_guide_file "$dir")
+    [ -n "$g" ] || return 0
+    tools=$(credo_extern_guide_mcp_tools "$g")
+    if [ -n "$tools" ] && printf '%s\n' "$tools" | grep -qxF -- "$tool_name"; then
+        return 0
+    fi
+    server="${tool_name#mcp__}"
+    server="${server%%__*}"
+    while IFS= read -r t; do
+        [ -n "$t" ] || continue
+        t="${t#mcp__}"
+        if [ "${t%%__*}" = "$server" ]; then
+            deny "credo extern mode (GO-LIVE guide): $tool_name is a write tool of the project MCP server '$server', but the project's guide ($g) does not name it. Use the write path and steps the guide names for this action (credo's scripts/credo-extern.sh guide <repo>); if this tool is a write path of the project, the owner adds it to the guide first (scripts/credo-extern.sh guide-set)."
+        fi
+    done <<< "$tools"
+    case " $words_sp " in
+        *' review '* | *' approve '*) act=review ;;
+        *' comment '* | *' reply '* | *' note '*) act=comment ;;
+        *' issue '* | *' idea '* | *' bug '* | *' ticket '*)
+            case " $words_sp " in *' create '* | *' add '* | *' report '* | *' new '* | *' open '*) act=issue ;; esac
+            ;;
+    esac
+    case " $words_sp " in *' label '* | *' labels '* | *' board '*) [ -n "$act" ] || act=handover ;; esac
+    [ -n "$act" ] || return 0
+    case "$act" in issue) secs="issue idea bug" ;; *) secs="$act" ;; esac
+    # shellcheck disable=SC2086 # secs is a word list
+    paths=$(credo_extern_guide_paths "$g" $secs)
+    [ -n "$paths" ] || return 0
+    deny "credo extern mode (GO-LIVE guide): $tool_name looks like a '$act' write, and the project's guide ($g) names other write paths for it: $(printf '%s' "$paths" | paste -sd, - | sed 's/,/, /g'). Use that path and work through the guide's steps (credo's scripts/credo-extern.sh guide-steps <repo> $act); if this tool is a write path of the project, the owner adds it to the guide first (scripts/credo-extern.sh guide-set)."
+}
+
+# check_item <credo dir> <action label> [guide action] - deny unless the item has a
+# go-live (and, with a guide action, unless the command is a write path of the guide).
 check_item() {
-    local dir="$1" label="$2" id="" file
+    local dir="$1" label="$2" action="${3:-}" id="" file
     if [[ "$cmd" =~ (^|[[:space:]\;\&\|\(])CREDO_ITEM=([0-9]+)([[:space:]]|$) ]]; then
         id="${BASH_REMATCH[2]}"
     fi
@@ -137,6 +211,7 @@ check_item() {
     if [ -z "$file" ]; then
         deny "credo extern mode (local-dev): '$label' leaves an external trace, and item #$id was not found in $dir/items. Name an existing item (CREDO_ITEM=<id>) that has the owner's go-live (History line - <date> (GO-LIVE: \"<owner quote>\"))."
     fi
+    [ -z "$action" ] || guide_gate_cli "$dir" "$label" "$action" "$id" "$file"
     if ! credo_extern_has_golive "$file"; then
         deny "credo extern mode (local-dev): '$label' leaves an external trace, and item #$id has no go-live. Ask the owner for the go-live of this item, record it verbatim as a History line - <date> (GO-LIVE: \"<owner quote>\"), then retry. Never write that line without the owner's explicit go-live words for this item: a build GO or an earlier approval is no go-live. Read-only actions stay allowed."
     fi
@@ -167,6 +242,8 @@ if [[ "$tool_name" == mcp__* ]]; then
     if [ -n "$mcp_allow" ] && printf '%s\n' "$tool_name" | grep -Eq -- "$mcp_allow" 2>/dev/null; then
         exit 0
     fi
+    words_sp="${words//_/ }"
+    guide_gate_mcp "$dir"
     check_item "$dir" "$tool_name"
     exit 0
 fi
@@ -219,7 +296,7 @@ while IFS= read -r seg; do
     done
     [ "${#w[@]}" -gt 0 ] || continue
     w[0]="${w[0]##*/}"
-    label=""
+    label="" gact=""
     target="$curdir"
     case "${w[0]}" in
         cd | pushd)
@@ -257,9 +334,11 @@ while IFS= read -r seg; do
             case "$sub" in
                 pr)
                     case "$verb" in create | comment | review | merge | edit | close | reopen | ready | lock | unlock) label="gh pr $verb" ;; esac
+                    case "$verb" in review) gact=review ;; comment) gact=comment ;; edit) gact=handover ;; esac
                     ;;
                 issue)
                     case "$verb" in create | comment | edit | close | reopen | delete | transfer | lock | unlock | pin | unpin | develop) label="gh issue $verb" ;; esac
+                    case "$verb" in create) gact=issue ;; comment) gact=comment ;; edit) gact=handover ;; esac
                     ;;
                 release)
                     case "$verb" in create | upload | edit | delete) label="gh release $verb" ;; esac
@@ -310,6 +389,7 @@ while IFS= read -r seg; do
             case "$sub" in
                 mr | issue)
                     case "$verb" in create | note | merge | close | reopen | update | approve) label="glab $sub $verb" ;; esac
+                    case "$verb" in approve) gact=review ;; note) gact=comment ;; update) gact=handover ;; create) [ "$sub" = issue ] && gact=issue ;; esac
                     ;;
             esac
             ;;
@@ -318,7 +398,7 @@ while IFS= read -r seg; do
     dir=$(resolve_credo_dir "$target")
     [ -n "$dir" ] || continue
     credo_extern_guarded "$dir" || continue
-    check_item "$dir" "$label"
+    check_item "$dir" "$label" "$gact"
 done <<< "$segments"
 
 exit 0
