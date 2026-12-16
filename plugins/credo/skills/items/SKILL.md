@@ -321,6 +321,48 @@ point. If one exists, do not ask; quote it and act on it, at most noting
 `accepted (owner <date>, "<quote>")`. Covers only exactly the point decided, same scope and facts unchanged since the decision; quote it verbatim with date and source file; only the owner's own words count, never an agent decision (e.g. a "DECIDED by agent" line); a wider scope, new facts or a different risk stay a normal ranked finding that quotes the decision; the newest owner decision on the point wins.
 The same check closes an open Q code that is already decided.
 
+## Decisions land readable in their target BEFORE anyone acts (the item is the SSOT)
+
+The item is the single source of truth for building it. Nobody may ever have to dig through
+chat transcripts for something that belongs in it. So:
+
+- **What counts:** every owner decision (an answer to a T/Q/V code, a GO with conditions, a
+  late wish), every proposal or read-back the owner accepted (also silently, by going on
+  without objecting), and every agent self-decision (`DECIDED by agent ...`, R2-style rules,
+  anything offered as "veto possible").
+- **Where:** into its target, readable. Each code has a target class (credo `verify`, "Typed
+  codes"): `item <id>` -> a DoD line (when it changes what is built) or a History line in that
+  item; `rule` -> a readable line in the rules file it belongs to (`.credo/RULES.md`, credo
+  `rules`); `new-item` -> create the item first, then write it there; `none` (info, a test
+  result, an ack, nothing to build) -> only the readable requirements-log entry. An agent
+  self-decision goes into the item it belongs to; a catch-all collection item may only point
+  to it, never hold it instead.
+- **Readable:** the question or option text, the answer, the date and the source, never only
+  a code: `- Decision Q148 (owner, 2026-03-10, chat): retry limit for uploads - a) 3 or
+  b) 5 -> a, three retries`. "Q148 a" alone is not a decision record.
+- **When:** BEFORE any agent acts on it. A decision that arrives while a subagent is already
+  building goes into the item first; only then the running subagent gets a message that points
+  to the new item line ("re-read #12, History line 'Decision Q148 ...'"), never the decision
+  only in the message.
+- **Long owner messages:** when an owner message becomes DoD, every requirement in it maps to
+  a DoD line or is marked explicitly as non-DoD context (`context, not DoD: ...`). Nothing is
+  dropped silently by condensing; the verbatim text stays in the item as well.
+- **Log too:** the requirements log entry of an answered code carries the question/option
+  text and the target class (credo `requirements-verbatim`, "Entry format").
+
+**Deterministic check and gap handling.** `scripts/credo-decision-check.py` finds every
+answered T/Q/V code (requirements log, the codes the prompt hook saw, the code registry) and
+checks that its decision stands readable in its target; exit 1 on a gap. It runs in the audit
+(`check --item <id>`), at the done gate (point 9 below) and in compact-plus (`check`). On a gap
+it lists the hits of the code, its item number and its question text in the project's session
+transcripts (file, line, time, role, short snippet). It does not reconstruct the decision
+itself: pieces are often scattered (question, answer, later corrections). Whenever a gap is
+found, AUTOMATICALLY hand that hit list to a subagent that reads the transcript context around
+each hit (read-only, only those places) and writes the decision readable into the target
+(question/options + answer + later corrections + source), then run the check again. A code
+without a class gets one first (`credo-code-next.sh register Q148 --item <id> | --target
+rule|new-item|none`).
+
 ## Mandatory frontmatter (lean)
 
 Exactly five required fields. Keep it minimal:
@@ -802,6 +844,11 @@ An item may move into `2_done/` ONLY when ALL of these hold. This gate is hard.
    item's `## GO-LIVE steps`: `credo-extern.sh guide-check <repo> <id> <action> [--decision
    <kind>]` exits 0. Optional steps ("optional, if allowed") may be skipped with a note.
    Without a guide the default applies and nothing is checked.
+9. **Every decision of the item stands readable in it** -
+   `credo-decision-check.py check --item <id>` exits 0 (no answered code tied to the item
+   that is missing or only a bare code there). On a gap: the hit list goes to a subagent that
+   writes the decision readable into the item ("Decisions land readable in their target"),
+   then the check runs again.
 
 The parent's DoD is all-or-nothing over its BUILDABLE criteria ONLY. A
 "measure-then-user-decide" point (a user-only decision that arises only after a measurement

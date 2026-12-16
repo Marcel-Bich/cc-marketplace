@@ -157,7 +157,12 @@ then go straight to the report (step 8) and skip steps 4-7.
    `requirements-verbatim` skill: an append-only dated file under
    `.credo/process/requirements/` (for example `.credo/process/requirements/<YYYY-MM-DD>.md`).
    Mark user-verbatim separately from your own proposal. This log is git-excluded and is
-   secured by being on disk, not by a commit.
+   secured by being on disk, not by a commit. Then make sure every decision of this stretch
+   stands readable in its target (credo `items`, "Decisions land readable in their target"):
+   run `"${CLAUDE_PLUGIN_ROOT}/scripts/credo-decision-check.py" check`. On exit 1 hand the
+   listed hits to a subagent that writes each missing decision readable into its target
+   (item, rules file or log), and check again; in MINIMAL mode just name the gaps in the
+   handoff instead.
 3. Update the rolling handoff at `.credo/process/handoffs/HANDOFF.md` so the current
    plan and the done/pending state survive: what is done, what is open, what comes next.
    Include the typed-code state: the next free number for each counter (T, Q, V; informational only, the real numbers always come from `credo-code-next.sh`) and every

@@ -258,7 +258,7 @@ Veto codes only for decisions the owner notices in the product (behaviour, visib
 money spent inside an approved budget, a lock removed, a default adopted for an open
 point). Internal process, measurement, test-set and tooling decisions (a GO the agent gave, a skipped audit, a preset rule) go only into the History and the report, no veto code. Each veto states the
 consequences for the user when they are not obvious. A veto never blocks: build the decision
-and go on (see "Classify stalled GO items" below).
+and go on (see "Classify stalled GO items" below). Every decision of the run (owner answers, accepted proposals, own decisions with or without a veto code) is written readable into the item it belongs to BEFORE anyone acts on it, never only into a catch-all item or the report (credo `items`, "Decisions land readable in their target").
 
 ### Never build a skill autonomously (hard guarantee)
 

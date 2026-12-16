@@ -447,5 +447,49 @@ else
     echo "SKIP section 11: git not available"
 fi
 
+# --- 12. code registry: target class and question text (item #278) -----------------------
+unset CREDO_SESSION_ID CLAUDE_CODE_SESSION_ID CREDO_CODE_SESSIONS_DIR
+export CREDO_DIR="$(new_credo registry)"
+REG="$CREDO_DIR/code-registry"
+run_sut Q 2 --item '#12' --text $'Which limit:\ta) 3\nb) 5?'
+check "registry: draw with --item still prints only the numbers" "$(printf '1\n2')" "$OUT"
+check "registry: one line per drawn code, item, one-line text" \
+    "$(printf 'Q1\t12\tWhich limit: a) 3 b) 5?\nQ2\t12\tWhich limit: a) 3 b) 5?')" "$(cut -f1,2,5 "$REG")"
+check "registry: date column" "yes" "$(cut -f3 "$REG" | head -n 1 | grep -qE '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' && echo yes || echo no)"
+check "registry: no session -> dash" "-" "$(cut -f4 "$REG" | sort -u)"
+run_sut V --target rule
+check "registry: --target rule" "$(printf 'V1\trule')" "$(tail -n 1 "$REG" | cut -f1,2)"
+run_sut register Q1 --target none --text "later text"
+check "registry: register appends, the counter is untouched" "0:$(printf 'Q1\tnone\tlater text'):Q 2" \
+    "$RC:$(tail -n 1 "$REG" | cut -f1,2,5):$(grep '^Q ' "$CREDO_DIR/code-counters")"
+run_sut register Q3 --target new-item
+check "registry: new-item class" "$(printf 'Q3\tnew-item')" "$(tail -n 1 "$REG" | cut -f1,2)"
+LONGTEXT="$(printf 'x%.0s' $(seq 1 700))"
+run_sut register Q4 --text "$LONGTEXT"
+check "registry: text capped at 500 characters" "500" "$(tail -n 1 "$REG" | cut -f5 | tr -d '\n' | wc -c | tr -d ' ')"
+check "registry: no class -> dash" "-" "$(tail -n 1 "$REG" | cut -f2)"
+run_sut Q
+check "registry: a plain draw writes no registry line" "6" "$(wc -l < "$REG" | tr -d ' ')"
+run_sut Q --item 3 --target rule
+check "registry: --item and --target exclude each other" "2" "$RC"
+run_sut Q --target item
+check "registry: --target item needs --item" "2" "$RC"
+run_sut Q --target bogus
+check "registry: unknown class" "2" "$RC"
+run_sut Q --item abc
+check "registry: bad item" "2" "$RC"
+run_sut Q --text
+check "registry: --text without a value" "2" "$RC"
+run_sut register Q5
+check "registry: register without options" "2" "$RC"
+run_sut register X5 --item 1
+check "registry: register with a bad code" "2" "$RC"
+run_sut Q 2 3
+check "registry: two counts" "2" "$RC"
+run_sut target
+check "target: prints the counter dir" "0:$CREDO_DIR" "$RC:$OUT"
+check "registry: no line was written by the usage errors" "6" "$(wc -l < "$REG" | tr -d ' ')"
+unset CREDO_DIR
+
 echo "test-credo-code-next: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

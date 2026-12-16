@@ -182,6 +182,21 @@ brief or summary happened to mention. A planned requirement that was silently om
 finding: **BLOCKER** when the omission means the core requirement or a success criterion is
 unmet, otherwise **MAJOR**. Evidence is the exact item / DoD text that is left unfulfilled.
 
+**DoD completeness against the verbatim requirement and the decisions.** Compare the DoD
+itself, not only the code against the DoD: every requirement in the item's
+`Requirement (verbatim)` (and in every long owner message quoted there) must map to a DoD line
+or be marked explicitly as non-DoD context. A verbatim requirement without a DoD line and
+without such a mark is a finding (**BLOCKER** when it is core, else **MAJOR**), even when
+the code happens to cover it. The same holds for recorded decisions: run
+`"${CLAUDE_PLUGIN_ROOT}/scripts/credo-decision-check.py" check --item <id>` - exit 1 means an
+answered code tied to this item stands in it only as a bare code or not at all, a **MAJOR**
+finding (a **BLOCKER** when the decision changes what had to be built) with the gap lines as
+evidence. Also look for decisions without a code: an owner answer, an accepted proposal or an
+agent self-decision about this item that lives only in the requirements log or a catch-all
+item. The fix is the gap handling of credo `items` ("Decisions land readable in their
+target"): the check's hit list goes to a subagent that writes the decision readable into the
+item; then the DoD is re-checked against it.
+
 **User-facing rule text vs source of truth.** Check user-facing text or logic that encodes a
 domain rule (grades, thresholds, formulas, enums, marker semantics) substantively against the
 authoritative code source - not merely that something is present. A domain rule presented to
