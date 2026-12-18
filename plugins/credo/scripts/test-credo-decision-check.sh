@@ -406,6 +406,11 @@ check "hook #281: owner answer pasted still fires" "Q12" "$(codes5 "$(hook5 '<pa
 check "hook #281: owner answer typed still fires" "Q12" "$(codes5 "$(hook5 'Q12 a')")"
 check "hook #281: a marker inside owner text does not hide the answer" "Q12" \
     "$(codes5 "$(hook5 'Q12 a, as the [credo-reminder] said')")"
+check "hook #281 audit: owner answer below a typed credo line still fires" "Q12" \
+    "$(codes5 "$(hook5 $'  \n[credo] the hook said this\nQ12 a')")"
+P30=""
+for _ in $(seq 1 30); do P30="$P30<pasted_content id=\"1\">$REM</pasted_content> "; done
+check "hook #281 audit: many reminder pastes -> only the owner code" "Q12" "$(codes5 "$(hook5 "$P30 Q12 a")")"
 rm -f "$CD/code-answers"
 OUT="$(hook5 "<pasted_content id=\"1\">$REM</pasted_content>"$'\nQ12 a')"
 check "hook #281: reminder paste plus owner answer -> only the owner code" "Q12" "$(codes5 "$OUT")"
@@ -454,6 +459,10 @@ jq -nc --arg p "<pasted_content id=\"1\">$REM</pasted_content>" \
 run locate --code Q4
 has "locate #281: the pasted reminder is found" "s281.jsonl:1" "$OUT"
 hasnt "locate #281: a pasted reminder is no owner text" "owner $TDIR/s281.jsonl" "$OUT"
+jq -nc --arg p $'[credo-self-restart] Resumed after a self-restart.\nQ4 a, go' \
+    '{type:"user",timestamp:"2026-03-10T12:00:00Z",message:{content:$p}}' > "$TDIR/s281b.jsonl"
+run locate --code Q4
+has "locate #281 audit: owner text below a typed credo line is owner text" "owner $TDIR/s281b.jsonl" "$OUT"
 
 echo "test-credo-decision-check: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

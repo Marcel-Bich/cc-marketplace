@@ -46,7 +46,8 @@ notice]", "[SYSTEM NOTIFICATION - NOT USER INPUT]", "<task-notification", "<cros
 message"), and a "<pasted_content ...>" block whose content starts with one, are dropped before
 codes are read, in the log, in code-answers and for the owner role of a transcript hit. The
 periodic reminder names example codes ("Q4") that would otherwise read as an answer. Prefix
-only: owner text that mentions a marker later still counts.
+only: owner text that mentions a marker later still counts. credo's typed prompts are one line,
+so a "[credo]" / "[credo-...]" first line is dropped alone and owner text below it counts.
 
 Readable: a line that holds the code plus at least 6 words of its own (the code line, or the
 code line and the line after it). "Q148 a" alone is not readable.
@@ -124,6 +125,8 @@ PREV_CODE_RE = re.compile(r"(?:^|[\s,;(>*\"'])(?:[TQVtqv]\d{1,12}[,;/|])*[TQVtqv
 CREDO_TEXT_PREFIXES = ("[credo]", "[credo-", "[CREDO-", "[SYSTEM NOTIFICATION - NOT USER INPUT]",
                        "[Cross-session idle notice]", "[Cross-session delivery notice]",
                        "<task-notification", "<cross-session-message")
+# credo's typed prompts are one line ([credo-reminder], [credo-self-restart]): only that goes
+CREDO_LINE_PREFIXES = ("[credo]", "[credo-")
 # a paste placeholder block; an unclosed one (cut snippet) runs to the end
 PASTE_RE = re.compile(r"<pasted_content\b[^>]*>(.*?)(?:</pasted_content>|\Z)", re.S)
 ITEM_REF_RE = re.compile(r"(?<![A-Za-z0-9&])#(\d{1,6})(?![0-9])")
@@ -175,6 +178,9 @@ def strip_credo_text(text):
     """The owner words of a text without credo's own texts (see the module doc): paste blocks
     of credo text go, and a text that itself starts with a marker is none at all."""
     text = PASTE_RE.sub(lambda m: " " if is_credo_text(m.group(1)) else m.group(0), text)
+    lead = text.lstrip()
+    if lead.startswith(CREDO_LINE_PREFIXES) and "\n" in lead:
+        text = lead.split("\n", 1)[1]
     return "" if is_credo_text(text.lstrip(ANSWER_LEAD)) else text
 
 

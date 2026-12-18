@@ -58,9 +58,10 @@ case "${prompt:0:400}" in *"<cross-session-message"*) exit 0 ;; esac
 # credo's own texts are no owner answer (#281): the periodic reminder names example codes
 # ("Q4") that the agent may have written too. A paste block whose content starts with a credo
 # or harness marker is dropped from the scanned text; a prompt that then starts with one
-# (the reminder typed, a resume or wake prompt) is skipped. Prefix only, so owner text that
-# mentions a marker later still counts. Same list as CREDO_TEXT_PREFIXES in
-# credo-decision-check.py.
+# (the reminder typed, a resume or wake prompt) is skipped. credo's typed prompts are one line
+# ([credo-reminder], [credo-self-restart]), so a "[credo]" / "[credo-...]" first line is
+# dropped alone and owner text below it still counts. Prefix only, so owner text that mentions
+# a marker later still counts. Same rules as strip_credo_text() in credo-decision-check.py.
 is_credo_text() {
     case "${1#"${1%%[![:space:]]*}"}" in
         "[credo]"* | "[credo-"* | "[CREDO-"* | "[SYSTEM NOTIFICATION - NOT USER INPUT]"* \
@@ -72,7 +73,7 @@ is_credo_text() {
 scan=""
 rest="${prompt:0:20000}"
 n=0
-while [ "$n" -lt 20 ]; do
+while [ "$n" -lt 100 ]; do
     case "$rest" in *"<pasted_content"*) ;; *) break ;; esac
     n=$((n + 1))
     pre="${rest%%"<pasted_content"*}"
@@ -90,6 +91,10 @@ while [ "$n" -lt 20 ]; do
     fi
 done
 scan="$scan$rest"
+lead="${scan#"${scan%%[![:space:]]*}"}"
+case "$lead" in
+    "[credo]"*$'\n'* | "[credo-"*$'\n'*) scan="${lead#*$'\n'}" ;;
+esac
 is_credo_text "$scan" && exit 0
 
 # Codes: upper case anywhere as a word, lower case only at the start of a line; then
