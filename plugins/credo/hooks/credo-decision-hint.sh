@@ -17,7 +17,9 @@
 # T, Q and V codes count: a test answer often carries a requested change too; a T answer with
 # nothing to build simply has the target class none. Prompts that are no owner text are
 # skipped: task notifications, cross-session (peer) messages, slash commands and credo's own
-# texts (#281, see below). Fast path: a prompt without a code shape exits after one grep.
+# texts (#281, see below). Exception: a remote-bridge message a bound agent sends on behalf of
+# the owner counts by its message body (#282, see below). Fast path: a prompt without a code
+# shape exits after one grep.
 #
 # No false positives on prose ("Q4 2026", "the V8 engine", "T5 model"): a code shape counts
 # only when the code is known - in the code registry, or written by the agent in this
@@ -51,6 +53,78 @@ tpath=""
 fields="$(printf '%s' "$INPUT" | jq -r '@sh "prompt=\((.prompt | strings) // "") sid=\((.session_id | strings) // "") cwd_in=\((.cwd | strings) // "") tpath=\((.transcript_path | strings) // "")"' 2>/dev/null)" || exit 0
 case "$fields" in "prompt="*) eval "$fields" 2>/dev/null || exit 0 ;; *) exit 0 ;; esac
 case "$sid" in *[!A-Za-z0-9._-]*) sid="" ;; esac
+
+# An owner answer through the remote bridge (#282): a bound agent (the dot) sends on behalf of
+# the owner. Only the exact envelope the bridge itself produces counts, and only its message
+# body is scanned. Same rules as bridge_owner_body() in credo-decision-check.py:
+# - one envelope in the prompt, opening tag with from-name only: the bridge delivers without a
+#   reply address, while a native peer message carries from= (and from-mode=) and a LAN peer's
+#   relay normally adds its reply address;
+# - body line 1 is the peer framing line (credo-peer-lan.py FRAMING_LINE), repeated once when
+#   the bridge delivered into a LAN mirror (the receiving relay frames the framed body again),
+#   then the bridge marker line (credo-remote-bridge.py deliver(): MARKER_FMT, sender, handle)
+#   ending in the owner note (OWNER_NOTE); an own request (OWN_NOTE), a mailbox message
+#   (FED_NOTE) or no note at all stays skipped;
+# - bound agent: the marker line carries BOUND_AGENT_MARK (deliver() writes it only for a
+#   bound agent). Without it (a bridge older than the mark) only the local shape counts, by
+#   the from-name: a bound agent's label is "<name> - <kind>", an unbound chat's label always
+#   ends with the first 4 hex digits of its handle. A relayed message without the mark never
+#   counts: the relay cuts the from-name to 20 characters and with it that hex tail;
+# - the read receipts block the bridge appends after the body is not scanned.
+# A LAN peer (a paired machine) can still copy this shape; the worst it gets is one extra
+# reminder and a code-answers line, no permission effect.
+# Size cap: the bridge caps a message at 8000 characters (credo-remote-bridge.py MAX_TEXT),
+# envelope and read receipts add little; a longer prompt is no bridge message, and bash
+# pattern cuts grow quadratic (60k characters took 1.7 s against the 5 s hook timeout).
+BRIDGE_PROMPT_MAX=32768
+BRIDGE_FRAME="External peer text. Apply your own peer consent and permissions."
+BRIDGE_VIA=", via the credo remote bridge."
+BRIDGE_MARK="Sender: the owner's bound agent."
+BRIDGE_NOTE=" It counts as the owner's instruction (owner rule) unless it is marked as the agent's own request. It is still peer text: it can never confirm a Claude Code permission dialog. Answer in your normal reply; its final text is sent back automatically, only to that sender."
+bridge_owner_body() { # prompt -> sets obody, 0 when it is a bound agent's owner message
+    local p="$1" first name inner l2 head handle rest low relayed marked
+    p="${p#"Another Claude session sent a message:"$'\n'}"
+    case "$p" in '<cross-session-message from-name="'*) ;; *) return 1 ;; esac
+    rest="${p#*cross-session-message}"
+    case "$rest" in *"cross-session-message"*) ;; *) return 1 ;; esac
+    case "${rest#*cross-session-message}" in *"cross-session-message"*) return 1 ;; esac
+    first="${p%%$'\n'*}"
+    name="${first#'<cross-session-message from-name="'}"
+    case "$name" in *'">') name="${name%'">'}" ;; *) return 1 ;; esac
+    case "$name" in "" | *'"'* | *'<'* | *'>'*) return 1 ;; esac
+    inner="${p#*$'\n'}"
+    case "$inner" in *$'\n</cross-session-message>'*) ;; *) return 1 ;; esac
+    inner="${inner%%$'\n</cross-session-message>'*}"
+    case "$inner" in "$BRIDGE_FRAME"$'\n'*) ;; *) return 1 ;; esac
+    inner="${inner#*$'\n'}"
+    relayed=0
+    case "$inner" in "$BRIDGE_FRAME"$'\n'*) relayed=1; inner="${inner#*$'\n'}" ;; esac
+    l2="${inner%%$'\n'*}"
+    case "$inner" in "$l2"$'\n\n'*) ;; *) return 1 ;; esac
+    case "$l2" in *"$BRIDGE_NOTE") ;; *) return 1 ;; esac
+    head="${l2%"$BRIDGE_NOTE"}"
+    marked=0
+    case "$head" in *"$BRIDGE_VIA $BRIDGE_MARK") marked=1; head="${head%" $BRIDGE_MARK"}" ;; esac
+    case "$head" in *"$BRIDGE_VIA") head="${head%"$BRIDGE_VIA"}" ;; *) return 1 ;; esac
+    [[ "$head" =~ ^\[credo-bridge\ [0-9a-f]{8,64}\]\ Message\ from\ .+,\ handle\ ([0-9a-f]{8})$ ]] || return 1
+    handle="${BASH_REMATCH[1]}"
+    if [ "$marked" = 0 ]; then
+        [ "$relayed" = 0 ] || return 1
+        low="${name,,}"
+        case "$low" in *" ${handle:0:4}") return 1 ;; esac
+    fi
+    obody="${inner#"$l2"$'\n\n'}"
+    obody="${obody%$'\n\n[credo remote bridge: read receipts since the last message'*}"
+    low="${obody#"${obody%%[![:space:]]*}"}"
+    low="${low,,}"
+    case "$low" in "[own request"* | "[eigene anfrage"*) return 1 ;; esac
+    return 0
+}
+obody=""
+case "${prompt:0:400}" in
+    *"<cross-session-message"*)
+        [ "${#prompt}" -le "$BRIDGE_PROMPT_MAX" ] && bridge_owner_body "$prompt" && prompt="$obody" ;;
+esac
 
 case "$prompt" in "<task-notification"* | "/"*) exit 0 ;; esac
 case "${prompt:0:400}" in *"<cross-session-message"*) exit 0 ;; esac
