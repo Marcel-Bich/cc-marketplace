@@ -144,6 +144,8 @@ BRIDGE_ENV_RE = re.compile(
     r"automatically, only to that sender\.\n\n(.*?)\n</cross-session-message>", re.S)
 BRIDGE_RECEIPTS = "\n\n[credo remote bridge: read receipts since the last message"
 BRIDGE_OWN_PREFIXES = ("[own request", "[eigene anfrage")
+# same size cap as the hook: a bridge message is at most 8000 characters plus envelope
+BRIDGE_PROMPT_MAX = 32768
 # a paste placeholder block; an unclosed one (cut snippet) runs to the end
 PASTE_RE = re.compile(r"<pasted_content\b[^>]*>(.*?)(?:</pasted_content>|\Z)", re.S)
 ITEM_REF_RE = re.compile(r"(?<![A-Za-z0-9&])#(\d{1,6})(?![0-9])")
@@ -581,6 +583,8 @@ def bridge_owner_body(text):
     mailbox message or no note: None), a from-name that is an agent label (an unbound chat's
     label ends with the first 4 hex digits of its handle); the read receipts block after the
     body is dropped. A LAN peer can copy this shape; the worst it gets is an extra reminder."""
+    if len(text) > BRIDGE_PROMPT_MAX:
+        return None
     m = BRIDGE_ENV_RE.match(text)
     if not m or text.count("cross-session-message") != 2:
         return None

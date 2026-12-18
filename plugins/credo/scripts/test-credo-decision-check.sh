@@ -530,6 +530,12 @@ check "hook #282: a pasted reminder in the body is dropped" "Q12" \
     "$(codes5 "$(hook5 "$(mkenv "$BOUND" "$BH" auto "<pasted_content id=\"1\">$REM</pasted_content> Q12 a")")")"
 check "hook #282: read receipts after the body are not scanned" "" \
     "$(hook5 "$(mkenv "$BOUND" "$BH" auto 'thanks, all fine' '' 'Q12 a read at 10:00')")"
+BIGTXT="$(head -c 40000 /dev/zero | tr '\0' 'x')"
+T0=$(date +%s)
+check "hook #282 audit: a bridge-shaped prompt above the size cap is no owner answer" "" \
+    "$(hook5 "$(mkenv "$BOUND" "$BH" auto "Q12 a $BIGTXT")")"
+check "hook #282 audit: the oversized prompt is skipped fast" "fast" \
+    "$([ $(( $(date +%s) - T0 )) -le 2 ] && echo fast || echo slow)"
 check "hook #282: owner answer before read receipts fires" "Q12" \
     "$(codes5 "$(hook5 "$(mkenv "$BOUND" "$BH" auto 'Q12 a' '' 'T5 read at 10:00')")")"
 check "hook #282: a plain peer message still stays skipped" "" "$(hook5 '<cross-session-message from="x">Q12 a</cross-session-message>')"
