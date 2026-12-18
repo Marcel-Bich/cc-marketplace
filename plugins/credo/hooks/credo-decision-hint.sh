@@ -16,8 +16,8 @@
 #
 # T, Q and V codes count: a test answer often carries a requested change too; a T answer with
 # nothing to build simply has the target class none. Prompts that are no owner text are
-# skipped: task notifications, cross-session (peer) messages, slash commands. Fast path: a
-# prompt without a code shape exits after one grep.
+# skipped: task notifications, cross-session (peer) messages, slash commands and credo's own
+# texts (#281, see below). Fast path: a prompt without a code shape exits after one grep.
 #
 # No false positives on prose ("Q4 2026", "the V8 engine", "T5 model"): a code shape counts
 # only when the code is known - in the code registry, or written by the agent in this
@@ -55,10 +55,52 @@ case "$sid" in *[!A-Za-z0-9._-]*) sid="" ;; esac
 case "$prompt" in "<task-notification"* | "/"*) exit 0 ;; esac
 case "${prompt:0:400}" in *"<cross-session-message"*) exit 0 ;; esac
 
+# credo's own texts are no owner answer (#281): the periodic reminder names example codes
+# ("Q4") that the agent may have written too. A paste block whose content starts with a credo
+# or harness marker is dropped from the scanned text; a prompt that then starts with one
+# (the reminder typed, a resume or wake prompt) is skipped. credo's typed prompts are one line
+# ([credo-reminder], [credo-self-restart]), so a "[credo]" / "[credo-...]" first line is
+# dropped alone and owner text below it still counts. Prefix only, so owner text that mentions
+# a marker later still counts. Same rules as strip_credo_text() in credo-decision-check.py.
+is_credo_text() {
+    case "${1#"${1%%[![:space:]]*}"}" in
+        "[credo]"* | "[credo-"* | "[CREDO-"* | "[SYSTEM NOTIFICATION - NOT USER INPUT]"* \
+        | "[Cross-session idle notice]"* | "[Cross-session delivery notice]"* \
+        | "<task-notification"* | "<cross-session-message"*) return 0 ;;
+    esac
+    return 1
+}
+scan=""
+rest="${prompt:0:20000}"
+n=0
+while [ "$n" -lt 100 ]; do
+    case "$rest" in *"<pasted_content"*) ;; *) break ;; esac
+    n=$((n + 1))
+    pre="${rest%%"<pasted_content"*}"
+    after="${rest#*"<pasted_content"}"
+    case "$after" in
+        *"</pasted_content>"*) block="${after%%"</pasted_content>"*}"; rest="${after#*"</pasted_content>"}" ;;
+        *) block="$after"; rest="" ;;
+    esac
+    inner=""
+    case "$block" in *">"*) inner="${block#*>}" ;; esac
+    if is_credo_text "$inner"; then
+        scan="$scan$pre "
+    else
+        scan="$scan$pre<pasted_content$block</pasted_content>"
+    fi
+done
+scan="$scan$rest"
+lead="${scan#"${scan%%[![:space:]]*}"}"
+case "$lead" in
+    "[credo]"*$'\n'* | "[credo-"*$'\n'*) scan="${lead#*$'\n'}" ;;
+esac
+is_credo_text "$scan" && exit 0
+
 # Codes: upper case anywhere as a word, lower case only at the start of a line; then
 # normalized to upper case, deduplicated in prompt order, at most 12.
 codes="$(
-    printf '%s\n' "${prompt:0:20000}" | {
+    printf '%s\n' "$scan" | {
         LC_ALL=C grep -oE '(^|[^A-Za-z0-9#])[TQV][0-9]{1,12}(\.[0-9]+)?([^A-Za-z0-9]|$)|^[[:space:]]*[tqv][0-9]{1,12}(\.[0-9]+)?([[:space:]:]|$)' || true
     } | LC_ALL=C grep -oE '[TQVtqv][0-9]{1,12}' | LC_ALL=C tr 'tqv' 'TQV' | awk '!seen[$0]++' | head -n 12
 )"
@@ -87,7 +129,7 @@ else
     # not "Q4 2026", not "Q4.md"). Same rule as the line-start case of is_answer() in
     # credo-decision-check.py for the requirements log.
     known="$known
-$(printf '%s\n' "${prompt:0:20000}" | LC_ALL=C grep -oE '^[[:space:]]*[TQVtqv][0-9]{1,12}(\.[0-9]+)?([[:space:]]*($|[:=),;/-]|[.!?]+([[:space:]]|$))|[[:space:]]+[0-9]{1,2}([.),[:space:]]|$)|[[:space:]]+[^0-9[:space:]])' 2>/dev/null \
+$(printf '%s\n' "$scan" | LC_ALL=C grep -oE '^[[:space:]]*[TQVtqv][0-9]{1,12}(\.[0-9]+)?([[:space:]]*($|[:=),;/-]|[.!?]+([[:space:]]|$))|[[:space:]]+[0-9]{1,2}([.),[:space:]]|$)|[[:space:]]+[^0-9[:space:]])' 2>/dev/null \
         | LC_ALL=C grep -oE '^[[:space:]]*[TQVtqv][0-9]{1,12}' | LC_ALL=C grep -oE '[TQVtqv][0-9]{1,12}' | LC_ALL=C tr 'tqv' 'TQV')"
 fi
 codes="$(printf '%s\n' "$codes" | awk 'NR == FNR { if ($0 != "") k[$0] = 1; next } ($0 in k)' <(printf '%s\n' "$known") - 2>/dev/null)"
@@ -95,7 +137,7 @@ codes="$(printf '%s\n' "$codes" | awk 'NR == FNR { if ($0 != "") k[$0] = 1; next
 
 # Record the answers (best effort, only into an existing target dir).
 if [ -n "$target" ] && [ -d "$target" ]; then
-    snippet="$(printf '%s' "${prompt:0:2000}" | tr '\t\r\n' '   ' | cut -c1-300)"
+    snippet="$(printf '%s' "${scan:0:2000}" | tr '\t\r\n' '   ' | cut -c1-300)"
     now="$(date +%Y-%m-%dT%H:%M 2>/dev/null)"
     while IFS= read -r code; do
         printf '%s\t%s\t%s\t%s\n' "$now" "${sid:--}" "$code" "$snippet" >> "$target/code-answers" 2>/dev/null || true
