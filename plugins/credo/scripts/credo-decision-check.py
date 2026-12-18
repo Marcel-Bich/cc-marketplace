@@ -40,6 +40,14 @@ answer word of at most 4 letters ("..., q18 ja", "/ Q27 a go").
 Prose like "Q4 2026", "the V8 engine", "deploy in Q1", "..., T5 model" or "Q4.md" is no
 answered code. Lower-case codes count only in the answer shape.
 
+credo's own texts are no owner words (#281): a text that starts with a credo or harness marker
+("[credo-reminder]", "[credo]", "[credo-...]", "[CREDO-AUTONOMY-WAKE]", "[Cross-session ...
+notice]", "[SYSTEM NOTIFICATION - NOT USER INPUT]", "<task-notification", "<cross-session-
+message"), and a "<pasted_content ...>" block whose content starts with one, are dropped before
+codes are read, in the log, in code-answers and for the owner role of a transcript hit. The
+periodic reminder names example codes ("Q4") that would otherwise read as an answer. Prefix
+only: owner text that mentions a marker later still counts.
+
 Readable: a line that holds the code plus at least 6 words of its own (the code line, or the
 code line and the line after it). "Q148 a" alone is not readable.
 
@@ -112,6 +120,12 @@ ANSWER_LEAD = " \t>*-\"'(" + LQUOTE_DE + LQUOTE
 # A code (or a run of codes) that ends the text before a separator ("Q4" in "Q4/Q5 a",
 # "Q3/Q4" in "Q3/Q4/Q5 a"); a path part like "/tmp/q4" is none.
 PREV_CODE_RE = re.compile(r"(?:^|[\s,;(>*\"'])(?:[TQVtqv]\d{1,12}[,;/|])*[TQVtqv]\d{1,12}$")
+# credo's own typed or injected texts (see the module doc); same list as credo-decision-hint.sh
+CREDO_TEXT_PREFIXES = ("[credo]", "[credo-", "[CREDO-", "[SYSTEM NOTIFICATION - NOT USER INPUT]",
+                       "[Cross-session idle notice]", "[Cross-session delivery notice]",
+                       "<task-notification", "<cross-session-message")
+# a paste placeholder block; an unclosed one (cut snippet) runs to the end
+PASTE_RE = re.compile(r"<pasted_content\b[^>]*>(.*?)(?:</pasted_content>|\Z)", re.S)
 ITEM_REF_RE = re.compile(r"(?<![A-Za-z0-9&])#(\d{1,6})(?![0-9])")
 QUOTED_RE = re.compile('"([^"]+)"|' + LQUOTE_DE + "([^" + LQUOTE + RQUOTE + "]+)[" + LQUOTE + RQUOTE + "]")
 TARGET_RE = re.compile(
@@ -151,6 +165,17 @@ def one_line(text):
 
 def code_token_re(code):
     return re.compile(r"(?<![A-Za-z0-9#])" + re.escape(code) + r"(?![0-9])")
+
+
+def is_credo_text(text):
+    return text.lstrip().startswith(CREDO_TEXT_PREFIXES)
+
+
+def strip_credo_text(text):
+    """The owner words of a text without credo's own texts (see the module doc): paste blocks
+    of credo text go, and a text that itself starts with a marker is none at all."""
+    text = PASTE_RE.sub(lambda m: " " if is_credo_text(m.group(1)) else m.group(0), text)
+    return "" if is_credo_text(text.lstrip(ANSWER_LEAD)) else text
 
 
 # --- locating the credo dir and reading local state -----------------------------------------
@@ -278,6 +303,7 @@ def parse_block(block, offset, known=()):
         else:
             spans = [m.group(1) or m.group(2) for m in QUOTED_RE.finditer(line)]
         for span in spans:
+            span = strip_credo_text(span)
             for code in owner_codes(span, known):
                 codes.append((code, offset + j + 1, span.lstrip("> ").strip()))
     return codes, question_codes, target
@@ -317,6 +343,11 @@ def parse_answers_file(credo):
     for parts in read_tsv(os.path.join(credo, "code-answers"), 4):
         day, code, snippet = parts[0], parts[2], parts[3]
         if not re.fullmatch(r"[TQV]\d{1,12}", code):
+            continue
+        # entries written before #281 may hold credo's own text; the snippet is capped, so
+        # only a code that is gone with that text is dropped
+        owner = strip_credo_text(snippet)
+        if owner != snippet and not re.search(code_token_re(code).pattern, owner, re.I):
             continue
         found.append({
             "code": code, "date": day[:10], "where": "code-answers", "snippet": cap(snippet, 160),
@@ -525,7 +556,8 @@ def owner_role(role, text):
         return role
     head = text.lstrip()[:60]
     if (head.startswith("<task-notification") or "<cross-session-message" in text[:400]
-            or head.startswith("<command-") or head.startswith("This session is being continued")):
+            or head.startswith("<command-") or head.startswith("This session is being continued")
+            or not strip_credo_text(text).strip()):
         return "tool"
     return role
 

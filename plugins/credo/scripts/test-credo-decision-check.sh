@@ -374,5 +374,86 @@ printf '%s\t%s\t%s\t%s\n' "2026-01-01T10:00" "s" "Q30" "Q30 a" "2026-01-02T10:00
 jq -nc --arg c "$PROJ" '{session_id:"s",prompt:"Q5 a",cwd:$c}' | CREDO_DECISION_ANSWERS_MAX_BYTES=10 "$HOOK" >/dev/null 2>&1
 check "hook: prunes code-answers past the byte limit" "Q30 b|Q5 a" "$(cut -f4 "$CD/code-answers" | paste -sd '|')"
 
+# --- 5. credo's own texts are no owner answer (#281) ---------------------------------------
+TEST=$'\xf0\x9f\xa7\xaa'
+HAND=$'\xe2\x9c\x8b'
+REM="[credo-reminder] Check yourself against what we agreed. Keep the output format: every code carries its emoji ($TEST T5, $QMARK Q4, $HAND V2 in headings), then continue."
+HT5="$TMP/hook-transcript-281.jsonl"
+jq -nc --arg t "Plan for Q4 2026, open: $QMARK Q12, T5 and V2" \
+    '{type:"assistant",message:{role:"assistant",content:[{type:"text",text:$t}]}}' > "$HT5"
+hook5() { # prompt -> full hook output (the transcript knows Q4, Q12, T5, V2)
+    jq -nc --arg p "$1" --arg c "$PROJ" --arg t "$HT5" '{session_id:"sid-r",prompt:$p,cwd:$c,transcript_path:$t}' \
+        | "$HOOK" 2>/dev/null
+}
+codes5() { # hook output -> codes named in the hint
+    printf '%s' "$1" | jq -r '.hookSpecificOutput.additionalContext' 2>/dev/null \
+        | sed -n 's/^\[credo\] This prompt answers \(.*\)\. Before.*/\1/p' | grep -oE '(^|, )[TQV][0-9]+' \
+        | grep -oE '[TQV][0-9]+' | tr '\n' ' ' | sed 's/ $//'
+}
+rm -f "$CD/code-answers"
+check "hook #281: pasted reminder -> no hint" "" "$(hook5 "<pasted_content id=\"1\">$REM</pasted_content>")"
+check "hook #281: pasted reminder with blank lines -> no hint" "" \
+    "$(hook5 $'\n  '"<pasted_content id=\"1\">"$'\n'"$REM"$'\n'"</pasted_content>"$'\n')"
+check "hook #281: typed reminder -> no hint" "" "$(hook5 "$REM")"
+check "hook #281: unclosed reminder paste -> no hint" "" "$(hook5 "<pasted_content id=\"1\">$REM")"
+check "hook #281: a reminder makes no code-answers entry" "no" "$([ -s "$CD/code-answers" ] && echo yes || echo no)"
+check "hook #281: self-restart prompt -> no hint" "" "$(hook5 '[credo-self-restart] resumed, open: Q12 a')"
+check "hook #281: autonomy wake -> no hint" "" "$(hook5 '[CREDO-AUTONOMY-WAKE] continue with Q12 a')"
+check "hook #281: harness notice -> no hint" "" "$(hook5 '[Cross-session delivery notice] Q12 a')"
+check "hook #281: pasted credo hint -> no hint" "" \
+    "$(hook5 '<pasted_content id="2">[credo] This prompt answers Q12 (class none). Before you act</pasted_content>')"
+check "hook #281: owner answer pasted still fires" "Q12" "$(codes5 "$(hook5 '<pasted_content id="3">Q12 a</pasted_content>')")"
+check "hook #281: owner answer typed still fires" "Q12" "$(codes5 "$(hook5 'Q12 a')")"
+check "hook #281: a marker inside owner text does not hide the answer" "Q12" \
+    "$(codes5 "$(hook5 'Q12 a, as the [credo-reminder] said')")"
+rm -f "$CD/code-answers"
+OUT="$(hook5 "<pasted_content id=\"1\">$REM</pasted_content>"$'\nQ12 a')"
+check "hook #281: reminder paste plus owner answer -> only the owner code" "Q12" "$(codes5 "$OUT")"
+check "hook #281: only the owner code is recorded" "Q12" "$(cut -f3 "$CD/code-answers" | paste -sd ' ')"
+hasnt "hook #281: the recorded prompt drops the reminder" "[credo-reminder]" "$(cut -f4 "$CD/code-answers")"
+
+# the check: credo's texts in code-answers (entries from before the fix) and in the log
+{
+    printf '%s\t%s\t%s\t%s\n' "2026-03-10T12:00" "s" "Q4" "<pasted_content id=\"1\">$REM"
+    printf '%s\t%s\t%s\t%s\n' "2026-03-10T12:01" "s" "Q44" "[credo-reminder] Check yourself, e.g. $QMARK Q44, then continue"
+    printf '%s\t%s\t%s\t%s\n' "2026-03-10T12:02" "s" "Q45" "<pasted_content id=\"1\">[credo-reminder] see Q45</pasted_content> Q45 b"
+    printf '%s\t%s\t%s\t%s\n' "2026-03-10T12:03" "s" "Q46" "<pasted_content id=\"1\">[credo-reminder] see Q46</pasted_content> ok"
+    printf '%s\t%s\t%s\t%s\n' "2026-03-10T12:04" "s" "Q49" "q49 ja"
+} > "$CD/code-answers"
+cat >> "$CD/process/requirements/2026-03-10.md" <<EOF
+
+## 12:10 - reminder pasted
+### User (verbatim)
+> <pasted_content id="3">
+> $REM
+> </pasted_content>
+> Q48 a
+
+## 12:15 - reminder quoted inline
+Owner: "$REM"
+
+## 12:20 - a credo hint quoted as owner words
+### User (verbatim)
+> [credo] This prompt answers Q47 (class none). Before you act on it, Q47 a
+EOF
+"$CODE_NEXT" register Q47 --target none 2>/dev/null
+run check --all --no-locate
+hasnt "check #281: a pasted reminder in code-answers is no answer" "gap Q4 " "$OUT"
+hasnt "check #281: a typed reminder in code-answers is no answer" "gap Q44" "$OUT"
+has "check #281: owner answer after a reminder paste counts" "gap Q45" "$OUT"
+hasnt "check #281: a code only inside the reminder paste is no answer" "gap Q46" "$OUT"
+has "check #281: lower case owner answer still counts" "gap Q49" "$OUT"
+hasnt "check #281: reminder example T5 in the log is no answer" "gap T5 " "$OUT"
+hasnt "check #281: reminder example V2 in the log is no answer" "gap V2 " "$OUT"
+has "check #281: owner answer below a pasted reminder in the log counts" "gap Q48" "$OUT"
+hasnt "check #281: a registry code inside a credo hint in the log is no answer" "Q47" "$OUT"
+
+# locate: a pasted reminder in a transcript is no owner text
+jq -nc --arg p "<pasted_content id=\"1\">$REM</pasted_content>" \
+    '{type:"user",timestamp:"2026-03-10T12:00:00Z",message:{content:$p}}' > "$TDIR/s281.jsonl"
+run locate --code Q4
+has "locate #281: the pasted reminder is found" "s281.jsonl:1" "$OUT"
+hasnt "locate #281: a pasted reminder is no owner text" "owner $TDIR/s281.jsonl" "$OUT"
+
 echo "test-credo-decision-check: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
