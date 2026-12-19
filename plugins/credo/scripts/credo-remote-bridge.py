@@ -356,8 +356,17 @@ FED_BACKOFF = (2, 5, 10, 30, 60, 120, 300)
 FED_POSTS_KEEP = 500         # pc: outcomes of session posts to mailbox chats remembered
 POST_WAIT = 10               # seconds `post` waits for the outcome of a post to a mailbox chat
 # item #238: one name per chat across pc and mailbox, read receipts
-FED_CAPS = ("links", "receipts", "wakes", "retract", "expiry")   # understood beyond #234
-#                                                         (#250: retract, #253: expiry)
+FED_CAPS = ("links", "receipts", "wakes", "retract", "expiry", "agent_fwd")
+#            understood beyond #234 (#250: retract, #253: expiry, #290: agent_fwd)
+# item #290: a message a mailbox chat sends to an agent's identity on the mailbox is also
+# delivered to that agent's conversation on the pc while the pc syncs; read on one side, it
+# is hidden on the other
+FWD_CAP = "agent_fwd"
+FWD_STATES = ("queued", "delivered")   # mailbox: the pc holds (or gets) the copy
+FWD_IDS_MAX = 100            # message ids per fwd_read entry
+FWD_RESULT_WAIT = 600        # seconds a forward the pc took may stay unanswered; then it is
+#                              read on the mailbox again (never hidden for good)
+WAKE_WHY_FWD = "forwarded to the pc, which wakes the agent there"
 LINK_CODE_TTL = 600          # seconds a link code stays valid (one use)
 LINK_CODE_RE = re.compile(r"[0-9A-Z]{4}-[0-9A-Z]{4}\Z")
 LINK_WAIT = 10               # seconds rename waits for the other bridge to confirm a link
@@ -1811,6 +1820,17 @@ class Replies(object):
         #                         for a chat on the mailbox (item #234)
         self.pushed_upto = None  # pc: () -> highest seq pushed to the mailbox (#253: a reply
         #                          for a mailbox chat above it counts as unread)
+        self.fwd_live = None    # mailbox: () -> does the pc sync now? (#290, held)
+
+    def held(self, i):
+        """#290: an item its reader does not get here: read on the other bridge (read_on), or
+        (mailbox) forwarded to the agent's conversation on the pc while the pc syncs. A held
+        item is never marked seen, so it shows again once the pc stops syncing."""
+        if i.get("read_on"):
+            return True
+        f = i.get("fwd")
+        return isinstance(f, dict) and f.get("state") in FWD_STATES \
+            and self.fwd_live is not None and bool(self.fwd_live())
 
     def _added(self, item):
         if self.on_added:
@@ -1866,7 +1886,7 @@ class Replies(object):
     def is_unread(self, i):
         """An item its recipient has not fetched yet and still can (#253): it never expires
         by age alone."""
-        if i.get("fetched") or i.get("retracted") or i.get("taken_by"):
+        if i.get("fetched") or i.get("retracted") or i.get("taken_by") or i.get("read_on"):
             return False
         g = self.recipient(i)
         if g is None:
@@ -1930,6 +1950,12 @@ class Replies(object):
         "before" (nothing reached the recipient)."""
         for i, why in drop:
             g = self.recipient(i)
+            if i.get("fwd_from"):
+                # #290: a forwarded copy; the original stays on the mailbox, which counts it
+                # and tells its sender when it drops that one
+                audit("unread_expired", reason=why, message_id=i.get("message_id"),
+                      kind=i.get("kind"), forwarded_copy=True)
+                continue
             fed = isinstance(g, str) and g.startswith(FED_OWNER)
             # a mailbox chat (pc, unpushed answer) reads on the mailbox, not here: no count
             if i.get("kind") not in NOTICE_KINDS and not fed:
@@ -2052,12 +2078,15 @@ class Replies(object):
             except Exception as exc:
                 log("wake record failed: %s" % exc_label(exc))
 
-    def add_peer(self, owner, sender, text, sender_key=None, item_id=None, at=None):
+    def add_peer(self, owner, sender, text, sender_key=None, item_id=None, at=None, fwd=None,
+                 fwd_from=None):
         """A message from one remote identity to another (item #230): kind message, owned
         by the target, never stamped (it is not from the owner's sessions); stamp marker
         lines are defanged so a forwarded signed block can never pass for an order.
         sender_key: the local sender's identity key (#250, only it may retract the item);
-        item_id: the id the sender was told (a relay keeps the other bridge's id)."""
+        item_id: the id the sender was told (a relay keeps the other bridge's id).
+        #290 fwd (mailbox): the agent the item is forwarded for (held here from the start,
+        so it wakes nobody here); fwd_from (pc): the bridge the original stays on."""
         text = mask_pair_codes(text)[:MAX_TEXT]
         for marker, safe in STAMP_DEFANG:
             text = text.replace(marker, safe)
@@ -2078,12 +2107,17 @@ class Replies(object):
                     else time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
             if sender_key:
                 item["sender_key"] = sender_key
+            if fwd:
+                item["fwd"] = {"agent": fwd, "state": "queued", "t": time.time()}
+            if fwd_from:
+                item["fwd_from"] = fwd_from
             self.items.append(item)
             self._save()
             waiting = self.waiters
             self.cond.notify_all()
         audit("peer_message_queued", length=len(text), sender=sender.get("handle"),
-              target=identity_handle(owner), via=sender.get("via"))
+              target=identity_handle(owner), via=sender.get("via"),
+              forwarded=True if fwd else None)
         self._wake(item, waiting)
         self._added(item)
         return item
@@ -2329,7 +2363,8 @@ class Replies(object):
             seen = set(c.get("seen", []))
             out = []
             for i in self.items:
-                if i["seq"] <= base or i["seq"] in seen or i.get("retracted"):
+                if i["seq"] <= base or i["seq"] in seen or i.get("retracted") \
+                        or self.held(i):
                     continue
                 if allowed is not None and not i.get("from_peer") and i["session"] \
                         and i["session"] not in allowed:
@@ -2366,6 +2401,8 @@ class Replies(object):
                 irt = i.get("in_reply_to")
                 if in_reply_to and irt != in_reply_to:
                     continue
+                if self.held(i):
+                    continue   # #290: read on (or forwarded to) the other bridge
                 if not self.visible(i, who, holders, single):
                     continue
                 if skip_ack and i.get("kind") == "ack":
@@ -4167,6 +4204,7 @@ class Bridge(object):
         self.fed = MailboxFed(self) if is_mailbox() else PcFed(self)
         if is_mailbox():
             _FED["mailbox"] = self.fed
+            self.replies.fwd_live = self.fwd_live   # #290
         self.replies.on_added = self.fed.on_added
         if not is_mailbox():
             self.replies.fed_post = self.fed.queue_post
@@ -4433,7 +4471,10 @@ class Bridge(object):
 
     def wake_for(self, item):
         """Wake the agent only for items it owns (or addressed to it by name) and only when
-        that identity is not already waiting in wait_replies."""
+        that identity is not already waiting in wait_replies. Never for an item held here
+        (#290: forwarded to the pc, which wakes the agent there)."""
+        if self.replies.held(item):
+            return False
         owner = self.item_owner(item)
         if item.get("to") and not owner:
             return not self.replies.waiters
@@ -4467,6 +4508,10 @@ class Bridge(object):
 
     def wake_why(self, item):
         """Why wake_for did not wake for an item (#242: `post` prints it)."""
+        if self.replies.held(item):
+            if item.get("read_on"):
+                return "the agent already read it on the %s" % item["read_on"]
+            return WAKE_WHY_FWD
         owner = self.item_owner(item)
         if isinstance(owner, str) and owner.startswith(FED_OWNER):
             return "the reply goes to the mailbox, which wakes the chat there"
@@ -4774,12 +4819,257 @@ class Bridge(object):
         if peer == who["key"]:
             return tool_error(ERR_INVALID_ARGUMENT, "that is this conversation itself")
         target = self.who_key(peer)
-        item = self.replies.add_peer(peer, self.me(who), text, sender_key=who["key"])
+        fwd = self.fwd_agent(peer)
+        item = self.replies.add_peer(peer, self.me(who), text, sender_key=who["key"], fwd=fwd)
+        if fwd and not self.fwd_queue(item, fwd, fresh=True):
+            fwd = None
         audit("send_peer", identity=who["handle"], target=target["handle"], length=len(text))
         res = {"delivered": True, "message_id": item["message_id"],
                "peer": target["canonical"], "handle": target["handle"]}
-        res.update(polled_info(self.identities.get(peer).get("polled")))
+        if fwd:
+            res["forwarded"] = "pc"
+            res["note"] = ("forwarded to %s's conversation on the pc (it reads it there; read "
+                           "receipts and retract work as usual)" % fwd)
+        else:
+            res.update(polled_info(self.identities.get(peer).get("polled")))
         return text_result(res)
+
+    # agent forwarding (#290) ------------------------------------------------------------
+    def fwd_live(self):
+        """Mailbox: the pc syncs now and takes forwards (else a forwarded item is read here)."""
+        return is_mailbox() and self.fed.pc_online() and self.fed.can(FWD_CAP)
+
+    def fwd_agent(self, owner):
+        """Mailbox: the agent a message for identity `owner` is forwarded for - the agent
+        that identity is bound to, while the pc syncs, takes forwards and that conversation
+        is not waiting in wait_replies here right now; else None."""
+        if not owner or not self.fwd_live() or self.waiting.get(owner):
+            return None
+        agent = self.identities.agent_of(owner)
+        return agent if agent and any(a["name"] == agent for a in agents()) else None
+
+    def fwd_row(self, item):
+        """The sender row an agent_fwd carries: the item's from_peer as the mailbox recorded
+        it (names, kind, platform, handle and the sender's own agent binding)."""
+        fp = item.get("from_peer") if isinstance(item.get("from_peer"), dict) else {}
+        row = dict((k, fp[k]) for k in ("name", "display_name", "kind", "platform", "handle")
+                   if fp.get(k))
+        k = item.get("sender_key")
+        row["label"] = (self.identities.label(k) if k and self.identities.get(k) else None) \
+            or fp.get("display_name") or "remote chat"
+        if isinstance(fp.get("agent"), str) and fp["agent"]:
+            row["agent"] = fp["agent"]
+        return row
+
+    def fwd_queue(self, item, agent, fresh=False):
+        """Mailbox: queue the forward of one item (held as queued from now on). A full queue
+        leaves it here (state local; fresh: it was held from the start, so it wakes now).
+        True when queued."""
+        r = self.replies
+        with r.cond:
+            if item.get("fetched") or item.get("retracted") or item not in r.items:
+                return False
+            item["fwd"] = dict(item.get("fwd") or {}, agent=agent, state="queued",
+                               t=time.time())
+            item["fwd"].pop("shown", None)
+            r._save()
+        e = self.fed.queue({"type": "agent_fwd", "fid": item["message_id"], "agent": agent,
+                            "from": self.fwd_row(item), "text": item.get("text") or "",
+                            "at": item.get("at")})
+        if e is not None:
+            audit("agent_forwarded", message_id=item["message_id"], agent=agent)
+            return True
+        self.fwd_release(item["message_id"], "local", wake=fresh)
+        return False
+
+    def fwd_release(self, fid, state, wake=True):
+        """Mailbox: a forward that did not (or will not) reach the pc - the item is read here
+        again like any other (state local or refused); wake: trigger its wake now, when
+        nobody fetched it yet."""
+        r = self.replies
+        with r.cond:
+            item = next((i for i in r.items if i.get("message_id") == fid
+                         and isinstance(i.get("fwd"), dict)), None)
+            if item is None or item["fwd"].get("state") not in FWD_STATES:
+                return False
+            item["fwd"]["state"] = state
+            r._save()
+            r.cond.notify_all()
+            unread = r.is_unread(item)
+            waiting = r.waiters
+        audit("agent_forward_released", message_id=fid, state=state)
+        if wake and unread:
+            r._wake(item, waiting)
+        return True
+
+    def fwd_sweep(self):
+        """Mailbox (housekeeping): items of an agent-bound identity that wait unread while
+        the pc syncs are forwarded (also those that arrived while it was off); forwarded ones
+        show here again, with a wake, once the pc stops syncing (#290). A forward the pc took
+        but never answered within FWD_RESULT_WAIT is read here again (never hidden for
+        good; at worst the agent sees it on both connectors)."""
+        if not is_mailbox():
+            return 0
+        r = self.replies
+        online = self.fwd_live()
+        show, cands, stale = [], [], []
+        now = time.time()
+        with r.cond:
+            changed = False
+            for i in r.items:
+                if i.get("kind") != "message" or not i.get("sender_key") \
+                        or not i.get("owner") or not r.is_unread(i):
+                    continue
+                f = i.get("fwd") if isinstance(i.get("fwd"), dict) else None
+                st = f.get("state") if f else None
+                if st == "queued" and now - float(f.get("t") or 0) > FWD_RESULT_WAIT:
+                    stale.append((i["message_id"], bool(f.get("shown"))))
+                if st in FWD_STATES:
+                    if not online and not f.get("shown"):
+                        f["shown"] = True
+                        show.append(i)
+                        changed = True
+                    elif online and f.get("shown"):
+                        f.pop("shown")
+                        changed = True
+                elif online and st in (None, "local"):
+                    cands.append(i)
+            if changed:
+                r._save()
+            waiting = r.waiters
+        for i in show:
+            audit("agent_forward_shown", message_id=i["message_id"], reason="pc offline")
+            r._wake(i, waiting)
+        for fid, woken in stale:
+            if not self.fed.queued(fid):   # the pc took it (still queued: the queue TTL rules)
+                woken = woken or any(i["message_id"] == fid for i in show)
+                self.fwd_release(fid, "local", wake=not woken)
+        n = 0
+        for i in cands:
+            agent = self.fwd_agent(i["owner"])
+            if agent and self.fwd_queue(i, agent):
+                n += 1
+        return n
+
+    def apply_agent_fwd(self, m):
+        """Pc: a mailbox chat's message for an agent's identity on the mailbox (#290). It goes
+        to the conversation bound to that agent here, under the same id and sender (via
+        mailbox), never stamped; the mailbox hears whether it got there (fwd_result)."""
+        fid, agent, text = m.get("fid"), m.get("agent"), m.get("text")
+        sender = fed_clean_peer(m.get("from"))
+        if sender is None or not isinstance(text, str) or not text.strip() \
+                or not isinstance(agent, str):
+            audit("agent_forward_dropped", message_id=fid)
+            return False
+        if self.retracted_before(fid, ("fed_handle", sender["handle"])):
+            return True   # its sender retracted it before it arrived here
+        holder = self.identities.holder(agent) \
+            if any(a["name"] == agent for a in agents()) else None
+        res = {"type": "fwd_result", "fid": secrets.token_hex(8), "target": fid}
+        with self.replies.cond:
+            known = next((i for i in self.replies.items if i.get("message_id") == fid), None)
+        if known is not None and known.get("fwd_from"):
+            self.fed.queue(dict(res, state="delivered"))
+            return True   # a repeat: delivered before
+        if holder is None or known is not None:
+            self.fed.queue(dict(res, state="refused",
+                                reason="no conversation of the agent on the pc"
+                                if holder is None else "message id taken"))
+            audit("agent_forward_refused", message_id=fid, agent=agent[:40])
+            return True
+        fp = fed_from_peer(sender, "mailbox")
+        frm = m.get("from") if isinstance(m.get("from"), dict) else {}
+        sa = frm.get("agent")
+        if isinstance(sa, str) and any(a["name"] == sa for a in agents()):
+            # the sender's own binding, as this side's config defines that agent (#284 kept;
+            # a name this side does not configure is dropped, never trusted)
+            fp["agent"] = sa
+            ak = agent_by_name(sa)["kind"]
+            if ak:
+                fp["agent_kind"] = ak
+        self.replies.add_peer(holder, fp, text[:MAX_TEXT], item_id=fid, at=m.get("at"),
+                              fwd_from="mailbox")
+        self.fed.queue(dict(res, state="delivered"))
+        return True
+
+    def apply_fwd_result(self, it):
+        """Mailbox: the pc's outcome of a forward - delivered (held here while the pc syncs)
+        or refused (read here like any other item, woken now)."""
+        fid, state = it.get("target"), it.get("state")
+        if not isinstance(fid, str) or not MSG_ID_RE.match(fid) \
+                or state not in ("delivered", "refused"):
+            return False
+        if state == "refused":
+            self.fwd_release(fid, "refused")
+            return True
+        r = self.replies
+        with r.cond:
+            for i in r.items:
+                f = i.get("fwd")
+                if i.get("message_id") == fid and isinstance(f, dict) \
+                        and f.get("state") == "queued":
+                    f["state"] = "delivered"
+                    r._save()
+        return True
+
+    def fwd_read_out(self, items):
+        """The caller just fetched `items`: forwarded ones (mailbox: still held for the pc;
+        pc: copies of a mailbox item) are hidden on the other bridge (fwd_read). A forward
+        no sync carried yet is taken back instead."""
+        if not self.fed.can(FWD_CAP):
+            return
+        ids = []
+        for i in items:
+            if i.get("redelivered"):
+                continue
+            if is_mailbox():
+                f = i.get("fwd")
+                if not isinstance(f, dict) or f.get("state") not in FWD_STATES:
+                    continue
+                if f.get("state") == "queued" and \
+                        self.fed.withdraw(i["message_id"], only_unsent=True) == "unsent":
+                    self.fwd_release(i["message_id"], "local", wake=False)
+                    continue
+            elif not i.get("fwd_from"):
+                continue
+            ids.append(i["message_id"])
+        for n in range(0, len(ids), FWD_IDS_MAX):
+            self.fed.queue({"type": "fwd_read", "fid": secrets.token_hex(8),
+                            "ids": ids[n:n + FWD_IDS_MAX]})
+
+    def apply_fwd_read(self, it):
+        """The other bridge's reader fetched these forwarded items there: hidden here for
+        good (read_on), no second read receipt; an agent with nothing left to read here has
+        its outstanding wake settled."""
+        ids = it.get("ids")
+        if not isinstance(ids, list):
+            return False
+        want = set(x for x in ids[:FWD_IDS_MAX] if isinstance(x, str) and MSG_ID_RE.match(x))
+        other = "pc" if is_mailbox() else "mailbox"
+        r = self.replies
+        owners = set()
+        with r.cond:
+            for i in r.items:
+                if i.get("message_id") not in want or i.get("read_on"):
+                    continue
+                if not (i.get("fwd") if is_mailbox() else i.get("fwd_from")):
+                    continue
+                i["read_on"] = other
+                i["rcpt"] = True
+                if i.get("owner"):
+                    owners.add(i["owner"])
+            if owners:
+                r._save()
+                r.cond.notify_all()
+        for o in owners:
+            agent = self.identities.agent_of(o)
+            if not agent:
+                continue
+            left = [i for i in self.unread_items(self.who_key(o))
+                    if i.get("kind") not in NOTICE_KINDS]
+            if not left and self.wake.fetched(agent):
+                audit("wake_settled", agent=agent, reason="read on the %s" % other)
+        return True
 
     def linked_fed_row(self, key):
         """Pc: the mailbox row of the chat `key` is linked with, while the mailbox is
@@ -4975,6 +5265,10 @@ class Bridge(object):
             out.append(r)
         if items:
             self.send_receipts(who, items)
+            try:
+                self.fwd_read_out(items)   # #290: hidden on the other bridge now
+            except Exception as exc:
+                log("fwd_read failed: %s" % exc_label(exc))
         audit("wait_replies", client=who["client"][:6], identity=who["handle"], count=len(out))
         res = {"replies": out, "cursor": self.replies.seq}
         # #253: what a cap dropped unread for this chat, once
@@ -6001,6 +6295,13 @@ class Bridge(object):
                         # leaves everything as it was, so a retry still finds it)
                         out = {"forward": {"session": item.get("session")}, "sent": sent,
                                "acked": item["seq"] <= self.fed.pushed_seq, "drop": True}
+                elif is_mailbox() and isinstance(item.get("fwd"), dict) \
+                        and item["fwd"].get("state") in FWD_STATES \
+                        and not item.get("fetched") and item.get("sender_key"):
+                    # #290: forwarded to the agent on the pc and not read here: the pc
+                    # decides (before, or after with a notice where the agent read it)
+                    out = {"fwd": identity_handle(item["sender_key"]), "sent": sent,
+                           "acked": item["fwd"].get("state") == "delivered"}
                 elif item.get("fetched"):
                     item["retracted"] = iso_now()
                     item["text"] = ""   # never served again; no text kept for it
@@ -6017,6 +6318,12 @@ class Bridge(object):
                 out = {"rec": dict(rec), "sent": rec.get("at")}
             else:
                 out = {"post": dict(meta), "sent": meta.get("at")}
+        # #290: a pc copy of a mailbox item retracted here (its sender's linked identity):
+        # the original on the mailbox is hidden for good, so it never shows there later
+        mirror = held is not None and bool(held.get("fwd_from")) and not fed \
+            and ("state" in out or notice)
+        if mirror and self.fed.can(FWD_CAP):
+            self.fed.queue({"type": "fwd_read", "fid": secrets.token_hex(8), "ids": [target]})
         if notice:
             self.replies.add_notice(notice[1], retract_notice_chat(
                 target, out["sent"], superseded_by),
@@ -6027,6 +6334,8 @@ class Bridge(object):
         if "state" in out:
             audit("retracted", message_id=target, state=out["state"])
             return out
+        if "fwd" in out:
+            return self._retract_fwd(target, req, superseded_by, out, cli)
         if "forward" in out:
             res = self._retract_forward(target, req, superseded_by, out["forward"], out["sent"],
                                         cli, out["acked"])
@@ -6066,6 +6375,26 @@ class Bridge(object):
         by = rec.get("by") or ""
         return self._retract_queued(target, req, superseded_by, rec.get("at"), cli,
                                     {"from_handle": identity_handle(by)})
+
+    def _retract_fwd(self, target, req, superseded_by, out, cli):
+        """Mailbox (#290): retract an item forwarded to the agent on the pc and not read
+        here. A forward no sync carried yet is taken back (before); else the retraction
+        follows it to the pc and the item leaves this side once the retraction is queued."""
+        r = self.replies
+        if self.fed.withdraw(target, only_unsent=True) == "unsent":
+            with r.cond:
+                r.items = [i for i in r.items if i.get("message_id") != target]
+                self._retract_mark(target, req, "before", sent=out["sent"], sup=superseded_by,
+                                   cli=cli)
+            audit("retracted", message_id=target, state="before")
+            return {"state": "before", "sent": out["sent"]}
+        res = self._retract_forward(target, req, superseded_by, {"from_handle": out["fwd"]},
+                                    out["sent"], cli, out["acked"])
+        if res["state"] == "forwarded":
+            with r.cond:
+                r.items = [i for i in r.items if i.get("message_id") != target]
+                r._save()
+        return res
 
     def _retract_queued(self, target, req, superseded_by, sent, cli, who):
         """A message that went into the federation queue: take it back while no sync carried
@@ -7251,6 +7580,7 @@ def housekeeping_loop(srv):
             sweep_pairing(srv.bridge.store)
             if is_mailbox():
                 srv.bridge.fed.expire()
+                srv.bridge.fwd_sweep()         # #290: agent items to and from the pc
             if n % 30 == 0:
                 srv.bridge.retention_sweep()   # #253: recipients gone for good
             srv.bridge.drain_expiries()        # #253: senders of items dropped unread
@@ -7284,6 +7614,11 @@ def housekeeping_loop(srv):
 # not fetched, else a notice; an unknown id leaves a tombstone that keeps it out), answered by
 # {fid, type: "retract_result", req: <fid of the retract>, target, state: before | after |
 # refused, delivered_at?}.
+# #290 (cap "agent_fwd"): the mailbox sends {fid, type: "agent_fwd", agent, from, text, at}
+# for a mailbox chat's message to an agent-bound identity there (fid = the message id); the
+# pc stores it for the conversation bound to that agent and answers {fid, type:
+# "fwd_result", target, state: delivered | refused, reason?}. {fid, type: "fwd_read", ids}
+# (both ways) says the reader fetched those forwarded items on the sending side.
 # ---------------------------------------------------------------------------
 def fed_class(entry):
     """The queue class of a federation entry; each class has its own cap (queue_max):
@@ -7291,7 +7626,8 @@ def fed_class(entry):
     t = entry.get("type") if isinstance(entry, dict) else None
     if t == "post":
         return "post"
-    if t in ("receipt", "link", "link_result", "retract", "retract_result", "expiry"):
+    if t in ("receipt", "link", "link_result", "retract", "retract_result", "expiry",
+             "fwd_result", "fwd_read"):
         return "ctl"
     return "msg"
 
@@ -7701,6 +8037,11 @@ class MailboxFed(object):
             self.cond.notify_all()
         return entry
 
+    def queued(self, fid):
+        """#290: is an entry with this id still in the queue for the pc?"""
+        with self.cond:
+            return any(e.get("fid") == fid for e in self.outbox)
+
     def withdraw(self, fid, only_unsent=False):
         """#250: take a queued message back. "unsent": no sync call got it yet (removed);
         "sent": a sync answer carried it (it may be on the pc; removed unless only_unsent,
@@ -7726,6 +8067,10 @@ class MailboxFed(object):
             self.outbox = [e for e in self.outbox if float(e.get("t") or 0) >= cut]
             self._save()
         for e in old:
+            if e.get("type") == "agent_fwd":
+                # #290: the original is still here; it is read here like any other now
+                self.bridge.fwd_release(e.get("fid"), "local")
+                continue
             fed_expired_error(self.bridge, e, "the pc")
         return len(old)
 
@@ -7862,6 +8207,10 @@ class MailboxFed(object):
             return self.bridge.apply_retract_result(it)
         if it.get("type") == "expiry":
             return self.bridge.apply_expiry(it)
+        if it.get("type") == "fwd_result":
+            return self.bridge.apply_fwd_result(it)   # #290
+        if it.get("type") == "fwd_read":
+            return self.bridge.apply_fwd_read(it)
         if it.get("type") != "reply":
             return False
         if self.bridge.retracted_before(it.get("fid"), ("fed_session", it.get("session"))):
@@ -7944,7 +8293,7 @@ POST_KEYS = ("fid", "type", "to_handle", "from", "session", "kind", "at")
 # every field an exchange item or message may carry (#238 added link, link_result, receipt)
 FED_ITEM_KEYS = ("fid", "type", "to_handle", "from", "session", "kind", "at", "text", "code",
                  "req", "ok", "reason", "link", "receipts", "target", "from_handle",
-                 "superseded_by", "state", "delivered_at", "recipient")
+                 "superseded_by", "state", "delivered_at", "recipient", "agent", "ids")
 POST_FINAL = ("delivered", "dropped", "full", "expired", "retracted")
 
 
@@ -8403,6 +8752,10 @@ class PcFed(object):
             return self.bridge.apply_retract_result(m)
         if m.get("type") == "expiry":
             return self.bridge.apply_expiry(m)
+        if m.get("type") == "agent_fwd":
+            return self.bridge.apply_agent_fwd(m)   # #290
+        if m.get("type") == "fwd_read":
+            return self.bridge.apply_fwd_read(m)
         if m.get("type") != "session":
             return False
         sid, text, fid = m.get("session"), m.get("text"), m["fid"]
