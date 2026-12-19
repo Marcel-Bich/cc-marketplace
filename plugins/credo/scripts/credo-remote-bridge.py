@@ -4884,7 +4884,8 @@ class Bridge(object):
 
     def fwd_release(self, fid, state, wake=True):
         """Mailbox: a forward that did not (or will not) reach the pc - the item is read here
-        again like any other (state local or refused); wake: trigger its wake now, when
+        again like any other (state local: forwarded again once the pc syncs; refused or
+        unanswered: kept here for good); wake: trigger its wake now, when
         nobody fetched it yet."""
         r = self.replies
         with r.cond:
@@ -4943,7 +4944,8 @@ class Bridge(object):
         for fid, woken in stale:
             if not self.fed.queued(fid):   # the pc took it (still queued: the queue TTL rules)
                 woken = woken or any(i["message_id"] == fid for i in show)
-                self.fwd_release(fid, "local", wake=not woken)
+                # unanswered, not local: never forwarded (and hidden) again by a later sweep
+                self.fwd_release(fid, "unanswered", wake=not woken)
         n = 0
         for i in cands:
             agent = self.fwd_agent(i["owner"])

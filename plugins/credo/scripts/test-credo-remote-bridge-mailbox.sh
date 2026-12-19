@@ -2488,6 +2488,15 @@ if role == "mailbox":
     br.fwd_sweep()
     p("lost_released", "%s,%s,%s" % (item(m8)["fwd"]["state"], m8 in wakes,
                                      "to nova 290 lost" in texts("conv-nova")))
+    # (audit) a released unanswered forward is not forwarded (hidden) again by a later sweep
+    r = tool("conv-alpha", "send_message", {"session": "Nova", "text": "to nova 290 lost2"})
+    m9 = r["message_id"]
+    br.fed.exchange({"epoch": br.fed.epoch, "since": br.fed.seq, "caps": list(b.FED_CAPS)}, 0)
+    br.fwd_sweep()
+    item(m9)["fwd"]["t"] = time.time() - b.FWD_RESULT_WAIT - 5
+    br.fwd_sweep(); br.fwd_sweep()
+    p("lost_stays", "%s,%s" % (item(m9)["fwd"]["state"] not in b.FWD_STATES,
+                               "to nova 290 lost2" in texts("conv-nova")))
     # a pc that stops taking forwards (older credo again): held items are read here
     r = tool("conv-alpha", "send_message", {"session": "Nova", "text": "to nova 290 downgrade"})
     br.fed.pc_caps = [c for c in b.FED_CAPS if c != b.FWD_CAP]
@@ -2609,7 +2618,7 @@ for role in pc mailbox; do
                 "waiting_here=None" "read_here=True,True,True,True" "read_here_state=local,delivered" \
                 "ret_unsent=before,True,False" "ret_forwarded=forwarded,True,True" "ret_read_here=after,True" \
                 "robin_row=Robin,True" "full=None,local,True" "ttl=local,True,True" \
-                "lost_waits=queued,False" "lost_released=local,True,True" "downgrade=True"; do
+                "lost_waits=queued,False" "lost_released=unanswered,True,True" "lost_stays=True,True" "downgrade=True"; do
             has "290 mailbox unit $want" "$want" "$U290"
         done
     fi
