@@ -1022,7 +1022,9 @@ and needs his approval):
 
 To update the mailbox to a new credo version, run `mailbox-setup <folder> --force` on the
 pc, copy the whole `credo/` folder to the device again (with its hidden `.claude-plugin`
-folder), then on the device `docker compose up -d --build` AND `docker compose restart
+folder; never copy only the scripts that changed - a new credo version may add modules,
+and the bridge refuses to start, naming the missing file, when one it imports is not
+there; `status` shows it as `modules:   MISSING ...`), then on the device `docker compose up -d --build` AND `docker compose restart
 bridge`. The scripts are a read-only mount, not part of the image. When only the scripts
 changed, `up -d --build` sees nothing to rebuild and the running bridge keeps the old code
 until the restart. A changed `compose.yaml` needs `docker compose up -d`, which re-creates

@@ -115,10 +115,115 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-import credo_detach as detach  # noqa: E402
-import credo_lock  # noqa: E402
-import credo_profiles as profiles  # noqa: E402
-import credo_session_name as session_name  # noqa: E402
+
+# ---------------------------------------------------------------------------
+# #285 module check: the local credo modules this script and the scripts it loads lazily
+# import, computed from their import statements (no hand-kept list). A partial copy of the
+# scripts (one changed file copied instead of the whole credo/ folder) refuses to start
+# with the missing file named instead of failing later in a loop.
+# ---------------------------------------------------------------------------
+MODULE_UPDATE_RULE = ("copy the whole credo/ folder (never single changed scripts; a new "
+                      "credo version may add modules), then restart the bridge")
+_IMPORT_RE = re.compile(r"^([ \t]*)(?:import[ \t]+(credo_\w+)|from[ \t]+(credo_\w+)[ \t]+import\b)",
+                        re.M)
+_OPTIONAL_RE = re.compile(r"except\b.*\b(ImportError|ModuleNotFoundError)\b")
+_LAZY_RE = re.compile(r"spec_from_file_location\((.{0,300})", re.S)
+_SCRIPT_RE = re.compile(r"[\"'](credo-[A-Za-z0-9-]+\.py)[\"']")
+
+
+def _scan_imports(text):
+    """(required credo_* modules, lazily loaded credo-*.py scripts) of one source text. An
+    import inside a try whose handler catches ImportError counts as optional."""
+    lines = text.splitlines()
+    mods = []
+    for m in _IMPORT_RE.finditer(text):
+        name, ind = m.group(2) or m.group(3), len(m.group(1).expandtabs())
+        i = text.count("\n", 0, m.start()) + 1
+        optional = False
+        if ind:
+            for ln in lines[i:]:
+                if not ln.strip() or len(ln) - len(ln.lstrip()) >= ind:
+                    continue
+                optional = bool(_OPTIONAL_RE.match(ln.strip()))
+                break
+        if not optional and name not in mods:
+            mods.append(name)
+    scripts = []
+    for m in _LAZY_RE.finditer(text):
+        s = _SCRIPT_RE.search(m.group(1))
+        if s and s.group(1) not in scripts:
+            scripts.append(s.group(1))
+    return mods, scripts
+
+
+def required_files(here=None, entry=None):
+    """Every local file this script needs: the credo_*.py modules it imports, the
+    credo-*.py scripts it loads lazily and, transitively, what those import and load."""
+    here = here or HERE
+    todo = [entry or os.path.basename(os.path.abspath(__file__))]
+    seen, out = set(todo), []
+    while todo:
+        fn = todo.pop(0)
+        try:
+            with open(os.path.join(here, fn), encoding="utf-8", errors="replace") as fh:
+                mods, scripts = _scan_imports(fh.read())
+        except OSError:
+            continue
+        for f in ["%s.py" % m for m in mods] + scripts:
+            if f not in seen:
+                seen.add(f)
+                out.append(f)
+                todo.append(f)
+    return out
+
+
+def module_problems(here=None):
+    """["<file> (missing)" | "<file> (not importable: <error>)"] for the files
+    required_files() lists; empty when all are there. Imports the credo_* modules (the
+    bridge needs them anyway); the lazily loaded scripts are only checked for presence."""
+    here = here or HERE
+    bad = []
+    for fn in required_files(here):
+        if not os.path.isfile(os.path.join(here, fn)):
+            bad.append("%s (missing)" % fn)
+            continue
+        mod = fn[:-3]
+        if not mod.startswith("credo_") or mod in sys.modules:
+            continue
+        try:
+            importlib.import_module(mod)
+        except Exception as exc:   # SyntaxError, ImportError of a further module, ...
+            bad.append("%s (not importable: %s)" % (fn, type(exc).__name__))
+    return bad
+
+
+def module_problem_text(bad):
+    return ("credo remote bridge: needed credo module(s) missing next to %s: %s. The scripts "
+            "copy is incomplete; %s." % (HERE, ", ".join(bad), MODULE_UPDATE_RULE))
+
+
+def exc_label(exc):
+    """The exception's type for a log line; a missing credo module also names its file and
+    the update rule (#285), so the log says what to do instead of a bare
+    ModuleNotFoundError."""
+    name = getattr(exc, "name", None) if isinstance(exc, ImportError) else None
+    if isinstance(name, str) and name.startswith("credo_"):
+        return "%s (%s.py missing or not importable; %s)" % (
+            type(exc).__name__, name, MODULE_UPDATE_RULE)
+    return type(exc).__name__
+
+
+try:
+    import credo_detach as detach  # noqa: E402
+    import credo_lock  # noqa: E402
+    import credo_profiles as profiles  # noqa: E402
+    import credo_session_name as session_name  # noqa: E402
+except Exception:
+    _bad = module_problems()
+    if not _bad:
+        raise
+    sys.stderr.write(module_problem_text(_bad) + "\n")
+    sys.exit(2)
 
 DEFAULT_PORT = 48620
 ACCESS_TTL = 3600
@@ -1702,7 +1807,7 @@ class Replies(object):
             try:
                 self.on_added(item)
             except Exception as exc:
-                log("on_added failed: %s" % type(exc).__name__)
+                log("on_added failed: %s" % exc_label(exc))
 
     def _stamp_to(self, msg_id, to, owner=None):
         """The agent a stamped item is for: the post target, else the agent of the identity
@@ -1925,7 +2030,7 @@ class Replies(object):
             try:
                 res = self.on_queued()
             except Exception as exc:
-                log("wake failed: %s" % type(exc).__name__)
+                log("wake failed: %s" % exc_label(exc))
                 res = {"state": "failed"}
         elif self.wake_ready is not None and not self.wake_ready():
             res = {"state": "none", "reason": "no wake channel set up"}
@@ -1935,7 +2040,7 @@ class Replies(object):
             try:
                 wake_record(item["message_id"], res)
             except Exception as exc:
-                log("wake record failed: %s" % type(exc).__name__)
+                log("wake record failed: %s" % exc_label(exc))
 
     def add_peer(self, owner, sender, text, sender_key=None, item_id=None, at=None):
         """A message from one remote identity to another (item #230): kind message, owned
@@ -2101,7 +2206,7 @@ class Replies(object):
                         self.retract_req(sess, tgt, req, sup if isinstance(sup, str)
                                          and MSG_ID_RE.match(sup) else None)
                     except Exception as exc:
-                        log("retract failed: %s" % type(exc).__name__)
+                        log("retract failed: %s" % exc_label(exc))
                     n += 1
                 continue
             if not isinstance(sess, str) or not SID_RE.match(sess) or not isinstance(text, str):
@@ -3303,7 +3408,7 @@ class PublicPath(object):
         try:
             write_json(self.path, d)
         except OSError as exc:
-            log("public path state not written: %s" % type(exc).__name__)
+            log("public path state not written: %s" % exc_label(exc))
 
 
 def public_path_line(d):
@@ -3944,7 +4049,7 @@ class Bridge(object):
             if is_mailbox():
                 self.reconcile_agents()
         except Exception as exc:
-            log("agent reconcile failed: %s" % type(exc).__name__)
+            log("agent reconcile failed: %s" % exc_label(exc))
 
     def mcp_session_new(self, client, info):
         sid = secrets.token_urlsafe(16)
@@ -4518,7 +4623,7 @@ class Bridge(object):
                 pl.inject(row["socket"], from_name, body, None, target=sid)
                 ok = True
             except Exception as exc:
-                log("send to lan mirror failed: %s" % type(exc).__name__)
+                log("send to lan mirror failed: %s" % exc_label(exc))
                 ok = False
         if ok and seen:
             self.receipts_shown(sid, seen)
@@ -4722,7 +4827,7 @@ class Bridge(object):
                 return self.name_required(who)
             return self.decorate(who, name, fn(self, who, args), args)
         except Exception as exc:
-            log("tool %s failed: %s" % (name, type(exc).__name__))
+            log("tool %s failed: %s" % (name, exc_label(exc)))
             return tool_error(ERR_INTERNAL, "bridge internal error; try again later")
 
     def decorate(self, who, name, res, args=None):
@@ -5299,7 +5404,7 @@ class Bridge(object):
                 elif not is_mailbox():
                     self.notice_receipts(dest, reader_label(reader), lines, more)
             except Exception as exc:
-                log("receipt failed: %s" % type(exc).__name__)
+                log("receipt failed: %s" % exc_label(exc))
 
     def apply_receipt(self, it):
         """A read receipt from the other bridge (type receipt): for one of this bridge's
@@ -5389,7 +5494,7 @@ class Bridge(object):
             try:
                 n += 1 if self.expiry_notice(rec) else 0
             except Exception as exc:
-                log("expiry notice failed: %s" % type(exc).__name__)
+                log("expiry notice failed: %s" % exc_label(exc))
         return n
 
     def expiry_notice(self, rec):
@@ -6412,7 +6517,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             resp = self.bridge.mcp(client, req, self.caller_ctx(client, req))
         except Exception as exc:
-            log("mcp request failed: %s" % type(exc).__name__)
+            log("mcp request failed: %s" % exc_label(exc))
             resp = rpc_error(req.get("id") if isinstance(req.get("id"), (str, int)) else None,
                              -32603, "internal error")
         issued = None
@@ -6649,7 +6754,7 @@ class Server(ThreadingHTTPServer):
             conn.settimeout(Handler.timeout)
             self.RequestHandlerClass(conn, (ip, client_address[1], verified), self)
         except Exception as exc:
-            log("connection failed: %s" % type(exc).__name__)
+            log("connection failed: %s" % exc_label(exc))
         finally:
             self.unwatch(sock)
             self.unwatch(conn)
@@ -6900,7 +7005,7 @@ def housekeeping_loop(srv):
             if n % 300 == 0:
                 rotate_log(sp("bridge.log"))
         except Exception as exc:
-            log("housekeeping failed: %s" % type(exc).__name__)
+            log("housekeeping failed: %s" % exc_label(exc))
 
 
 # ---------------------------------------------------------------------------
@@ -7441,7 +7546,7 @@ class MailboxFed(object):
                     if not ok:
                         self.bridge.note_undelivered(it)   # #250: a retraction says before
             except Exception as exc:
-                log("fed apply failed: %s" % type(exc).__name__)
+                log("fed apply failed: %s" % exc_label(exc))
                 ok = False
             if ok and clean_wake(it.get("_wake")):
                 wakes[it["fid"]] = clean_wake(it["_wake"])
@@ -7827,7 +7932,7 @@ class PcFed(object):
                     "was not delivered: %s. Nothing reached the chat; post it again if it is "
                     "still needed." % (name, at, why))
             except Exception as exc:
-                log("post notice failed: %s" % type(exc).__name__)
+                log("post notice failed: %s" % exc_label(exc))
 
     def build(self):
         """(request, highest reply seq covered, relay fids sent). Batches are limited by
@@ -7997,7 +8102,7 @@ class PcFed(object):
                     if not self.apply_message(m):
                         self.bridge.note_undelivered(m)   # #250: a retraction says before
                 except Exception as exc:
-                    log("federation: applying a message failed: %s" % type(exc).__name__)
+                    log("federation: applying a message failed: %s" % exc_label(exc))
 
     def check_links(self, rows):
         """A link whose mailbox chat the mailbox no longer lists for LINK_MISS_MAX syncs in
@@ -8089,7 +8194,7 @@ class PcFed(object):
 
     def failed(self, exc):
         """Record a failed sync; the seconds to wait before the next try (backoff)."""
-        why = str(exc) if isinstance(exc, FedHTTPError) else type(exc).__name__
+        why = str(exc) if isinstance(exc, FedHTTPError) else exc_label(exc)
         with self.lock:
             self.fails += 1
             first = self.fails == 1
@@ -8234,7 +8339,7 @@ class FedHandler(BaseHTTPRequestHandler):
         try:
             resp = fed.exchange(req, wait)
         except Exception as exc:
-            log("fed exchange failed: %s" % type(exc).__name__)
+            log("fed exchange failed: %s" % exc_label(exc))
             return self._send(500)
         self._send(200, resp)
 
@@ -8335,6 +8440,10 @@ def funnel_off(port):
 
 
 def run_serve(args):
+    bad = module_problems()
+    if bad:
+        log(module_problem_text(bad) + " Not serving.")
+        return 2
     ensure_dirs()
     rotate_log(sp("bridge.log"))
     port = args.port or bridge_port()
@@ -8557,6 +8666,9 @@ def run_status(_args):
     print(public_path_line(read_json(sp("public-path.json"), {})))
     print_mtu_check()
     print("federation: %s" % fed_status_line())
+    bad = module_problems()
+    print("modules:   %s" % ("MISSING %s - %s" % (", ".join(bad), MODULE_UPDATE_RULE)
+                             if bad else "ok"))
     if not is_mailbox():
         items = read_receipts()["items"]
         print("receipts:  %d stored, %d not shown to their session yet (receipts --all)"
@@ -9976,7 +10088,9 @@ Steps (nothing here touched any device yet):
 
 Updating the mailbox later (a new credo version):
    run mailbox-setup <folder> --force on the pc, copy the whole credo/ folder to the device
-   again (with its hidden .claude-plugin folder), then there
+   again (with its hidden .claude-plugin folder; never only the scripts that changed: a
+   new credo version may add modules, and the bridge refuses to start when one it imports
+   is missing), then there
      docker compose up -d --build
      docker compose restart bridge
    The scripts are a read-only mount, so up -d --build alone keeps the old code running when
@@ -9987,7 +10101,8 @@ Updating the mailbox later (a new credo version):
 """
 
 MAILBOX_UPDATE = ("run mailbox-setup <folder> --force on the pc, copy the whole credo/ "
-                  "folder to the device again (with its hidden .claude-plugin folder), then "
+                  "folder to the device again (with its hidden .claude-plugin folder; never "
+                  "only the changed scripts, a new version may add modules), then "
                   "there docker compose up -d --build and docker compose restart bridge (the "
                   "scripts are a read-only mount, so up -d --build alone keeps the old code "
                   "running when only the scripts changed)")
