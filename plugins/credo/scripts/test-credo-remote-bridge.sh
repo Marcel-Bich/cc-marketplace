@@ -1824,6 +1824,74 @@ has "287 rotate send went out" "sign-rotate --send: the stamp rule went to Robin
 has "287 rotate send names the trust gap" "does not trust yet" "$ROUT"
 check "287 send unexposed session refused" 2 "$(CREDO_REMOTE_BRIDGE_DIR="$ST" CREDO_REMOTE_BRIDGE_CONFIG_JSON='{"sessions":["other"],"agents":[{"name":"Nova"}]}' python3 "$BRIDGE" sign-setup --send --session "$SID" >/dev/null; echo $?)"
 
+# --- #289: agent-setup, one user-agnostic setup text per agent (wake automation, task text) ------
+S289="$TMP/state-289"
+cp -r "$ST" "$S289"
+printf '{}\n' > "$S289/wake-agents.json"
+printf '{}\n' > "$S289/fed-link.json"
+flat289() { tr '\n' ' ' | tr -s ' '; }
+a289() { CREDO_REMOTE_BRIDGE_DIR="$S289" CREDO_REMOTE_BRIDGE_CONFIG_JSON="$STCFG2" python3 "$BRIDGE" "$@"; }
+# no wake channel, no mailbox: placeholder channel, pc step only
+O289="$(a289 agent-setup --agent Robin)"
+check "289 setup rc" 0 "$?"
+O289="$(flat289 <<<"$O289")"
+has "289 header names the agent" 'credo setup for the agent "Robin"' "$O289"
+has "289 no channel: names the setup command" "wake setup --agent Robin" "$O289"
+has "289 automation type" "GitHub trigger" "$O289"
+has "289 trigger comments" "new comments" "$O289"
+has "289 comment is only a signal" "only a wake signal" "$O289"
+has "289 task fetch without filter" "wait_replies on the pc connector without cursor, session, in_reply_to or any other filter" "$O289"
+hasnt "289 no mailbox step without a link" "mailbox connector" "$O289"
+has "289 notices never answered" "ack, receipt, retracted or expired" "$O289"
+has "289 redelivered never answered" '"redelivered": true' "$O289"
+has "289 reply on the same connector" "on the connector it came on" "$O289"
+has "289 reply once or end" "Nothing to answer: end the run" "$O289"
+has "289 stamp rule pointer" "sign-setup --agent Robin" "$O289"
+has "289 autonomous wording" "always your own requests" "$O289"
+hasnt "289 autonomous: no own-request prefix" "[own request]" "$O289"
+has "289 recognition sentence" 'call rename with "Robin"' "$O289"
+has "289 acceptance test session to agent" 'post --to Robin "ping <unique>"' "$O289"
+has "289 acceptance test agent to session" "Agent -> session" "$O289"
+has "289 persistent instructions url" "https://chatgpt.com/settings/personalization?instructions=dot" "$O289"
+hasnt "289 no unexpanded placeholder" "%(" "$O289"
+# the owner's agent: own-request prefix instead of the autonomous wording
+N289="$(a289 agent-setup --agent Nova)"
+has "289 owner agent own-request prefix" '"[own request]"' "$N289"
+hasnt "289 owner agent no autonomous wording" "always your own requests" "$N289"
+check "289 unknown agent refused" 2 "$(a289 agent-setup --agent Nobody >/dev/null; echo $?)"
+# --send without a wake channel: nothing sent (the agent could not apply the text)
+X289="$(a289 agent-setup --agent Robin --send --session "$SID")"
+check "289 send without channel rc" 2 "$?"
+has "289 send without channel refused" "agent-setup --send: Robin has no wake channel" "$X289"
+hasnt "289 send without channel nothing queued" "post: queued" "$X289"
+# with its own wake channel and a linked mailbox: both connectors on every run
+printf '{"Robin": {"repo": "alice/credo-wake-robin", "pr": 3}}\n' > "$S289/wake-agents.json"
+printf '{"url": "https://mbox-1.example.ts.net:8443"}\n' > "$S289/fed-link.json"
+M289R="$(a289 agent-setup --agent Robin)"
+M289="$(flat289 <<<"$M289R")"
+has "289 own channel in trigger" "alice/credo-wake-robin PR #3" "$M289"
+has "289 mailbox step" "Then call wait_replies the same way on the mailbox connector" "$M289"
+has "289 mailbox step every run" "also when step 1 returned nothing or failed" "$M289"
+has "289 empty fetch says nothing" "An empty fetch on one connector says nothing about the other" "$M289"
+has "289 mailbox acceptance test" "mailbox" "$(sed -n '/^D\./,$p' <<<"$M289R")"
+check "289 text passes the plain filter unchanged" "$M289R" \
+    "$(jq -n -c --arg t "$M289R" '{event:{type:"x",text:$t}}' | jq -c -f "$HERE/../hooks/credo-remote-mirror-redact.jq" | jq -r .text)"
+Y289="$(a289 agent-setup --agent Robin --send --session "$SID")"
+check "289 send rc" 0 "$?"
+has "289 send queued for the agent" "post: queued for Robin" "$Y289"
+has "289 send wake line" "post: wake:" "$Y289"
+has "289 send summary" "agent-setup --send: the setup text went to Robin" "$Y289"
+SENT289="$(jq -r .text "$(ls -t "$S289"/inbox/*.json | head -n 1)" | flat289)"
+has "289 sent text asks to apply it" "persistent instructions" "$SENT289"
+has "289 sent text has the task text" "An empty fetch on one connector says nothing about the other" "$SENT289"
+has "289 sent text has the channel" "alice/credo-wake-robin PR #3" "$SENT289"
+hasnt "289 sent text nothing masked" "***" "$SENT289"
+# masking would change the text (a token-shaped repo name): nothing sent
+printf '{"Robin": {"repo": "alice/ghp_Zx9q7Lm2Wv8Rt4Kp1Yh6Nb3Jc5Fd0Gs8aB", "pr": 3}}\n' > "$S289/wake-agents.json"
+Z289="$(a289 agent-setup --agent Robin --send --session "$SID")"
+check "289 send masked rc" 2 "$?"
+has "289 send masked refused" "masking would change the setup text; nothing sent" "$Z289"
+
 cat > "$TMP/stamp.py" <<'EOF'
 import importlib.util, json, os, re, subprocess, sys
 spec = importlib.util.spec_from_file_location("rb", sys.argv[1])

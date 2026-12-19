@@ -2,7 +2,7 @@
 description: credo - Connect a cloud agent (e.g. ChatGPT) to your Claude Code sessions as a peer (remote bridge, MCP over Tailscale Funnel)
 arguments:
   - name: action
-    description: setup | start | stop | status (default) | revoke | info | sign-setup [--agent <name>] [--send] | sign-rotate | agent [list|resolve <words>] | wake [setup|off|status|test] [--agent <name>] [--repo <owner>/<name> [--pr <n>]] | import-state <file> (pair is run by the user himself)
+    description: setup | start | stop | status (default) | revoke | info | sign-setup [--agent <name>] [--send] | sign-rotate | agent-setup [--agent <name>] [--send] | agent [list|resolve <words>] | wake [setup|off|status|test] [--agent <name>] [--repo <owner>/<name> [--pr <n>]] | import-state <file> (pair is run by the user himself)
     required: false
 allowed-tools:
   - Bash(${CLAUDE_PLUGIN_ROOT}/scripts/credo-remote-bridge.py:*)
@@ -691,6 +691,21 @@ steps and the paste text the script prints in English.
   into the user's language; the key lines and the verify command stay verbatim. `--send`
   also posts the rule to the agent with the request to store it (no masking of the public
   parts; the output says whether it was queued and woken).
+- `agent-setup [--agent <name>] [--send [--session <id>]]`: print the complete setup text for
+  one agent (#289): A the wake automation (event automation with the GitHub trigger, new
+  comments on that agent's own wake PR; the comment is only a signal), B the exact task text
+  of that automation, C the persistent-instruction points (standing instruction of
+  `info --agent`, stamp rule of `sign-setup`, own-request prefix or the `as_owner: false`
+  wording, how the conversation is recognised) and D an acceptance test (a fresh unique ping
+  each way, plus the mailbox path when one is linked). The task text fetches with
+  `wait_replies` without cursor, session or filter, short timeout; with a linked mailbox it
+  fetches BOTH connectors on every run (an empty fetch on one says nothing about the other:
+  a message that lies only on the mailbox is never seen through the pc connector), answers
+  through the connector the message came on, never answers ack, receipt, retracted, expired
+  or redelivered items, and answers once or ends the run. Show it translated into the user's
+  language (commands, names and the PR stay verbatim). `--send` posts it to the agent with
+  wake and the request to apply it; refused when the agent has no wake channel yet or when
+  masking would change the text. Refused in the mailbox role.
 - `wake setup|off|status|test [--agent <name>]`: the optional wake channel, one per agent
   (below); `wake setup --repo <owner>/<name> [--pr <n>]` uses an existing private repo.
 - `receipts [--session <id> | --all] [--limit N]`: the silent read receipts for sessions
@@ -784,6 +799,10 @@ Never in autonomous mode. Steps:
    masks secret-like text as `***` BEFORE signing (no sign of tampering; only the verify
    result counts). Also show the one-line grant he gives each Claude Code session that works
    with the agent.
+10. Agent setup check: run `agent-setup --agent <name>` and walk the user through parts A-D
+    (or deliver it with `--send` once the wake channel exists), then run its acceptance test.
+    Run it again for every further agent and after `mailbox-link`, which adds the mailbox
+    fetch to the task text.
 
 ## Wake channel
 
