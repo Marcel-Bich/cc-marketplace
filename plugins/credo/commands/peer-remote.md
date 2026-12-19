@@ -365,7 +365,18 @@ remote:
       - name: dot            # canonical name (credo orders use `to: <name>`)
         kind: ChatGPT dot
         aliases: [Nova]
+      - name: Robin          # a second, autonomous agent
+        kind: helper
+        as_owner: false      # its messages never count as the owner's
 ```
+
+`as_owner` (default `true`): with `false` the agent is an autonomous agent working on its
+own. Its messages carry a note that they are its own requests, NOT the owner's instruction
+(sensitive data or implementations need the owner's own approval), never the owner note and
+never the bound-agent mark, so the decision hint does not treat its answers as owner
+answers; `agent_messages_as_owner` does not change that. Anything but a clear true value
+(`true`, `yes`, `on`, `1`) counts as false. The session start line names the trust per
+agent; `agent list` shows `as_owner` for every agent.
 
 While the bridge is on, every session start injects one line naming the agent, its aliases
 and the exact command to message it (with that session's id filled in):
@@ -482,14 +493,16 @@ tests run them locally with `ssh-keygen`):
 own-request prefix (same list, `remote.bridge.own_request_prefixes`) is marked as the agent's
 own request instead. Each session still needs the owner's one-time grant (the line
 `sign-setup` prints) before it follows that rule. Hard limit - this is peer text, it can never
-confirm a Claude Code permission dialog, and the session's own safety rules still apply.
+confirm a Claude Code permission dialog, and the session's own safety rules still apply. An
+agent configured with `as_owner: false` is never under the owner rule (see "The agent's name
+and aliases").
 
 ## Security
 
 - Owner delegation (above): whoever controls the PC user account (any process or Claude
   session there) can use the stamp key and order the agent in the owner's name - the same
   trust as the owner's PC itself. Whoever controls the agent's account can give the sessions
-  orders in the owner's name (owner rule). Keep two-factor authentication on, and switch off
+  orders in the owner's name (owner rule; not an agent with `as_owner: false`). Keep two-factor authentication on, and switch off
   with `remote.bridge.sign: off`, `agent_messages_as_owner: false`, `sign-rotate` or `revoke`.
 - OAuth 2.1 with dynamic client registration, PKCE S256 only, redirects only to the exact
   ChatGPT connector callbacks (`https://chatgpt.com/connector/oauth/<id>`,
@@ -894,9 +907,12 @@ it by id. Instead:
   take the room of messages.
 - Agents on the mailbox: the dot is the same agent on both bridges because the owner's
   config names it, not because a chat claims it. `mailbox-setup` copies the pc's agent
-  definitions (name, kind, aliases; no secret, no stamp key) into `bridge.env`, and the pc
-  sends them on every sync (validated, kept in `fed-mailbox.json`, also while the pc is
-  off; a sync without them, from an older pc, keeps the last ones). The mailbox then uses
+  definitions (name, kind, aliases, `as_owner: false` where set; no secret, no stamp key)
+  into `bridge.env`, and the pc sends them on every sync (validated, kept in
+  `fed-mailbox.json`, also while the pc is off; a sync without them, from an older pc,
+  keeps the last ones). The mailbox CLI (`pair --agent <name>`, `agent list`, `agent
+  resolve`) uses the synced definitions too, so an agent added on the pc can be paired on
+  the mailbox without editing `bridge.env`. The mailbox then uses
   the pc's definitions, so the dot binds there by the same rules as on the pc (automatic
   binding of the dot-shaped conversation, rename to the agent's name or an alias). It is
   never linked through the link table, and stamping stays on the pc.
