@@ -455,7 +455,10 @@ material, see above); if masking would still change the rule, nothing is sent. B
 post is itself stamped and stamp markers inside a stamped text are defanged, the rule spells
 the marker lines there as `[5 dashes]BEGIN CREDO ORDER[5 dashes]` and says to store them
 with the real hyphens. The output carries the `post:` lines (queued, wake outcome, last
-poll) and a final `sign-setup --send:` line naming the message id.
+poll) and a final `sign-setup --send:` line naming the message id. After `sign-rotate` the
+post is stamped with the new key, which the agent's stored rule does not trust yet (a
+rule-following agent treats it as not from the owner); `sign-rotate --send` says so, and the
+owner confirms the new rule to the agent himself or pastes it.
 
 For an agent with `as_owner: false` (an autonomous agent, #284) both texts state the truth
 instead of the owner rule: the paste text tells the agent that its messages to the

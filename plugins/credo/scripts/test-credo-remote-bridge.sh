@@ -1818,6 +1818,10 @@ hasnt "287 sent text no literal marker" "-----BEGIN CREDO ORDER-----" "$SENT287"
 check "287 sent text only the two explanatory ***" 2 "$(grep -o '\*\*\*' <<<"$SENT287" | wc -l)"
 has "287 sent text autonomous direction" "always your own" "$SENT287"
 hasnt "287 sent text no session grant" "One-time grant" "$SENT287"
+cp -r "$ST" "$TMP/state-rot287"
+ROUT="$(CREDO_REMOTE_BRIDGE_DIR="$TMP/state-rot287" CREDO_REMOTE_BRIDGE_CONFIG_JSON="$STCFG2" python3 "$BRIDGE" sign-rotate --agent Robin --send --session "$SID")"
+has "287 rotate send went out" "sign-rotate --send: the stamp rule went to Robin" "$ROUT"
+has "287 rotate send names the trust gap" "does not trust yet" "$ROUT"
 check "287 send unexposed session refused" 2 "$(CREDO_REMOTE_BRIDGE_DIR="$ST" CREDO_REMOTE_BRIDGE_CONFIG_JSON='{"sessions":["other"],"agents":[{"name":"Nova"}]}' python3 "$BRIDGE" sign-setup --send --session "$SID" >/dev/null; echo $?)"
 
 cat > "$TMP/stamp.py" <<'EOF'

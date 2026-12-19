@@ -9151,6 +9151,10 @@ def send_sign_text(args, agent):
     text = SIGN_SEND_INTRO % {"dashes": SIGN_SEND_DASHES} + sign_rule_text(agent, send=True)
     masked = redact_text(mask_pair_codes(text), known_peer_names(),
                          display=known_display_names())
+    if masked is None:
+        print("%s --send: masking failed, nothing sent (paste the text above instead)"
+              % args.cmd)
+        return 2
     if masked != text:
         print("%s --send: masking would change the rule text; nothing sent (paste the text "
               "above instead)" % args.cmd)
@@ -9161,6 +9165,12 @@ def send_sign_text(args, agent):
     if rc == 0:
         print("%s --send: the stamp rule went to %s (msg %s); it should confirm that it "
               "stored it" % (args.cmd, agent, getattr(pa, "sent_id", None) or "?"))
+        if args.cmd == "sign-rotate":
+            # the post carries the new key's stamp, which the agent's stored rule does not
+            # trust yet: a rule-following agent treats it as "not from me"
+            print("sign-rotate --send: note - the post is stamped with the new key, which "
+                  "the agent's stored rule does not trust yet; confirm the new rule to the "
+                  "agent yourself (or paste the text above)")
     else:
         print("%s --send: the stamp rule was not sent to %s" % (args.cmd, agent))
     return rc
