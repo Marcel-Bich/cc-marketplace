@@ -3989,13 +3989,15 @@ class Bridge(object):
     def release_owner_binding(self, key):
         """#284: a conversation of a client paired for an autonomous agent never holds an
         owner agent's binding (one bound before the client was paired for that agent, or
-        before the agent got as_owner false): the binding goes, the owner's dot binds anew."""
+        before the agent got as_owner false), nor another autonomous agent's: the binding
+        goes, the owner's dot binds anew."""
         reg = self.identities
+        own = self.client_autonomous(reg.get(key).get("client") or key)
+        if not own:
+            return
         with reg.lock:
             agent = reg.agent_of(key)
-            client = reg.get(key).get("client") or key
-            if not agent or not agent_as_owner(agent_by_name(agent)) \
-                    or not self.client_autonomous(client):
+            if not agent or agent == own:
                 return
             reg.bindings.pop(agent, None)
             e = reg.ids.get(key) or {}
@@ -4043,7 +4045,10 @@ class Bridge(object):
         of a client paired for an autonomous agent (#284) binds only to that agent, never
         to the owner's dot."""
         reg = self.identities
-        agent = self.client_autonomous(reg.get(key).get("client") or key) or dot_agent()
+        own = self.client_autonomous(reg.get(key).get("client") or key)
+        if own and not any(a["name"] == own for a in agents()):
+            return   # its agent is no longer configured: no binding at all
+        agent = own or dot_agent()
         with reg.lock:
             if not agent or reg.holder(agent) or reg.agent_of(key):
                 return
@@ -4292,14 +4297,14 @@ class Bridge(object):
             return tool_error(ERR_INVALID_ARGUMENT, "this call carries no conversation id; "
                                                     "rename works only inside a conversation")
         agent = rename_agent(name)
-        if agent and who.get("autonomous") and agent != who["autonomous"] \
-                and agent_as_owner(agent_by_name(agent)):
+        if agent and who.get("autonomous") and agent != who["autonomous"]:
+            # never another agent's binding: not the owner's, not another autonomous one's
             audit("identity_rename_refused", identity=who["handle"], agent=agent,
                   reason="autonomous client")
             return tool_error(ERR_INVALID_ARGUMENT, "this connection was paired for the "
                                                     "agent %s, which works on its own; it "
-                                                    "cannot take the name of the owner's "
-                                                    "agent %s" % (who["autonomous"], agent))
+                                                    "cannot take the name of the agent %s"
+                              % (who["autonomous"], agent))
         if who["legacy"] and agent is None:
             return tool_error(ERR_INVALID_ARGUMENT, "this connection sends no conversation id; "
                                                     "it keeps the name of its agent")
@@ -4675,12 +4680,27 @@ class Bridge(object):
     def client_autonomous(self, client):
         """#284: the autonomous agent (as_owner false) an OAuth client was paired for, else
         None. Every conversation of such a client speaks for that agent, never for the
-        owner. A paired name that is no longer configured counts as None (as before)."""
-        name = (self.store.clients.get(client) or {}).get("agent")
-        for a in agents() if name else []:
+        owner. The client record remembers it ("autonomous"), so a client whose agent was
+        later removed or renamed in the config stays autonomous (fail-safe); a paired name
+        that is not configured and never was autonomous counts as None (as before). Setting
+        the agent back to as_owner true clears the mark."""
+        c = self.store.clients.get(client) or {}
+        name = c.get("agent")
+        if not name:
+            return None
+        for a in agents():
             if a["name"] == name:
-                return None if agent_as_owner(a) else name
-        return None
+                auto = not agent_as_owner(a)
+                if auto != bool(c.get("autonomous")):
+                    with self.store.tx():
+                        e = self.store.clients.get(client)
+                        if e is not None:
+                            if auto:
+                                e["autonomous"] = True
+                            else:
+                                e.pop("autonomous", None)
+                return name if auto else None
+        return name if c.get("autonomous") else None
 
     def client_created(self, client):
         """Creation time of an OAuth client (registration or import), or None."""
@@ -6282,6 +6302,8 @@ class Handler(BaseHTTPRequestHandler):
                 store.drop_clients(others)
                 if cid in store.clients:
                     store.clients[cid]["agent"] = win.get("agent") or agents()[0]["name"]
+                    if not agent_as_owner(agent_by_name(store.clients[cid]["agent"])):
+                        store.clients[cid]["autonomous"] = True   # #284, kept if renamed
             else:
                 per = win.setdefault("client_tries", {})
                 per[cid] = int(per.get(cid, 0)) + 1

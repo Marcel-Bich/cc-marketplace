@@ -379,17 +379,21 @@ answers; `agent_messages_as_owner` does not change that. Anything but a clear tr
 agent; `agent list` shows `as_owner` for every agent.
 
 The trust follows the connection the owner paired, not the chat's name: pair the autonomous
-agent's connector with `pair --agent Robin` (on the pc or the mailbox). Every conversation of
-that connector is then Robin's, renamed or not: its messages get the autonomous agent's
-note, it can never `rename` to an owner agent's name or alias (refused, the owner's binding
-stays), a dot-shaped conversation of it binds automatically only to Robin (never to the
-owner's dot, which `dot_agent` never picks among `as_owner: false` agents), a binding to an
-owner agent it held before is dropped on its next call, and it never reads the posts or
-stamped orders meant for the owner's agent or chats. A connector paired for an agent name
-that is no longer configured keeps the behaviour of a plain connection (a chat of it is
-under the owner rule). One exception: a connection from before conversation ids (no
-`openai/session`) whose paired agent name is no longer configured is not an owner agent
-any more; it gets the autonomous agent's note (fail-safe).
+agent's connector with `pair --agent Robin` (on the pc or the mailbox). Every conversation
+of that connector is then Robin's, renamed or not: its messages get the autonomous
+agent's note, it can never `rename` to an owner agent's or another agent's name or alias
+(refused, the owner's binding stays), a dot-shaped conversation of it binds automatically
+only to Robin (never to the owner's dot, which `dot_agent` never picks among
+`as_owner: false` agents), a binding to another agent it held before is dropped on its
+next call,
+and it never reads the posts or stamped orders meant for the owner's agent or chats. The
+connector stays the autonomous agent's when that agent is later removed from the config
+or renamed (no binding then); only setting its `as_owner` back to `true` makes it a
+plain connection again. Any other connector paired for an agent name that is no longer
+configured keeps the behaviour of a plain connection (a chat of it is under the owner
+rule). One exception: a connection from before conversation ids (no `openai/session`)
+whose paired agent name is no longer configured is not an owner agent any more; it gets
+the autonomous agent's note (fail-safe).
 
 While the bridge is on, every session start injects one line naming the agent, its aliases
 and the exact command to message it (with that session's id filled in):

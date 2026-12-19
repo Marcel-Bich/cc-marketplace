@@ -3492,9 +3492,10 @@ rb.exposed_sessions = lambda: [{"name": "acme-task", "session": sid, "status": "
                                 "kind": "local", "caption": ""}]
 got = []
 br.inject = lambda row, label, body, msg_id=None: got.append(body) or True
-br.store.clients["cli-own"] = {"agent": "Nova"}
-br.store.clients["cli-rob"] = {"agent": "Robin"}
-br.store.clients["cli-old"] = {"agent": "Gone"}
+with br.store.tx():
+    br.store.clients["cli-own"] = {"agent": "Nova"}
+    br.store.clients["cli-rob"] = {"agent": "Robin"}
+    br.store.clients["cli-old"] = {"agent": "Gone"}
 def call(cl, ctx, tool, args=None):
     return br.call_tool(cl, tool, args or {}, ctx)["structuredContent"]
 def chat(conv):
@@ -3559,13 +3560,33 @@ ok("stale paired name: not autonomous", br.client_autonomous("cli-old") is None)
 ok("stale paired name: chat as before", trust(send("cli-old", chat("o-chat"), "old")) == (True, False, False))
 ok("owner client chat unchanged", trust(send("cli-own", chat("own-chat"), "own")) == (True, False, False))
 ok("owner dot: owner note and mark", trust(send("cli-own", dot("d-own2"), "dotmsg"))[:2] == (True, True))
+# re-audit: never another autonomous agent's binding either, and the client stays
+# autonomous when its agent is removed or renamed in the config (fail-safe)
+AG3 = AG + [{"name": "Zed", "kind": "worker", "aliases": [], "as_owner": False}]
+os.environ["CREDO_REMOTE_BRIDGE_CONFIG_JSON"] = json.dumps({"sessions": "all", "agents": AG3})
+rb.config(refresh=True)
+r = call("cli-rob", chat("r-zed"), "rename", {"name": "Zed"})
+ok("rename to another autonomous agent refused", r.get("code") == "invalid_argument" and br.identities.holder("Zed") is None)
+ok("autonomous mark kept on the client record", br.store.clients["cli-rob"].get("autonomous") is True)
+os.environ["CREDO_REMOTE_BRIDGE_CONFIG_JSON"] = json.dumps({"sessions": "all", "agents": AG[:1]})
+rb.config(refresh=True)
+br.reconcile_agents()
+ok("agent removed: client still autonomous", br.client_autonomous("cli-rob") == "Robin")
+ok("agent removed: chat gets the agent note only", trust(send("cli-rob", chat("r-gone"), "gone")) == (False, False, True))
+r = call("cli-rob", chat("r-gone"), "rename", {"name": "Nova"})
+ok("agent removed: rename to Nova still refused", r.get("code") == "invalid_argument" and br.identities.holder("Nova") == owner_key)
+call("cli-rob", dot("r-gone-dot"), "list_sessions")
+ok("agent removed: no automatic binding", br.identities.holder("Nova") == owner_key)
+os.environ["CREDO_REMOTE_BRIDGE_CONFIG_JSON"] = json.dumps({"sessions": "all", "agents": [AG[0], dict(AG[1], as_owner=True)]})
+rb.config(refresh=True)
+ok("as_owner set back to true clears the mark", br.client_autonomous("cli-rob") is None and "autonomous" not in br.store.clients["cli-rob"])
 print("\n".join(out))
 EOF
 U284B="$(CREDO_REMOTE_BRIDGE_DIR="$TMP/state-u284b" python3 "$TMP/unit284b.py" "$BRIDGE" "$SID" 2>"$TMP/u284b.err")"
 for ln in $U284B; do
     case "$ln" in ok_*) pass=$((pass + 1)) ;; *) fail=$((fail + 1)); echo "FAIL: unit284b $ln" ;; esac
 done
-check "unit284b count" 25 "$(printf '%s\n' $U284B | grep -c '^ok_')"
+check "unit284b count" 32 "$(printf '%s\n' $U284B | grep -c '^ok_')"
 grep -q Traceback "$TMP/u284b.err" && { echo "unit284b stderr:"; head -n 30 "$TMP/u284b.err"; }
 
 # HTTP level: _meta / header / clientInfo reach the identity, labels in the frames
