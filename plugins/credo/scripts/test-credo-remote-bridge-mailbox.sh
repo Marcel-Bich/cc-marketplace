@@ -258,6 +258,88 @@ check "compose: both containers read-only" 2 "$(grep -c 'read_only: true' "$MD/c
 check "compose: both containers drop all capabilities" 2 "$(grep -c -- '- ALL' "$MD/compose.yaml")"
 has "compose: bridge mounts the socket read-only" "./ts-sock:/var/run/tailscale:ro" "$CMP"
 has "compose: names the residual risk" "RESIDUAL RISK" "$CMP"
+
+# --- 2b. #285 module check: a partial scripts copy refuses to start -----------------------
+MCST="$TMP/modcheck-state"
+mkdir -p "$MCST"
+MCCFG="{\"sessions\": \"all\", \"role\": \"mailbox\", \"sync_port\": $(free_port)}"
+mcb() { # scriptsdir args...: the bridge from that scripts copy, role mailbox
+    local d="$1"; shift
+    CREDO_REMOTE_BRIDGE_DIR="$MCST" CREDO_REMOTE_BRIDGE_CONFIG_JSON="$MCCFG" timeout 20 \
+        python3 "$d/credo-remote-bridge.py" "$@"
+}
+REQ="$(python3 - "$BRIDGE" <<'EOF'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("b285", sys.argv[1])
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+print(" ".join(m.required_files()))
+EOF
+)"
+has "285 required list: the peer-lan script the bridge loads lazily" "credo-peer-lan.py" "$REQ"
+has "285 required list: a module only peer-lan imports" "credo_peer_outbox.py" "$REQ"
+has "285 required list: a transitive import (credo_profiles -> credo_platform)" "credo_platform.py" "$REQ"
+has "285 required list: the bridge's own imports" "credo_lock.py" "$REQ"
+hasnt "285 required list: an optional import (try/except ImportError) is not required" "credo_peer_meta.py" "$REQ"
+hasnt "285 required list: a stdlib module is not listed" "json" "$REQ"
+PART="$TMP/partial-copy"
+mkdir -p "$PART"
+cp "$MD"/credo/scripts/*.py "$PART/"
+rm "$PART/credo_peer_outbox.py"
+MOUT="$(mcb "$PART" serve --port "$(free_port)" --no-tls --no-proxy-protocol 2>&1)"; RC=$?
+check "285 partial copy: serve refuses (rc)" 2 "$RC"
+has "285 partial copy: names the missing file" "credo_peer_outbox.py" "$MOUT"
+has "285 partial copy: names the update rule" "copy the whole credo/ folder" "$MOUT"
+hasnt "285 partial copy: never starts listening" "listening on" "$MOUT"
+MOUT="$(mcb "$PART" status 2>&1)"
+has "285 partial copy: status reports the missing module" "modules:   MISSING credo_peer_outbox.py" "$MOUT"
+# pc role: start refuses right away (not "on" while the detached serve dies)
+MOUT="$(CREDO_REMOTE_BRIDGE_DIR="$MCST" CREDO_REMOTE_BRIDGE_CONFIG_JSON='{"sessions": "all"}' \
+    timeout 20 python3 "$PART/credo-remote-bridge.py" start --no-funnel 2>&1)"; RC=$?
+check "285 partial copy, pc start: refuses (rc)" 2 "$RC"
+has "285 partial copy, pc start: names the missing file" "credo_peer_outbox.py (missing)" "$MOUT"
+hasnt "285 partial copy, pc start: never says on" "credo remote bridge: on" "$MOUT"
+# runtime log label: a missing credo module names its file and the update rule
+LBL="$(python3 - "$BRIDGE" <<'EOF'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("b285l", sys.argv[1])
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+print(m.exc_label(ModuleNotFoundError("x", name="credo_peer_outbox")))
+print(m.exc_label(ModuleNotFoundError("x", name="yaml")))
+print(m.exc_label(OSError("x")))
+EOF
+)"
+has "285 log label: names the missing module file" "ModuleNotFoundError (credo_peer_outbox.py missing or not importable;" "$LBL"
+has "285 log label: names the update rule" "copy the whole credo/ folder" "$LBL"
+check "285 log label: other errors stay the bare type" "ModuleNotFoundError OSError" \
+    "$(printf '%s\n' "$LBL" | sed -n '2p;3p' | tr '\n' ' ' | sed 's/ $//')"
+# a module the bridge imports at load time: one clear line instead of a traceback
+PART2="$TMP/partial-copy-2"
+mkdir -p "$PART2"
+cp "$MD"/credo/scripts/*.py "$PART2/"
+rm "$PART2/credo_lock.py"
+MOUT="$(mcb "$PART2" serve --port "$(free_port)" --no-tls --no-proxy-protocol 2>&1)"; RC=$?
+check "285 missing load-time module: rc" 2 "$RC"
+has "285 missing load-time module: names the file" "credo_lock.py" "$MOUT"
+has "285 missing load-time module: names the update rule" "copy the whole credo/ folder" "$MOUT"
+hasnt "285 missing load-time module: no traceback" "Traceback" "$MOUT"
+# a module that is present but broken counts as not importable
+PART3="$TMP/partial-copy-3"
+mkdir -p "$PART3"
+cp "$MD"/credo/scripts/*.py "$PART3/"
+printf 'this is not python (\n' > "$PART3/credo_peer_outbox.py"
+MOUT="$(mcb "$PART3" serve --port "$(free_port)" --no-tls --no-proxy-protocol 2>&1)"; RC=$?
+check "285 broken module: serve refuses (rc)" 2 "$RC"
+has "285 broken module: named as not importable" "credo_peer_outbox.py (not importable" "$MOUT"
+# the full copy starts
+FPORT="$(free_port)"
+mcb "$MD/credo/scripts" serve --port "$FPORT" --no-tls --no-proxy-protocol 2>"$TMP/modcheck-full.log" &
+FPID=$!
+PIDS="$PIDS $FPID"
+wait_for 10 curl -s -o /dev/null "http://127.0.0.1:$FPORT/x"
+check "285 full copy: serve listens" 0 "$?"
+has "285 full copy: status says modules ok" "modules:   ok" "$(mcb "$MD/credo/scripts" status 2>&1)"
+kill "$FPID" 2>/dev/null; wait "$FPID" 2>/dev/null
+has "285 full copy: start log line" "listening on 127.0.0.1:$FPORT" "$(cat "$TMP/modcheck-full.log")"
 FW="$MD/docker-user-firewall.sh"
 check "firewall script parses" 0 "$(sh -n "$FW"; echo $?)"
 has "firewall: same subnet as compose" 'SUBNET="172.31.232.0/24"' "$(cat "$FW")"
