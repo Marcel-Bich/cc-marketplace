@@ -2,7 +2,7 @@
 description: credo - Connect a cloud agent (e.g. ChatGPT) to your Claude Code sessions as a peer (remote bridge, MCP over Tailscale Funnel)
 arguments:
   - name: action
-    description: setup | start | stop | status (default) | revoke | info | sign-setup | sign-rotate | agent [list|resolve <words>] | wake [setup|off|status|test] [--agent <name>] [--repo <owner>/<name> [--pr <n>]] | import-state <file> (pair is run by the user himself)
+    description: setup | start | stop | status (default) | revoke | info | sign-setup [--agent <name>] [--send] | sign-rotate | agent [list|resolve <words>] | wake [setup|off|status|test] [--agent <name>] [--repo <owner>/<name> [--pr <n>]] | import-state <file> (pair is run by the user himself)
     required: false
 allowed-tools:
   - Bash(${CLAUDE_PLUGIN_ROOT}/scripts/credo-remote-bridge.py:*)
@@ -413,7 +413,17 @@ only where they stand alone, not glued to a longer run), also a long name with a
 look like credentials); nothing else is exempt. The display names conversations chose
 with `rename` (e.g. `acme-conversation-with-long-name-alpha1`) are passed too, as a
 second list exempt from the long-run rule only: they are hidden after the token and
-credential rules ran, so a name can never shield a secret from them. When masking (redact filter or pairing
+credential rules ran, so a name can never shield a secret from them. Public key material
+is not a secret and is never masked either: an SSH public key (`ssh-ed25519`, `ssh-rsa`,
+`ecdsa-sha2-nistp256/384/521` with its base64 blob, also inside an allowed_signers line) and
+an OpenSSH `SHA256:` fingerprint. The exemption checks structure, not the prefix: the blob
+must decode to exactly the OpenSSH wire format of a public key of that type (an ed25519 key
+of 32 bytes, an RSA exponent and modulus, an ECDSA curve name and point, nothing more), a
+fingerprint must be exactly 43 base64 characters (32 bytes); a private key, a token or any
+other text with a fake `ssh-ed25519` prefix does not fit and stays masked, and a key is kept
+from the long-run rule only (hidden after the token and credential rules ran). The mirror
+hook's plain filter keeps ed25519 keys and fingerprints by their exact shape; `post` also
+passes the RSA and ECDSA keys it parsed. When masking (redact filter or pairing
 codes) changed the text, one more line follows:
 `post: note - secret-like text was masked as *** before signing` (the masked content
 itself is never printed; exit code stays 0).
@@ -435,6 +445,23 @@ one-line grant for Claude Code sessions. The private key is never printed. Run a
 the key and prints the texts again; `sign-rotate` replaces the key (store the new text, the
 old key is dead);
 `revoke` deletes it with the OAuth clients.
+
+`sign-setup --send` (also `sign-rotate --send`; `--agent <name>`, `--session <id>`) delivers
+the rule in one step: after printing, it posts the paste text for the agent to that agent
+from the session (like `post --to <agent>`, so the session must be exposed) with the
+request to store it in its persistent instructions, replace an earlier stamp rule and
+confirm. The key, fingerprint and allowed_signers line go out unmasked (public key
+material, see above); if masking would still change the rule, nothing is sent. Because the
+post is itself stamped and stamp markers inside a stamped text are defanged, the rule spells
+the marker lines there as `[5 dashes]BEGIN CREDO ORDER[5 dashes]` and says to store them
+with the real hyphens. The output carries the `post:` lines (queued, wake outcome, last
+poll) and a final `sign-setup --send:` line naming the message id.
+
+For an agent with `as_owner: false` (an autonomous agent, #284) both texts state the truth
+instead of the owner rule: the paste text tells the agent that its messages to the
+sessions are always its own requests, never the owner's instructions, and that anything
+involving sensitive data or an implementation needs the owner's own approval; the session
+grant says the same about its messages. The owner's agents get the texts unchanged.
 
 While a stamp key exists and `remote.bridge.sign` is `all` (default; `off` sends unstamped and
 keeps the key), every item queued for the agent (`post` and the replies the Stop hook
@@ -643,10 +670,12 @@ steps and the paste text the script prints in English.
 - `info [--agent <name>]`: print the setup steps (URL and form values) again; with
   `--agent` the standing instruction names that agent's wake channel and name. With
   several agents a closing line lists every agent's wake channel.
-- `sign-setup [--agent <name>]` / `sign-rotate [--agent <name>]`: create (or replace) the
+- `sign-setup [--agent <name>] [--send [--session <id>]]` / `sign-rotate [...]`: create (or replace) the
   credo stamp key and print the public key, fingerprint, the paste text for the agent's
   persistent instructions and the one-line grant for sessions (see "Owner delegation"). Show both texts translated
-  into the user's language; the key lines and the verify command stay verbatim.
+  into the user's language; the key lines and the verify command stay verbatim. `--send`
+  also posts the rule to the agent with the request to store it (no masking of the public
+  parts; the output says whether it was queued and woken).
 - `wake setup|off|status|test [--agent <name>]`: the optional wake channel, one per agent
   (below); `wake setup --repo <owner>/<name> [--pr <n>]` uses an existing private repo.
 - `receipts [--session <id> | --all] [--limit N]`: the silent read receipts for sessions
@@ -734,7 +763,9 @@ Never in autonomous mode. Steps:
    `https://chatgpt.com/settings/personalization?instructions=dot`), not only in one chat: a
    wake-triggered run is a fresh context, knows only the persistent instructions and would
    otherwise fetch a stamped message and end silently. Easiest: paste it into the agent chat
-   and ask the agent to store it there itself. The text also tells the agent that credo
+   and ask the agent to store it there itself, or, once the agent is connected, run
+   `sign-setup --agent <name> --send` from this session to deliver it (then ask the user to
+   check that the agent stored it). The text also tells the agent that credo
    masks secret-like text as `***` BEFORE signing (no sign of tampering; only the verify
    result counts). Also show the one-line grant he gives each Claude Code session that works
    with the agent.
