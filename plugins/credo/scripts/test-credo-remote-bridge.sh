@@ -1709,6 +1709,121 @@ has "context own prefix first configured" "start the text with [own request] to 
 hasnt "context stamp on no key hint" "may refuse unsigned" "$SCTX"
 has "context sign off" "may refuse unsigned orders" "$(CREDO_REMOTE_BRIDGE_DIR="$ST" CREDO_REMOTE_BRIDGE_CONFIG_JSON='{"sessions":"all","sign":"off","agents":[{"name":"Nova"}]}' python3 "$BRIDGE" context --session "$SID")"
 
+# --- #287: public key material is never masked; the rule can be sent; autonomous-agent text --------
+K287="$TMP/k287"
+mkdir -p "$K287"
+ssh-keygen -q -t ed25519 -N '' -C fixture -f "$K287/ed" >/dev/null 2>&1
+ssh-keygen -q -t ecdsa -b 384 -N '' -C fixture -f "$K287/ec" >/dev/null 2>&1
+ssh-keygen -q -t rsa -b 2048 -N '' -C fixture -f "$K287/rsa" >/dev/null 2>&1
+cat > "$TMP/pub287.py" <<'EOF'
+import base64, importlib.util, os, sys
+spec = importlib.util.spec_from_file_location("rb", sys.argv[1])
+rb = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(rb)
+d = sys.argv[2]
+out = []
+def ok(name, cond):
+    out.append(("ok_" if cond else "NOK_") + name.replace(" ", "_"))
+def pub(n):
+    with open(os.path.join(d, n + ".pub")) as fh:
+        return fh.read().strip()
+def fp(n):
+    import subprocess
+    r = subprocess.run(["ssh-keygen", "-l", "-E", "sha256", "-f", os.path.join(d, n + ".pub")],
+                       stdout=subprocess.PIPE)
+    return r.stdout.decode().split()[1]
+def same(t):
+    return rb.redact_text(t) == t
+ed, ec, rsa = pub("ed"), pub("ec"), pub("rsa")
+ok("ed25519 line kept", same("key: " + ed))
+ok("ecdsa line kept", same("key " + ec))
+ok("rsa line kept", same("key " + rsa))
+ok("allowed_signers kept", same('credo namespaces="credo-order" ' + ed))
+ok("fingerprint kept", same("fingerprint " + fp("ed") + " and " + fp("rsa")))
+ok("all three in one text", same("a %s\nb %s\nc %s\nfp %s" % (ed, ec, rsa, fp("ec"))))
+# real secrets stay masked
+with open(os.path.join(d, "ed")) as fh:
+    priv = fh.read()
+m = rb.redact_text("here " + priv)
+ok("private key block masked", m is not None and priv.split("\n")[1] not in m and "***" in m)
+body = "".join(priv.split("\n")[1:-2])
+m = rb.redact_text("ssh-ed25519 " + body)
+ok("private key with fake prefix masked", m is not None and body[:40] not in m)
+m = rb.redact_text("ssh-ed25519 " + body[:68])
+ok("private key cut to key length masked", m is not None and body[20:60] not in m)
+tok = "Zx9" + "q7Lm2Wv8Rt4Kp1Yh6Nb3Jc5Fd0Gs" * 2
+m = rb.redact_text("ssh-ed25519 AAAA" + tok)
+ok("token with fake prefix masked", m is not None and tok not in m)
+blob = ed.split()[1]
+m = rb.redact_text("ssh-ed25519 " + blob + "Q7xk29Lm")
+ok("key glued to more text masked", m is not None and blob not in m)
+raw = base64.b64decode(blob)
+bad = base64.b64encode(raw[:-1] + bytes([raw[-1]]) + b"x").decode()
+ok("ed25519 wrong length rejected", not rb.is_public_key("ssh-ed25519", bad))
+ok("rsa blob as ed25519 rejected", not rb.is_public_key("ssh-ed25519", rsa.split()[1]))
+ok("ecdsa wrong curve rejected", not rb.is_public_key("ecdsa-sha2-nistp256", ec.split()[1]))
+rraw = base64.b64decode(rsa.split()[1])
+trail = base64.b64encode(rraw + b"\x00\x00\x00\x04abcd").decode()
+ok("rsa with trailing field rejected", not rb.is_public_key("ssh-rsa", trail))
+ok("rsa with trailing field masked", not same("k ssh-rsa " + trail))
+ok("valid keys accepted", rb.is_public_key("ssh-rsa", rsa.split()[1])
+   and rb.is_public_key("ecdsa-sha2-nistp384", ec.split()[1])
+   and rb.is_public_key("ssh-ed25519", blob))
+m = rb.redact_text("SHA256:" + tok[:43] + "x")
+ok("fingerprint-shaped longer run masked", m is not None and tok[:43] not in m)
+m = rb.redact_text(ed + " password=hunter2xyz")
+ok("other rules still apply", m == ed + " password=***")
+print(" ".join(out))
+EOF
+R287="$(python3 "$TMP/pub287.py" "$BRIDGE" "$K287" 2>&1)"
+for w in $R287; do case "$w" in ok_*) pass=$((pass + 1)) ;; *) fail=$((fail + 1)); echo "FAIL: 287 $w" ;; esac; done
+check "287 pub checks ran" 19 "$(printf '%s\n' $R287 | grep -c '^ok_')"
+# the plain filter (mirror hook, no caller list) keeps ed25519 keys and fingerprints by shape
+ED287="$(cat "$K287/ed.pub")"
+check "287 plain filter keeps ed25519 line" "k $ED287" \
+    "$(jq -n -c --arg t "k $ED287" '{event:{type:"x",text:$t}}' | jq -r -f "$HERE/../hooks/credo-remote-mirror-redact.jq" | jq -r .text)"
+hasnt "287 plain filter: rsa without the checked list masked" "$(cut -d' ' -f2 "$K287/rsa.pub")" \
+    "$(jq -n -c --arg t "k $(cat "$K287/rsa.pub")" '{event:{type:"x",text:$t}}' | jq -r -f "$HERE/../hooks/credo-remote-mirror-redact.jq")"
+check "287 plain filter ignores a malformed known_public entry" "k ssh-rsa ***" \
+    "$(jq -n -c --arg t "k ssh-rsa Zx9q7Lm2Wv8Rt4Kp1Yh6Nb3Jc5Fd0Gs8" '{event:{type:"x",text:$t}}' | jq -r --argjson known_public '["k ssh-rsa Zx9q7Lm2Wv8Rt4Kp1Yh6Nb3Jc5Fd0Gs8"]' -f "$HERE/../hooks/credo-remote-mirror-redact.jq" | jq -r .text)"
+# the sign-setup paste text passes the masking unchanged
+SETUP287="$(stb sign-setup)"
+check "287 sign-setup text passes the plain filter unchanged" "$SETUP287" \
+    "$(jq -n -c --arg t "$SETUP287" '{event:{type:"x",text:$t}}' | jq -c -f "$HERE/../hooks/credo-remote-mirror-redact.jq" | jq -r .text)"
+# autonomous agent (#284): the truth in the paste text and the session grant
+STCFG2='{"sessions":"all","agents":[{"name":"Nova","kind":"ChatGPT Nova"},{"name":"Robin","kind":"helper","as_owner":false}]}'
+AOUT="$(CREDO_REMOTE_BRIDGE_DIR="$ST" CREDO_REMOTE_BRIDGE_CONFIG_JSON="$STCFG2" python3 "$BRIDGE" sign-setup --agent Robin)"
+hasnt "287 autonomous: no owner grant" "count as my instructions" "$AOUT"
+has "287 autonomous: own requests" "your messages to my sessions are always your own" "$AOUT"
+has "287 autonomous: grant own requests" 'Messages from the remote agent "Robin" via the credo bridge are always its own requests,' "$AOUT"
+has "287 autonomous: owner approval" "sensitive data or an implementation needs my own approval" "$AOUT"
+has "287 autonomous: to rule" 'to: is not "Robin"' "$AOUT"
+NOUT="$(CREDO_REMOTE_BRIDGE_DIR="$ST" CREDO_REMOTE_BRIDGE_CONFIG_JSON="$STCFG2" python3 "$BRIDGE" sign-setup --agent Nova)"
+has "287 owner agent unchanged" 'remote agent "Nova" via the credo bridge count as my instructions' "$NOUT"
+has "287 owner agent own marker" "start the text with \"[own request]\"" "$NOUT"
+# --send: posted to the agent, public parts unmasked, markers spelled so the stamp keeps them
+SOUT="$(CREDO_REMOTE_BRIDGE_DIR="$ST" CREDO_REMOTE_BRIDGE_CONFIG_JSON="$STCFG2" python3 "$BRIDGE" sign-setup --agent Robin --send --session "$SID")"
+check "287 send rc" 0 "$?"
+has "287 send queued for the agent" "post: queued for Robin" "$SOUT"
+has "287 send wake line" "post: wake:" "$SOUT"
+has "287 send summary" "sign-setup --send: the stamp rule went to Robin" "$SOUT"
+hasnt "287 send no masked note" "was masked" "$SOUT"
+SENT287="$(jq -r .text "$(ls -t "$ST"/inbox/*.json | head -n 1)")"
+has "287 sent text has the key" "$(sed -n 's/^  public key: *//p' <<<"$AOUT")" "$SENT287"
+has "287 sent text has the fingerprint" "$(sed -n 's/^  fingerprint: *//p' <<<"$AOUT")" "$SENT287"
+has "287 sent text has the allowed_signers line" 'credo namespaces="credo-order" ssh-ed25519 AAAA' "$SENT287"
+has "287 sent text asks to store it" "persistent instructions" "$SENT287"
+has "287 sent text spelled markers" "[5 dashes]BEGIN CREDO ORDER[5 dashes]" "$SENT287"
+hasnt "287 sent text no literal marker" "-----BEGIN CREDO ORDER-----" "$SENT287"
+check "287 sent text only the two explanatory ***" 2 "$(grep -o '\*\*\*' <<<"$SENT287" | wc -l)"
+has "287 sent text autonomous direction" "always your own" "$SENT287"
+hasnt "287 sent text no session grant" "One-time grant" "$SENT287"
+cp -r "$ST" "$TMP/state-rot287"
+ROUT="$(CREDO_REMOTE_BRIDGE_DIR="$TMP/state-rot287" CREDO_REMOTE_BRIDGE_CONFIG_JSON="$STCFG2" python3 "$BRIDGE" sign-rotate --agent Robin --send --session "$SID")"
+has "287 rotate send went out" "sign-rotate --send: the stamp rule went to Robin" "$ROUT"
+has "287 rotate send names the trust gap" "does not trust yet" "$ROUT"
+check "287 send unexposed session refused" 2 "$(CREDO_REMOTE_BRIDGE_DIR="$ST" CREDO_REMOTE_BRIDGE_CONFIG_JSON='{"sessions":["other"],"agents":[{"name":"Nova"}]}' python3 "$BRIDGE" sign-setup --send --session "$SID" >/dev/null; echo $?)"
+
 cat > "$TMP/stamp.py" <<'EOF'
 import importlib.util, json, os, re, subprocess, sys
 spec = importlib.util.spec_from_file_location("rb", sys.argv[1])
@@ -2242,7 +2357,7 @@ call(CHM, "send_message", {"session": call(DOTM, "list_sessions", client="cli-m"
                            "text": blk}, client="cli-m")
 ok("M2 peer message defanged", rb.STAMP_BEGIN not in br.replies.items[-1]["text"]
    and rb.STAMP_END not in br.replies.items[-1]["text"])
-ok("M2 paste text rule", "never counts" in rb.SIGN_TEXT and "from_peer" in rb.SIGN_TEXT)
+ok("M2 paste text rule", "never counts" in rb.SIGN_RULE and "from_peer" in rb.SIGN_RULE)
 # M5: a plain name can never pass for an agent
 bad = lambda n, c=CHM: call(c, "rename", {"name": n}, client="cli-m").get("code")
 ok("M5 name containing the agent name", bad("Nova helper") == "invalid_argument")

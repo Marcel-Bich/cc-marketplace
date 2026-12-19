@@ -39,6 +39,19 @@
 # stand-alone boundary check. The bridge passes both lists to its own `post`; the Stop hook
 # capture reads them from the bridge's known-names.json cache.
 #
+# Public key material (#287): an SSH public key is not a secret, so it is exempt from rule 9
+# (only from rule 9: it is hidden after rules 1-8 ran, like a display name). The filter finds
+# two shapes itself, each matched by its exact structure so that no other text fits them:
+#   - "ssh-ed25519 <blob>" where the blob is exactly the 68-character base64 of the OpenSSH
+#     wire format (the key type string, then a 32-byte key), as in a public key line or an
+#     allowed_signers line; a private key or a token with a fake ssh-ed25519 prefix does not
+#     have this shape and stays masked;
+#   - "SHA256:<43 characters>", an OpenSSH key fingerprint (the base64 of 32 bytes, unpadded).
+# --argjson known_public '["ssh-rsa AAAA...", ...]' adds exact ssh-rsa / ecdsa-sha2-nistp* /
+# ssh-ed25519 key lines (type and blob, no comment) that a caller has parsed and checked as
+# well-formed public keys (the remote bridge does, credo-remote-bridge.py public_key_strings);
+# entries of another shape are ignored.
+#
 # --argjson skip_runs true leaves rule 9 out (the bridge checks a display name with it: a
 # name that rules 1-8 would mask is refused).
 
@@ -86,11 +99,22 @@ def display_names:
   | unique
   | sort_by(-length);
 
+# public key material (see the header): the exact ed25519 key and fingerprint shapes found in
+# the text, and the caller's checked key lines (known_public)
+def pubkeys_in:
+  [match("(?<![A-Za-z0-9+/=_-])(?:ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI[A-P][A-Za-z0-9+/]{42}|SHA256:[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048])(?![A-Za-z0-9+/=])"; "g").string];
+def known_public:
+  [($ARGS.named.known_public // []) | if type == "array" then .[] else empty end
+   | strings
+   | select(length >= 20 and length <= 3000
+            and test("^(?:ssh-rsa|ssh-ed25519|ecdsa-sha2-nistp(?:256|384|521)) AAAA[A-Za-z0-9+/]+={0,2}$"))];
+
 def redact($k; $d):
+  ((known_public + pubkeys_in) | unique | sort_by(-length)) as $p
   # a text that already holds the marker could forge a placeholder: drop it first (only when
-  # known names are in play, so the plain filter stays unchanged)
-  (if ($k | length) + ($d | length) > 0 then (split("\u0001") | join("")) | hide($k; 0)
-   else . end)
+  # known names or public keys are in play, so the plain filter stays unchanged)
+  | (if ($k | length) + ($d | length) + ($p | length) > 0
+     then (split("\u0001") | join("")) | hide($k; 0) else . end)
   | pem
   | gsub("(?i)(?<p>authorization|x-api-key|api[-_]?key|cookie)(?<s>\\s*[:=]\\s*(?:bearer\\s+|basic\\s+|token\\s+)?)[^\\s\"']+"; "\(.p)\(.s)***")
   | gsub("(?i)(?<p>\\bbearer\\s+)[A-Za-z0-9._~+/=-]+"; "\(.p)***")
@@ -102,8 +126,10 @@ def redact($k; $d):
   | gsub("\\b(?:ghp|gho|ghu|ghs|ghr|github_pat|xox[abprs]|sk)[-_][A-Za-z0-9_-]{12,}"; "***")
   # display names are hidden only now: rules 1-8 have seen them, rule 9 does not
   | (if ($d | length) > 0 then hide($d; $k | length) else . end)
+  # public key material likewise (it never shields text from rules 1-8)
+  | (if ($p | length) > 0 then hide($p; ($k | length) + ($d | length)) else . end)
   | (if $ARGS.named.skip_runs == true then . else gsub(run9; "***") end)
-  | unhide($k + $d);
+  | unhide($k + $d + $p);
 
 # a long string (a remote chat reply of up to 1 MiB) is masked in blocks of 200 lines: jq 1.6
 # gsub slows down with the number of matches times the string length, so a whole-string pass
