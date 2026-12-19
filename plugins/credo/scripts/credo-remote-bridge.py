@@ -3167,10 +3167,12 @@ def wake_no_channel_reason(agent):
 
 class Wake(object):
     """The wake channels: a `wake` comment on a private PR, deleted again once the agent
-    fetched. One channel per agent (#286): the first configured agent's is wake.json (the
-    channel before #286, kept as it is), every other agent's sits in wake-agents.json under
-    its name. An agent without its own channel is never woken through another agent's repo.
-    The pc role posts with the gh CLI, the mailbox role with gh_rest (token file)."""
+    fetched. One channel per agent (#286): wake.json (the channel before #286, same format)
+    belongs to the agent recorded in it ("agent", pinned at setup or first use), an
+    unpinned one to the first configured agent until it is pinned; every other agent's
+    channel sits in wake-agents.json under its name. Reordering the agents never moves a
+    channel, and an agent without its own channel is never woken through another agent's
+    repo. The pc role posts with the gh CLI, the mailbox role with gh_rest (token file)."""
 
     def __init__(self):
         self.lock = threading.Lock()
@@ -3192,33 +3194,64 @@ class Wake(object):
         d = read_json(sp(WAKE_AGENTS_FILE), {}) or {}
         return d if isinstance(d, dict) else {}
 
+    @staticmethod
+    def legacy_owner():
+        """The agent wake.json belongs to: the one recorded in it, else (unpinned, from
+        before #286) the first agent."""
+        w = read_json(sp("wake.json"))
+        a = w.get("agent") if isinstance(w, dict) else None
+        return a if isinstance(a, str) and a else Wake.first_agent()
+
+    @staticmethod
+    def legacy_for(agent):
+        """True when `agent`'s channel is (or is set up as) wake.json: its owner, or the
+        first agent when the recorded owner is no longer configured (that old channel is
+        never used; a new setup replaces it)."""
+        owner = Wake.legacy_owner()
+        return agent == owner or (agent == Wake.first_agent()
+                                  and not any(a["name"] == owner for a in agents()))
+
+    @staticmethod
+    def pin():
+        """Record the first agent in an unpinned wake.json (#286), so a later reorder of
+        remote.bridge.agents cannot move that channel to another agent. Only with agents
+        configured (the built-in default agent's name would orphan the channel once the
+        owner configures agents)."""
+        w = read_json(sp("wake.json"))
+        if wake_channel_ok(w) and not w.get("agent") and agents_configured():
+            write_json(sp("wake.json"), dict(w, agent=Wake.first_agent()))
+
     def conf(self, agent=None):
         """The wake channel of `agent` (default: the first agent) with its agent ("_agent")
         and file ("_src": agents or legacy), else None. Its own entry in wake-agents.json
-        first; wake.json only for the first agent. An agent that is no longer configured
-        has none."""
+        first; wake.json only for its owner (legacy_owner). An agent that is no longer
+        configured has none."""
         agent = agent or self.first_agent()
         if not any(a["name"] == agent for a in agents()):
             return None
         w = wake_channel_ok(self._agent_table().get(agent))
         if w:
             return dict(w, _agent=agent, _src="agents")
-        if agent == self.first_agent():
+        if agent == self.legacy_owner():
             w = wake_channel_ok(read_json(sp("wake.json")))
             if w:
                 return dict(w, _agent=agent, _src="legacy")
         return None
 
     def any(self):
-        """True when any wake channel is set up (#242: "none" wins over "skipped")."""
-        return wake_channel_ok(read_json(sp("wake.json"))) is not None or \
-            any(wake_channel_ok(v) for v in self._agent_table().values())
+        """True when any configured agent has a wake channel (#242: "none" wins over
+        "skipped")."""
+        return any(w for _n, w, ok in self.channels() if ok)
 
     def channels(self):
         """[(agent, channel or None, configured)] for every configured agent, then the
-        entries of agents that are no longer configured (status shows them; never used)."""
+        channels of agents that are no longer configured (status shows them; never used)."""
         names = [a["name"] for a in agents()]
         out = [(n, self.conf(n), True) for n in names]
+        owner = self.legacy_owner()
+        w = wake_channel_ok(read_json(sp("wake.json")))
+        if w and owner not in names:
+            out.append((owner, w, False))
         for n, v in sorted(self._agent_table().items()):
             if n not in names and wake_channel_ok(v):
                 out.append((n, wake_channel_ok(v), False))
@@ -3226,26 +3259,29 @@ class Wake(object):
 
     @staticmethod
     def save(w):
-        """Write one channel record back to its file (internal keys stripped)."""
+        """Write one channel record back to its file (internal keys stripped); wake.json is
+        pinned to its agent on the way (#286)."""
         clean = {k: v for k, v in w.items() if not k.startswith("_")}
         if w.get("_src") == "agents":
             d = Wake._agent_table()
             d[w["_agent"]] = clean
             write_json(sp(WAKE_AGENTS_FILE), d)
         else:
+            if w.get("_agent") and agents_configured():
+                clean["agent"] = w["_agent"]
             write_json(sp("wake.json"), clean)
 
     @staticmethod
     def remove(agent):
-        """Drop the channel of `agent` (its wake-agents.json entry; wake.json when it is
-        the first agent). True when something was removed."""
+        """Drop the channel of `agent` (its wake-agents.json entry; wake.json when that is
+        its channel, see legacy_for). True when something was removed."""
         gone = False
         d = Wake._agent_table()
         if agent in d:
             d.pop(agent)
             write_json(sp(WAKE_AGENTS_FILE), d)
             gone = True
-        if agent == Wake.first_agent() and os.path.exists(sp("wake.json")):
+        if Wake.legacy_for(agent) and os.path.exists(sp("wake.json")):
             try:
                 os.unlink(sp("wake.json"))
                 gone = True
@@ -4105,6 +4141,7 @@ class Bridge(object):
         self.store = Store(sp("oauth-state.json"), self.resource)
         self.replies = Replies()
         self.wake = Wake()
+        self.wake.pin()
         self.replies.on_queued = self.wake_post
         self.replies.agent_for = self.owner_agent
         self.replies.stamp_for = self.stamp_for
@@ -4362,18 +4399,24 @@ class Bridge(object):
 
     def wake_agent(self, item):
         """The agent whose wake channel an item goes to (#286): the agent bound to (or
-        paired with) its owner, the agent it is addressed to, else None (an unaddressed
-        item: the first agent, as before)."""
+        paired with) its owner, the agent it is addressed to; an unaddressed item the
+        first agent that speaks for the owner (an autonomous agent, #284, cannot read it);
+        None when there is no such agent."""
         owner = self.item_owner(item)
         if owner is None:
-            return item.get("to") or None
+            if item.get("to"):
+                return item["to"]
+            return next((a["name"] for a in agents() if agent_as_owner(a)), None)
         if ":" not in owner:
             return self.client_agent(owner)
         return self.identities.agent_of(owner)
 
     def wake_post(self, item):
         """Wake the channel of the item's agent only (#286), never another agent's."""
-        return self.wake.post(self.wake_agent(item))
+        agent = self.wake_agent(item)
+        if agent is None:
+            return {"state": "none", "reason": "no agent to wake for it"}
+        return self.wake.post(agent)
 
     def wake_why(self, item):
         """Why wake_for did not wake for an item (#242: `post` prints it)."""
@@ -10167,7 +10210,7 @@ def wake_setup(agent=None, repo=None, pr=None):
     user's own credo-wake (first agent) or credo-wake-<agent> repo, created when missing.
     One repo and PR never serves two agents."""
     agent = agent or Wake.first_agent()
-    first = agent == Wake.first_agent()
+    first = Wake.legacy_for(agent)
     if repo is not None and (not WAKE_REPO_RE.match(repo)
                              or repo.split("/")[1] in (".", "..")):
         print("wake setup: --repo wants <owner>/<name>")
@@ -10188,14 +10231,17 @@ def wake_setup(agent=None, repo=None, pr=None):
     if not got:
         return 2
     repo, pr = got
-    for name, w, _configured in Wake().channels():
-        if name != agent and w and w["repo"].lower() == repo.lower() and w["pr"] == int(pr):
+    for name, w, configured in Wake().channels():
+        # a channel of an agent no longer configured is never used, so it blocks nothing
+        if configured and name != agent and w and w["repo"].lower() == repo.lower() \
+                and w["pr"] == int(pr):
             print("wake setup: %s PR #%s is already the wake channel of %s; each agent needs "
                   "its own (a comment there would wake both)" % (repo, pr, name))
             return 2
     rec = {"repo": repo, "pr": int(pr)}
     if first:
-        write_json(sp("wake.json"), rec)
+        # pinned to its agent (#286), so reordering the agents never moves it
+        write_json(sp("wake.json"), dict(rec, agent=agent) if agents_configured() else rec)
         table = Wake._agent_table()
         if agent in table:
             table.pop(agent)
@@ -10205,14 +10251,14 @@ def wake_setup(agent=None, repo=None, pr=None):
         table[agent] = rec
         write_json(sp(WAKE_AGENTS_FILE), table)
     audit("wake_setup", repo_pr=pr, agent=agent)
-    print("wake channel%s: %s PR #%s" % ("" if first and len(agents()) == 1
+    opt = "" if agent == Wake.first_agent() else " --agent %s" % agent
+    print("wake channel%s: %s PR #%s" % ("" if len(agents()) == 1
                                          else " (%s)" % agent, repo, pr))
     print("In the agent %s: add an automation 'GitHub PR activity' on repo %s, PR #%s, "
           "comments on; its task: call wait_replies without a cursor and handle the new "
           "messages from ALL sessions (standing instruction in `info%s`, stored in the "
           "agent's persistent instructions). `wake test%s` posts one test comment."
-          % (agent, repo, pr, "" if first else " --agent %s" % agent,
-             "" if first else " --agent %s" % agent))
+          % (agent, repo, pr, opt, opt))
     return 0
 
 
@@ -10220,11 +10266,12 @@ def print_info(host=None, agent=None):
     """The setup steps; the standing instruction names the wake channel of `agent` (#286;
     default the first agent). With several agents a closing line lists every channel."""
     host = host or public_host() or "<your-host>.ts.net"
-    first = not agent or agent == Wake.first_agent()
-    w = Wake().conf(agent)
+    name = agent or Wake.first_agent()
+    first = Wake.legacy_for(name)
+    w = Wake().conf(name)
     wake = wake_channel_text(w) if w else "<github-user>/%s PR #1 (after `wake setup%s`)" % (
-        WAKE_REPO_NAME if first else "%s-%s" % (WAKE_REPO_NAME, wake_slug(agent)),
-        "" if first else " --agent %s" % agent)
+        WAKE_REPO_NAME if first else "%s-%s" % (WAKE_REPO_NAME, wake_slug(name)),
+        "" if name == Wake.first_agent() else " --agent %s" % name)
     print(SETUP_TEXT % {"host": host, "scope": SCOPE, "wait": WAIT_MAX, "wake": wake,
                         "repo": wake.split(" ")[0], "dot_url": DOT_INSTRUCTIONS_URL,
                         "recog": recognition_text(agent)})
@@ -10502,15 +10549,19 @@ def run_mailbox_setup(args):
         secret = mine if re.fullmatch(r"[0-9a-f]{64}", mine) else secrets.token_hex(32)
         write_private(fed_secret_path(), secret + "\n")
     write_private(os.path.join(dst, "data", "fed-secret"), secret + "\n")
-    w = Wake().conf()
+    chans = [(n, c) for n, c, ok in Wake().channels() if ok and c]
+    w = next((c for _n, c in chans if c["_src"] == "legacy"), None)
     if w:
-        # the same wake repo and PR (the token for it is the user's step on the device)
-        write_json(os.path.join(dst, "data", "wake.json"), {"repo": w["repo"], "pr": w["pr"]})
+        # the same wake repo and PR (the token for it is the user's step on the device),
+        # with its agent when the pc pinned it (#286)
+        rec = {"repo": w["repo"], "pr": w["pr"]}
+        if w.get("agent"):
+            rec["agent"] = w["agent"]
+        write_json(os.path.join(dst, "data", "wake.json"), rec)
     # #286: every other agent's own wake channel too (repo and PR only); --force drops the
     # ones the pc no longer has, so the mailbox never wakes through a removed channel
-    first = Wake.first_agent()
-    table = dict((n, {"repo": c["repo"], "pr": c["pr"]}) for n, c, ok in Wake().channels()
-                 if ok and c and n != first)
+    table = dict((n, {"repo": c["repo"], "pr": c["pr"]}) for n, c in chans
+                 if c["_src"] == "agents")
     tpath = os.path.join(dst, "data", WAKE_AGENTS_FILE)
     if table or os.path.exists(tpath):
         write_json(tpath, table)

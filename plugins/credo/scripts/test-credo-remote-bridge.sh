@@ -2854,6 +2854,8 @@ br.call_tool("cli-242", "rename", {"name": "Mina"}, {"session": "conv-242-m", "m
 km = br.identities.resolve("Mina")
 real_agent = br.owner_is_agent
 br.owner_is_agent = lambda o: True   # Mina stands for an agent-bound chat on the mailbox
+real_wake_agent = br.wake_agent
+br.wake_agent = lambda item: rb.agents()[0]["name"]   # ... bound to the first agent (#286)
 channel()
 mbf = rb.MailboxFed(br)
 mfid = "242d000000000001"
@@ -2862,6 +2864,7 @@ resp = mbf.exchange({"epoch": mbf.epoch, "caps": list(rb.FED_CAPS), "items": [
      "text": "to mina", "_wake": {"state": "sent", "pr": 99}},
     {"fid": "242d000000000002", "type": "peer", "_wake": {"state": "sent", "pr": 98}}]}, 0)
 br.owner_is_agent = real_agent
+br.wake_agent = real_wake_agent
 ok("mailbox answer carries the wake of the applied post only",
    set(resp.get("wakes") or {}) == {mfid} and resp["wakes"][mfid]["state"] in ("requested", "sent")
    and resp["wakes"][mfid].get("pr") == 7)
@@ -3027,7 +3030,8 @@ settle()
 ok("no comment on the first agent's repo for Vega", posted == [])
 ok("to Nova: sent on its channel", final(add("to nova", to="Nova")) == {"state": "sent", "pr": 7})
 ok("one comment on the legacy repo", posted == [("alice/credo-wake", 7)])
-ok("legacy file keeps its shape (no internal keys)", set(rb.read_json(LEG)) == {"repo", "pr", "outstanding"})
+ok("legacy file keeps its shape, pinned on first use", set(rb.read_json(LEG)) == {"repo", "pr", "outstanding", "agent"}
+   and rb.read_json(LEG)["agent"] == "Nova")
 # 2. the second agent gets its own channel; each has its own outstanding wake
 rb.write_json(TAB, {"Vega": {"repo": "vega-labs/vega-wake", "pr": 3}})
 ok("to Vega: sent on its own channel", final(add("to vega", to="Vega")) == {"state": "sent", "pr": 3})
@@ -3057,7 +3061,7 @@ ok("Vega waiting: skipped", o == {"state": "skipped", "reason": rb.WAKE_WHY_WAIT
 ok("Nova woken while Vega waits", final(add("nova while vega waits", to="Nova")) == {"state": "sent", "pr": 7})
 del br.waiting[kv]
 # 5. which agent an item goes to
-ok("unaddressed item: first agent", br.wake_agent({"kind": "message"}) is None)
+ok("unaddressed item: first agent", br.wake_agent({"kind": "message"}) == "Nova")
 ok("to an agent without a holder: that agent", br.wake_agent({"kind": "message", "to": "Vega", "owner": None}) in ("Vega",))
 ok("owned by the Vega conversation", br.wake_agent({"kind": "message", "owner": kv}) == "Vega")
 ok("legacy client paired for Vega", br.wake_agent({"kind": "message", "owner": "cli-vega"}) == "Vega")
@@ -3125,7 +3129,7 @@ ok("refused setups left the channel as it was", rb.read_json(TAB) == {"Vega": {"
 GH["api repos/alice/credo-wake --jq .private"] = (0, "true\n", "")
 GH["api repos/alice/credo-wake/pulls?state=open&head=alice:wake --jq .[0].number"] = (0, "2\n", "")
 rc, txt = cli("wake", "setup")
-ok("setup without --agent: the first agent's wake.json", rc == 0 and rb.read_json(LEG) == {"repo": "alice/credo-wake", "pr": 2}
+ok("setup without --agent: the first agent's wake.json", rc == 0 and rb.read_json(LEG) == {"repo": "alice/credo-wake", "pr": 2, "agent": "Nova"}
    and "wake channel (Nova): alice/credo-wake PR #2" in txt)
 # one repo and PR never serves two agents
 GH["api repos/alice/credo-wake"] = (0, json.dumps({"private": True, "permissions": {"pull": True, "push": True}}), "")
@@ -3155,7 +3159,7 @@ rc, txt = cli("wake", "test", "--agent", "Vega")
 ok("wake test per agent", rc == 0 and txt == "wake test (Vega): posted\n" and posted[-1] == ("alice/credo-wake-vega", 1))
 rc, txt = cli("wake", "off", "--agent", "Vega")
 ok("off per agent removes only that channel", rc == 0 and rb.read_json(TAB) == {}
-   and rb.read_json(LEG) == {"repo": "alice/credo-wake", "pr": 2})
+   and rb.read_json(LEG) == {"repo": "alice/credo-wake", "pr": 2, "agent": "Nova"})
 rc, txt = cli("wake", "test", "--agent", "Vega")
 ok("test without a channel", rc == 2 and txt == "wake channel (Vega): off\n")
 # an entry of an agent that is no longer configured is shown, never used
@@ -3174,13 +3178,67 @@ ok("own token per agent", rb.wake_token("Vega") == "fixture_vega_0123456789abcde
 ok("slug", rb.wake_slug("Big Bird.2") == "big-bird-2")
 hay = open(os.path.join(st, "audit.log")).read()
 ok("audit names the agent of a wake, never a token", '"agent": "Vega"' in hay and "fixture_" not in hay)
+# 9. wake.json is pinned to its agent, so reordering the agents never moves it
+for f in (LEG, TAB):
+    if os.path.exists(f):
+        os.unlink(f)
+rb.write_json(LEG, {"repo": "alice/credo-wake", "pr": 7})
+rb.Bridge("https://box-1.example.ts.net")
+ok("bridge start pins an unpinned wake.json to the first agent",
+   rb.read_json(LEG) == {"repo": "alice/credo-wake", "pr": 7, "agent": "Nova"})
+REV = [AG[1], AG[0]]
+os.environ["CREDO_REMOTE_BRIDGE_CONFIG_JSON"] = json.dumps({"sessions": "all", "agents": REV})
+rb.config(refresh=True)
+W = rb.Wake()
+ok("reordered: the pinned channel stays with Nova", (W.conf("Nova") or {}).get("repo") == "alice/credo-wake")
+ok("reordered: the new first agent gets none", W.conf("Vega") is None and W.conf() is None)
+n0 = len(posted)
+o = rb.wake_outcome(add("to vega after reorder", to="Vega"))
+settle()
+ok("reordered: Vega is not woken through Nova's repo", o["state"] == "none" and len(posted) == n0)
+rc, txt = cli("wake", "off")
+ok("reordered: off without --agent leaves Nova's channel", os.path.exists(LEG))
+rc, txt = cli("wake", "status")
+ok("reordered: status shows the channel at its agent", "wake channel (Nova): alice/credo-wake PR #7" in txt
+   and "wake channel (Vega): off" in txt)
+GH["api repos/alice/credo-wake-vega --jq .private"] = (0, "true\n", "")
+GH["api repos/alice/credo-wake-vega/pulls?state=open&head=alice:wake --jq .[0].number"] = (0, "1\n", "")
+rc, txt = cli("wake", "setup")
+ok("reordered: the first agent's setup goes to its own repo, wake.json untouched", rc == 0
+   and rb.read_json(TAB)["Vega"] == {"repo": "alice/credo-wake-vega", "pr": 1}
+   and rb.read_json(LEG)["agent"] == "Nova" and rb.read_json(LEG)["pr"] == 7)
+rc, txt = cli("wake", "setup", "--agent", "Nova")
+ok("reordered: setup of the pinned agent keeps wake.json and hints --agent", rc == 0
+   and rb.read_json(LEG) == {"repo": "alice/credo-wake", "pr": 2, "agent": "Nova"}
+   and "wake test --agent Nova" in txt)
+# a pinned agent that is no longer configured: its channel is never used
+os.environ["CREDO_REMOTE_BRIDGE_CONFIG_JSON"] = json.dumps({"sessions": "all", "agents": [AG[1]]})
+rb.config(refresh=True)
+ok("orphan pin never resolves", (rb.Wake().conf("Vega") or {}).get("repo") == "alice/credo-wake-vega"
+   and rb.Wake().conf("Nova") is None)
+rc, txt = cli("wake", "status")
+ok("orphan pin listed as never used", "wake channel (Nova): alice/credo-wake PR #2 (not a configured agent; never used)" in txt)
+# an autonomous first agent is never woken for an unaddressed item (it cannot read it)
+os.environ["CREDO_REMOTE_BRIDGE_CONFIG_JSON"] = json.dumps({"sessions": "all", "agents": REV})
+rb.config(refresh=True)
+ok("unaddressed item: the first owner agent, not the autonomous one", br.wake_agent({"kind": "message"}) == "Nova")
+os.environ["CREDO_REMOTE_BRIDGE_CONFIG_JSON"] = json.dumps({"sessions": "all", "agents": [AG[1]]})
+rb.config(refresh=True)
+ok("unaddressed item, only an autonomous agent: nobody", br.wake_agent({"kind": "message"}) is None
+   and br.wake_post({"kind": "message"}) == {"state": "none", "reason": "no agent to wake for it"})
+# without configured agents an unpinned wake.json stays unpinned (the default name would orphan it)
+os.environ["CREDO_REMOTE_BRIDGE_CONFIG_JSON"] = json.dumps({"sessions": "all"})
+rb.config(refresh=True)
+rb.write_json(LEG, {"repo": "alice/credo-wake", "pr": 7})
+rb.Wake.pin()
+ok("default agent only: no pin", rb.read_json(LEG) == {"repo": "alice/credo-wake", "pr": 7})
 print("\n".join(out))
 EOF
 U286="$(CREDO_REMOTE_BRIDGE_DIR="$TMP/state-u286" python3 "$TMP/unit286.py" "$BRIDGE" "$SID" 2>"$TMP/u286.err")"
 for ln in $U286; do
     case "$ln" in ok_*) pass=$((pass + 1)) ;; *) fail=$((fail + 1)); echo "FAIL: unit286 $ln" ;; esac
 done
-check "unit286 count" 60 "$(printf '%s\n' $U286 | grep -c '^ok_')"
+check "unit286 count" 73 "$(printf '%s\n' $U286 | grep -c '^ok_')"
 grep -q Traceback "$TMP/u286.err" && { echo "unit286 stderr:"; head -n 30 "$TMP/u286.err"; }
 # --- #250: a sender retracts (or supersedes) its own message (one pc bridge, no mailbox) --------
 cat > "$TMP/unit250.py" <<'EOF'

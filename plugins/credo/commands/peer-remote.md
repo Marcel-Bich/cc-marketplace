@@ -769,7 +769,8 @@ in front of it (`wake setup` refuses a public repo).
 One wake channel per agent: every configured agent (also an autonomous one with
 `as_owner: false`) can have its own repo and PR, and an item wakes only the channel of the
 agent it is for (the agent bound to the conversation that owns it, or the agent it is
-addressed to; an unaddressed item goes to the first agent). An agent without its own
+addressed to; an unaddressed item goes to the first agent that speaks for the owner, never
+to an autonomous one, which cannot read it). An agent without its own
 channel is never woken through another agent's repo: `post` then prints
 `wake: none (<agent> has no wake channel of its own ...)`. Outstanding wakes, the
 `wait_replies` waiting check and the comment cleanup work per agent: one agent fetching
@@ -778,8 +779,11 @@ never clears another agent's wake.
 - `wake setup [--agent <name>]`: without `--agent` (or for the first configured agent) the
   channel is `wake.json` and `<gh-user>/credo-wake` as before, so an existing setup keeps
   working unchanged. Any other agent gets its own `<gh-user>/credo-wake-<agent>` repo,
-  stored in `wake-agents.json` under the agent's name. Note: `wake.json` belongs to
-  whichever agent is first in `remote.bridge.agents`.
+  stored in `wake-agents.json` under the agent's name. `wake.json` records the agent it
+  belongs to (written at setup; an existing one without it counts as the first agent's and
+  is pinned to it when the bridge starts or first wakes through it), so reordering
+  `remote.bridge.agents` never moves a channel to another agent. A channel of an agent that
+  is no longer configured (removed or renamed) is never used.
 - `wake setup --agent <name> --repo <owner>/<name> [--pr <n>]`: use an EXISTING repo, e.g.
   one in the agent's own account or organisation. It must be private (a public repo is
   refused) and readable by the `gh` login (read access is what commenting on a private

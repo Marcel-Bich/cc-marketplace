@@ -12,3 +12,4 @@ bump: minor
 ### Fixed
 
 - A reply or message for a second agent no longer posts the wake comment into the first agent's repo: an item wakes only the channel of the agent it is for, and an agent without its own channel is not woken (`post` says why). Outstanding wakes, the comment cleanup and the `wait_replies` waiting check work per agent, so one agent fetching never clears another agent's wake
+- `wake.json` now records the agent it belongs to (an existing one is pinned to the first agent when the bridge starts), so reordering `remote.bridge.agents` never moves the channel to another agent; an unaddressed item never wakes an autonomous agent, which cannot read it

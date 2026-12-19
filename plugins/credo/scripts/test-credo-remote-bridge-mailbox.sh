@@ -254,6 +254,15 @@ check "286 setup copies every agent's own channel" '{"Vega":{"pr":2,"repo":"vega
     "$(jq -c -S . "$TMP/md286/data/wake-agents.json")"
 check "286 setup copies the first agent's channel as wake.json" "alice/credo-wake#1" \
     "$(jq -r '"\(.repo)#\(.pr)"' "$TMP/md286/data/wake.json")"
+# a wake.json pinned to its agent keeps the pin on the mailbox, also after a reorder there
+AGREV286='{"sessions": "all", "agents": [{"name": "Vega", "kind": "helper"}, {"name": "Nova", "kind": "ChatGPT dot"}]}'
+printf '{"repo": "alice/credo-wake", "pr": 1, "agent": "Nova"}\n' > "$PCST/wake.json"
+CREDO_REMOTE_BRIDGE_DIR="$PCST" CREDO_REMOTE_BRIDGE_CONFIG_JSON="$AGREV286" python3 "$BRIDGE" mailbox-setup "$TMP/md286" --name mbx-286 --force >/dev/null 2>&1
+check "286 setup copies the pinned wake.json with its agent" "alice/credo-wake#1@Nova" \
+    "$(jq -r '"\(.repo)#\(.pr)@\(.agent)"' "$TMP/md286/data/wake.json")"
+check "286 a reordered agent list keeps the pinned agent's channel out of the table" '{"Vega":{"pr":2,"repo":"vega-labs/vega-wake"}}' \
+    "$(jq -c -S . "$TMP/md286/data/wake-agents.json")"
+printf '{"repo": "alice/credo-wake", "pr": 1}\n' > "$PCST/wake.json"
 printf '{}\n' > "$PCST/wake-agents.json"
 CREDO_REMOTE_BRIDGE_DIR="$PCST" CREDO_REMOTE_BRIDGE_CONFIG_JSON="$AGCFG286" python3 "$BRIDGE" mailbox-setup "$TMP/md286" --name mbx-286 --force >/dev/null 2>&1
 check "286 --force drops a removed channel" '{}' "$(jq -c . "$TMP/md286/data/wake-agents.json")"
