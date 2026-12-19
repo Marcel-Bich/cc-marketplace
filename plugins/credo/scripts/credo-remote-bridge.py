@@ -66,6 +66,7 @@ the message. Each identity has its own read position, so the agent needs no curs
 State (machine-wide, all profiles): $CREDO_REMOTE_BRIDGE_DIR, default
 ~/.claude/credo/remote-bridge (0700): oauth-state.json, pair.json, replies.json,
 cursors.json, inbox/, pending/, audit.log, bridge.log, bridge.pid, enabled, wake.json,
+wake-agents.json (#286: the other agents' own wake channels),
 wakes.json, public-path.json, tls/.
 
 Config (credo config, builtin < global < profile; the project layer is never read):
@@ -74,7 +75,8 @@ remote.bridge.* - see templates/config.default.yaml.
 Usage: credo-remote-bridge.py <command>
   start | stop | status [--probe] | funnel-check [--host <name>] | ensure | serve | pair
   revoke | info | sign-setup | sign-rotate
-  import-state <file> | post --session <id> <text> | wake setup|off|status|test
+  import-state <file> | post --session <id> <text>
+  wake setup|off|status|test [--agent <name>] [--repo <owner>/<name> [--pr <n>]]
   mailbox-setup <folder> [--name <node>] | mailbox-link <url> | mailbox-link --off
 
 Roles (item #232): pc (default) does all of the above on this machine. mailbox is an
@@ -1787,14 +1789,14 @@ class Replies(object):
         if d.get("v") != 253:
             self._migrate()
         self.waiters = 0
-        self.on_queued = None   # callback (wake channel), called after the item is stored
+        self.on_queued = None   # item -> wake outcome (wake channel), after the item is stored
         self.agent_for = None   # callback owner key -> agent name (for the stamp's to:)
         # callbacks set by the Bridge (#230); None = the pre-#230 behaviour (stamp every
         # item, wake when nobody waits)
         self.stamp_for = None   # (msg_id, to, owner) -> stamp this item?
         self.wake_for = None    # item -> trigger the wake channel for it?
         self.wake_why = None    # item -> why it is not woken (#242, recorded for `post`)
-        self.wake_ready = None  # () -> is a wake channel set up? (#242)
+        self.wake_ready = None  # () -> is any wake channel set up? (#242)
         self.peer_key = None    # handle -> identity key (post --to <remote peer>)
         self.on_added = None    # item -> None, after every stored item (federation push)
         self.fed_post = None    # pc: (session, handle, text, kind, at, fid) -> queue a post
@@ -2028,7 +2030,7 @@ class Replies(object):
         res = None
         if go:
             try:
-                res = self.on_queued()
+                res = self.on_queued(item)
             except Exception as exc:
                 log("wake failed: %s" % exc_label(exc))
                 res = {"state": "failed"}
@@ -2955,13 +2957,25 @@ def gh(args, timeout=30):
         return 127, "", str(exc)
 
 
-def wake_token():
+def wake_slug(name):
+    """A file-name-safe form of an agent name (wake-token-<slug>, credo-wake-<slug>)."""
+    return re.sub(r"[^a-z0-9]+", "-", str(name or "").lower()).strip("-")[:40] or "agent"
+
+
+def wake_token(agent=None):
     """Mailbox role: the GitHub token for the wake channel (remote.bridge.wake_token_file,
     default wake-token in the state dir, 0600): fine-grained, the wake repo only, pull
-    requests read/write. None without one."""
-    p = config().get("wake_token_file")
-    path = p if isinstance(p, str) and p else sp("wake-token")
-    tok = read_text(path).strip()
+    requests read/write. An agent with its own wake repo (#286) may have its own token in
+    wake-token-<agent slug> (a fine-grained token covers one account's repos); without one
+    the default token is used. None without any."""
+    tok = ""
+    if agent:
+        path = sp("wake-token-" + wake_slug(agent))
+        tok = read_text(path).strip()
+    if not re.fullmatch(r"[A-Za-z0-9_]{20,255}", tok):
+        p = config().get("wake_token_file")
+        path = p if isinstance(p, str) and p else sp("wake-token")
+        tok = read_text(path).strip()
     if not re.fullmatch(r"[A-Za-z0-9_]{20,255}", tok):
         return None
     try:
@@ -2983,10 +2997,11 @@ def github_api():
     return over.rstrip("/") if over and fed_url_ok(over) else "https://api.github.com"
 
 
-def gh_rest(method, path, body=None, timeout=30):
+def gh_rest(method, path, body=None, timeout=30, agent=None):
     """(rc, decoded json or None) of one GitHub REST call with the wake token (mailbox role:
-    no gh CLI there). No proxy, no redirects; rc 0 on a 2xx answer."""
-    tok = wake_token()
+    no gh CLI there; agent: whose wake channel, #286). No proxy, no redirects; rc 0 on a
+    2xx answer."""
+    tok = wake_token(agent)
     if not tok:
         return 127, None
     base = github_api()
@@ -3125,9 +3140,37 @@ def fed_wake_line(d, post_id):
             None)
 
 
+WAKE_AGENTS_FILE = "wake-agents.json"
+WAKE_REPO_RE = re.compile(r"[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}\Z")
+
+
+def wake_channel_ok(w):
+    """A wake channel record when it names a well-formed repo (owner/name) and PR number,
+    else None (the values go into API paths)."""
+    if not isinstance(w, dict) or not isinstance(w.get("repo"), str) \
+            or not WAKE_REPO_RE.match(w["repo"]) or w["repo"].split("/")[1] in (".", ".."):
+        return None
+    pr = w.get("pr")
+    if isinstance(pr, str) and pr.isdigit():
+        pr = int(pr)
+    if not isinstance(pr, int) or isinstance(pr, bool) or not 0 < pr < 10 ** 9:
+        return None
+    return dict(w, pr=pr)
+
+
+def wake_no_channel_reason(agent):
+    """Why an item for `agent` is not woken when that agent has no channel (#286): another
+    agent's wake repo is never used for it."""
+    return ("%s has no wake channel of its own (wake setup --agent %s); another agent's "
+            "channel is never used" % (agent, agent))[:WAKE_REASON_MAX]
+
+
 class Wake(object):
-    """The wake channel: a `wake` comment on the private PR, deleted again once the agent
-    fetched. The pc role posts with the gh CLI, the mailbox role with gh_rest (token file)."""
+    """The wake channels: a `wake` comment on a private PR, deleted again once the agent
+    fetched. One channel per agent (#286): the first configured agent's is wake.json (the
+    channel before #286, kept as it is), every other agent's sits in wake-agents.json under
+    its name. An agent without its own channel is never woken through another agent's repo.
+    The pc role posts with the gh CLI, the mailbox role with gh_rest (token file)."""
 
     def __init__(self):
         self.lock = threading.Lock()
@@ -3137,32 +3180,89 @@ class Wake(object):
         """Post one `wake` comment; True on success."""
         path = "repos/%s/issues/%s/comments" % (w["repo"], w["pr"])
         if is_mailbox():
-            return gh_rest("POST", path, {"body": "wake"})[0] == 0
+            return gh_rest("POST", path, {"body": "wake"}, agent=w.get("_agent"))[0] == 0
         return gh(["api", "-X", "POST", path, "-f", "body=wake"])[0] == 0
 
-    def conf(self):
-        """wake.json when it names a well-formed repo (owner/name) and PR number, else None
-        (the values go into API paths)."""
-        w = read_json(sp("wake.json"))
-        if not isinstance(w, dict) or not isinstance(w.get("repo"), str) \
-                or not re.fullmatch(r"[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}", w["repo"]) \
-                or w["repo"].split("/")[1] in (".", ".."):
-            return None
-        pr = w.get("pr")
-        if isinstance(pr, str) and pr.isdigit():
-            pr = int(pr)
-        if not isinstance(pr, int) or isinstance(pr, bool) or not 0 < pr < 10 ** 9:
-            return None
-        return dict(w, pr=pr)
+    @staticmethod
+    def first_agent():
+        return agents()[0]["name"]
 
-    def post(self):
-        """Post the wake comment (in a thread) unless one is still outstanding. Returns the
-        outcome (#242): none (no channel), skipped (outstanding), or requested with the PR
-        and the id ("wid") under which the thread records sent or failed."""
-        w = self.conf()
-        if not w:
-            return {"state": "none", "reason": "no wake channel set up"}
+    @staticmethod
+    def _agent_table():
+        d = read_json(sp(WAKE_AGENTS_FILE), {}) or {}
+        return d if isinstance(d, dict) else {}
+
+    def conf(self, agent=None):
+        """The wake channel of `agent` (default: the first agent) with its agent ("_agent")
+        and file ("_src": agents or legacy), else None. Its own entry in wake-agents.json
+        first; wake.json only for the first agent. An agent that is no longer configured
+        has none."""
+        agent = agent or self.first_agent()
+        if not any(a["name"] == agent for a in agents()):
+            return None
+        w = wake_channel_ok(self._agent_table().get(agent))
+        if w:
+            return dict(w, _agent=agent, _src="agents")
+        if agent == self.first_agent():
+            w = wake_channel_ok(read_json(sp("wake.json")))
+            if w:
+                return dict(w, _agent=agent, _src="legacy")
+        return None
+
+    def any(self):
+        """True when any wake channel is set up (#242: "none" wins over "skipped")."""
+        return wake_channel_ok(read_json(sp("wake.json"))) is not None or \
+            any(wake_channel_ok(v) for v in self._agent_table().values())
+
+    def channels(self):
+        """[(agent, channel or None, configured)] for every configured agent, then the
+        entries of agents that are no longer configured (status shows them; never used)."""
+        names = [a["name"] for a in agents()]
+        out = [(n, self.conf(n), True) for n in names]
+        for n, v in sorted(self._agent_table().items()):
+            if n not in names and wake_channel_ok(v):
+                out.append((n, wake_channel_ok(v), False))
+        return out
+
+    @staticmethod
+    def save(w):
+        """Write one channel record back to its file (internal keys stripped)."""
+        clean = {k: v for k, v in w.items() if not k.startswith("_")}
+        if w.get("_src") == "agents":
+            d = Wake._agent_table()
+            d[w["_agent"]] = clean
+            write_json(sp(WAKE_AGENTS_FILE), d)
+        else:
+            write_json(sp("wake.json"), clean)
+
+    @staticmethod
+    def remove(agent):
+        """Drop the channel of `agent` (its wake-agents.json entry; wake.json when it is
+        the first agent). True when something was removed."""
+        gone = False
+        d = Wake._agent_table()
+        if agent in d:
+            d.pop(agent)
+            write_json(sp(WAKE_AGENTS_FILE), d)
+            gone = True
+        if agent == Wake.first_agent() and os.path.exists(sp("wake.json")):
+            try:
+                os.unlink(sp("wake.json"))
+                gone = True
+            except OSError:
+                pass
+        return gone
+
+    def post(self, agent=None):
+        """Post the wake comment on `agent`'s channel (in a thread) unless one is still
+        outstanding there. Returns the outcome (#242): none (no channel for that agent),
+        skipped (outstanding), or requested with the PR and the id ("wid") under which the
+        thread records sent or failed."""
         with self.lock:
+            w = self.conf(agent)
+            if not w:
+                return {"state": "none", "reason": "no wake channel set up" if not self.any()
+                        else wake_no_channel_reason(agent or self.first_agent())}
             out = w.get("outstanding")
             try:
                 age = time.time() - float(out) if out else None
@@ -3172,40 +3272,43 @@ class Wake(object):
                 return {"state": "skipped", "reason": "%s (posted %s) and the chat has not "
                         "fetched since" % (WAKE_WHY_OUT, ago(age))}
             w["outstanding"] = time.time()
-            write_json(sp("wake.json"), w)
+            self.save(w)
         wid = secrets.token_hex(8)
         threading.Thread(target=self._post, args=(w, wid), daemon=True).start()
         return {"state": "requested", "pr": w["pr"], "wid": wid}
 
     def _post(self, w, wid=None):
         ok = self.comment(w)
-        audit("wake_posted" if ok else "wake_failed", repo_pr=str(w["pr"]))
+        audit("wake_posted" if ok else "wake_failed", repo_pr=str(w["pr"]),
+              agent=w.get("_agent"))
         if wid:
             wake_record("w:" + wid, {"state": "sent" if ok else "failed", "pr": w["pr"]})
         if not ok:
             with self.lock:
-                w2 = self.conf() or {}
-                w2.pop("outstanding", None)
-                if w2:
-                    write_json(sp("wake.json"), w2)
+                w2 = self.conf(w.get("_agent"))
+                if w2 and w2["repo"] == w["repo"] and w2["pr"] == w["pr"]:
+                    w2.pop("outstanding", None)
+                    self.save(w2)
 
-    def fetched(self):
-        w = self.conf()
-        if not w or not w.get("outstanding"):
-            return False
+    def fetched(self, agent=None):
+        """`agent`'s chat fetched: its outstanding wake is done, its wake comments go."""
         with self.lock:
+            w = self.conf(agent)
+            if not w or not w.get("outstanding"):
+                return False
             w.pop("outstanding", None)
-            write_json(sp("wake.json"), w)
+            self.save(w)
         threading.Thread(target=self.cleanup, args=(w,), daemon=True).start()
         return True
 
     def cleanup(self, w):
         """Delete the PR's wake comments (every page)."""
         if is_mailbox():
+            agent = w.get("_agent")
             ids = []
             for page in range(1, 11):
                 rc, got = gh_rest("GET", "repos/%s/issues/%s/comments?per_page=100&page=%d"
-                                  % (w["repo"], w["pr"], page))
+                                  % (w["repo"], w["pr"], page), agent=agent)
                 if rc != 0 or not isinstance(got, list):
                     break
                 ids += [c.get("id") for c in got if isinstance(c, dict)
@@ -3213,7 +3316,7 @@ class Wake(object):
                 if len(got) < 100:
                     break
             for cid in ids:
-                gh_rest("DELETE", "repos/%s/issues/comments/%d" % (w["repo"], cid))
+                gh_rest("DELETE", "repos/%s/issues/comments/%d" % (w["repo"], cid), agent=agent)
             return
         rc, out, _ = gh(["api", "--paginate", "repos/%s/issues/%s/comments" % (w["repo"], w["pr"]),
                          "--jq", '.[] | select(.body == "wake") | .id'], 120)
@@ -4002,12 +4105,12 @@ class Bridge(object):
         self.store = Store(sp("oauth-state.json"), self.resource)
         self.replies = Replies()
         self.wake = Wake()
-        self.replies.on_queued = self.wake.post
+        self.replies.on_queued = self.wake_post
         self.replies.agent_for = self.owner_agent
         self.replies.stamp_for = self.stamp_for
         self.replies.wake_for = self.wake_for
         self.replies.wake_why = self.wake_why
-        self.replies.wake_ready = lambda: self.wake.conf() is not None
+        self.replies.wake_ready = self.wake.any
         self.identities = Identities()
         self.identities.legacy_agent = self.client_agent
         self.identities.on_drop = self.replies.drop_cursors
@@ -4256,6 +4359,21 @@ class Bridge(object):
         if not self.owner_is_agent(owner):
             return False
         return not self.waiting.get(owner)
+
+    def wake_agent(self, item):
+        """The agent whose wake channel an item goes to (#286): the agent bound to (or
+        paired with) its owner, the agent it is addressed to, else None (an unaddressed
+        item: the first agent, as before)."""
+        owner = self.item_owner(item)
+        if owner is None:
+            return item.get("to") or None
+        if ":" not in owner:
+            return self.client_agent(owner)
+        return self.identities.agent_of(owner)
+
+    def wake_post(self, item):
+        """Wake the channel of the item's agent only (#286), never another agent's."""
+        return self.wake.post(self.wake_agent(item))
 
     def wake_why(self, item):
         """Why wake_for did not wake for an item (#242: `post` prints it)."""
@@ -4752,7 +4870,7 @@ class Bridge(object):
         names = {}
         if items:
             if self.owner_is_agent(who["key"]):
-                self.wake.fetched()
+                self.wake.fetched(who.get("agent") or self.owner_agent(who["key"]))
             names = {r["session"]: r["name"] for r in rows}
         out = []
         for i in items:
@@ -8646,7 +8764,6 @@ def run_status(_args):
     now = time.time()
     toks = [t for t in (st.get("tokens") or {}).values() if isinstance(t, dict) and t.get("exp", 0) > now]
     win = pair_window()
-    w = read_json(sp("wake.json"))
     na = cert_not_after(tls_paths()[0])
     allow = allowlist()
     print("role:      %s" % role())
@@ -8662,8 +8779,12 @@ def run_status(_args):
     print("pairing:   %s" % ("open, %d s left, %d tries left" % (
         win["exp"] - now, win["tries"]) if win else "closed"))
     print("cert:      %s" % ("expires in %d days" % ((na - now) // 86400) if na else "none"))
-    print("wake:      %s" % ("%s PR #%s" % (w["repo"], w["pr"]) if isinstance(w, dict)
-                             and w.get("repo") else "off"))
+    chans = Wake().channels()
+    if len(chans) == 1:
+        print("wake:      %s" % wake_channel_text(chans[0][1]))
+    else:
+        # #286: one channel per agent
+        print("wake:      %s" % "; ".join(wake_status_lines()))
     routed = funnel_routed(rec.get("port") if rec else bridge_port())
     print("funnel:    %s" % {True: "443 -> this bridge", False: "not routed here",
                              None: "unknown"}[routed])
@@ -9491,7 +9612,7 @@ def post_wake(item_id, kind, via_mailbox=False):
         return "wake: none (a %s update does not wake the chat)" % kind, None
     if via_mailbox:
         return "wake: pending (the mailbox decides when the reply arrives there)", None
-    if Wake().conf() is None:
+    if not Wake().any():
         return "wake: none (no wake channel set up)", None
     if daemon_record() is None:
         return ("wake: pending (the bridge is not running; it decides when it picks the post "
@@ -9848,114 +9969,279 @@ def run_context(args):
     return 0
 
 
+def wake_agent_arg(args):
+    """(agent name, error) of `--agent` (#286; name, kind or alias), default the first
+    agent."""
+    word = getattr(args, "agent", None)
+    if not word:
+        return Wake.first_agent(), None
+    try:
+        return resolve_agent(word)["name"], None
+    except AgentError as exc:
+        return None, str(exc)
+
+
+def wake_channel_text(w):
+    return "%s PR #%s" % (w["repo"], w["pr"]) if w else "off"
+
+
+def wake_status_lines():
+    """One line per agent: its wake channel or off (#286); an entry of an agent that is no
+    longer configured is listed as never used."""
+    out = []
+    for name, w, configured in Wake().channels():
+        out.append("%s: %s%s" % (name, wake_channel_text(w), "" if configured
+                                 else " (not a configured agent; never used)"))
+    return out
+
+
 def run_wake(args):
     ensure_dirs()
+    agent, err = wake_agent_arg(args)
+    if err:
+        print("wake: %s" % err)
+        return 2
+    label = " (%s)" % agent if getattr(args, "agent", None) else ""
+    if args.action != "setup" and (getattr(args, "repo", None) or getattr(args, "pr", None)):
+        print("wake: --repo and --pr go with `wake setup` only")
+        return 2
     if args.action == "off":
-        try:
-            os.unlink(sp("wake.json"))
-        except OSError:
-            pass
-        print("wake channel: off (the GitHub repo is left as it is)")
+        Wake.remove(agent)
+        print("wake channel%s: off (the GitHub repo is left as it is)" % label)
         return 0
     if args.action == "status":
-        w = read_json(sp("wake.json"))
-        print("wake channel: %s" % ("%s PR #%s" % (w["repo"], w["pr"]) if isinstance(w, dict)
-                                    and w.get("repo") else "off"))
+        if label:
+            print("wake channel%s: %s" % (label, wake_channel_text(Wake().conf(agent))))
+            return 0
+        chans = Wake().channels()
+        if len(chans) == 1:
+            print("wake channel: %s" % wake_channel_text(chans[0][1]))
+            return 0
+        for line in wake_status_lines():
+            print("wake channel (%s" % line.replace(": ", "): ", 1))
         return 0
     if args.action == "test":
-        w = Wake().conf()
+        w = Wake().conf(agent)
         if not w:
-            print("wake channel: off")
+            print("wake channel%s: off" % label)
             return 2
-        if is_mailbox() and not wake_token():
-            print("wake test: no GitHub token (wake-token in the state dir)")
+        if is_mailbox() and not wake_token(agent):
+            print("wake test: no GitHub token (wake-token or wake-token-%s in the state dir)"
+                  % wake_slug(agent))
             return 2
         ok = Wake.comment(w)
-        print("wake test: %s" % ("posted" if ok else "failed"))
+        print("wake test%s: %s" % (label, "posted" if ok else "failed"))
         return 0 if ok else 2
     if is_mailbox():
-        print("wake setup: run it on the pc; mailbox-setup copies wake.json, and the mailbox "
-              "needs a fine-grained GitHub token for that repo in data/wake-token (0600)")
+        print("wake setup: run it on the pc; mailbox-setup copies the wake channels, and the "
+              "mailbox needs a fine-grained GitHub token for each wake repo in data/wake-token "
+              "(or data/wake-token-<agent> for an agent's own repo in another account; 0600)")
         return 2
-    return wake_setup()
+    return wake_setup(agent, getattr(args, "repo", None), getattr(args, "pr", None))
 
 
-def wake_setup():
+def gh_json(args, timeout=30):
+    """(rc, decoded json or None) of one gh api call."""
+    rc, out, _ = gh(args, timeout)
+    if rc != 0:
+        return rc, None
+    try:
+        return 0, json.loads(out)
+    except ValueError:
+        return 0, None
+
+
+def wake_create_pr(repo):
+    """Create the wake branch, a file on it and the draft PR in `repo`; the PR number as a
+    string, or None (printed why)."""
+    rc, base, _ = gh(["api", "repos/%s" % repo, "--jq", ".default_branch"])
+    base = base.strip() or "main"
+    if not re.fullmatch(r"[A-Za-z0-9._/-]{1,100}", base):
+        base = "main"
+    rc, sha, _ = gh(["api", "repos/%s/git/ref/heads/%s" % (repo, base), "--jq", ".object.sha"])
+    sha = sha.strip()
+    if rc != 0 or not re.fullmatch(r"[0-9a-f]{40}", sha):
+        print("wake setup: cannot read the main branch of %s" % repo)
+        return None
+    gh(["api", "-X", "POST", "repos/%s/git/refs" % repo, "-f", "ref=refs/heads/wake",
+        "-f", "sha=" + sha])
+    content = base64.b64encode(b"credo remote bridge wake channel\n").decode()
+    gh(["api", "-X", "PUT", "repos/%s/contents/wake.md" % repo, "-f",
+        "message=wake channel", "-f", "content=" + content, "-f", "branch=wake"])
+    rc, out, err = gh(["api", "-X", "POST", "repos/%s/pulls" % repo, "-f", "head=wake",
+                       "-f", "base=" + base, "-f", "title=credo wake channel",
+                       "-F", "draft=true", "-f",
+                       "body=Comments here wake the remote agent. Keep this repo private.",
+                       "--jq", ".number"])
+    pr = out.strip()
+    if rc != 0 or not pr.isdigit():
+        print("wake setup: creating the draft PR failed: %s" % err.strip()[:200])
+        return None
+    return pr
+
+
+def wake_own_repo(user, name):
+    """(repo, pr) of the wake repo `name` in the gh user's account, created private with a
+    draft PR when missing; None when it cannot be used (printed why)."""
+    repo = "%s/%s" % (user, name)
+    # REST API only (gh api), so old gh releases without newer subcommand flags work too
+    rc, priv, _ = gh(["api", "repos/%s" % repo, "--jq", ".private"])
+    if rc != 0:
+        rc, _, err = gh(["api", "-X", "POST", "user/repos", "-f", "name=" + name,
+                         "-F", "private=true", "-F", "auto_init=true", "-f",
+                         "description=credo remote bridge wake channel (keep private)"])
+        if rc != 0:
+            print("wake setup: creating %s failed: %s" % (repo, err.strip()[:200]))
+            return None
+        priv = "true"
+    if priv.strip().lower() != "true":
+        print("wake setup: %s is not private. Refused: in a public repo anyone could wake "
+              "your agent and put text in front of it. Make it private first." % repo)
+        return None
+    rc, out, _ = gh(["api", "repos/%s/pulls?state=open&head=%s:wake" % (repo, user),
+                     "--jq", ".[0].number"])
+    pr = out.strip()
+    if rc != 0 or not pr.isdigit():
+        pr = wake_create_pr(repo)
+    return (repo, pr) if pr else None
+
+
+def wake_use_repo(repo, pr=None):
+    """(repo, pr) of an EXISTING repo (#286 `--repo`, e.g. one of the agent's own account
+    or organisation): private only, the gh login must be able to read it (read access is
+    what commenting on a private repo's PR needs) and the PR must be open and not locked
+    for it. The PR: `--pr`, else the open PR from a branch named wake, else the only open
+    PR; with none open, one is created when the login may push. None (printed why)."""
+    rc, info = gh_json(["api", "repos/%s" % repo])
+    if rc != 0 or not isinstance(info, dict):
+        print("wake setup: cannot read %s with your gh login (does it exist, and may this "
+              "account see it?)" % repo)
+        return None
+    if info.get("private") is not True:
+        print("wake setup: %s is not private. Refused: in a public repo anyone could wake "
+              "your agent and put text in front of it. Make it private first." % repo)
+        return None
+    perm = info.get("permissions") if isinstance(info.get("permissions"), dict) else {}
+    push = any(perm.get(k) is True for k in ("push", "maintain", "admin"))
+    if not push and perm.get("pull") is not True and perm.get("triage") is not True:
+        print("wake setup: your gh login has no read access to %s, so it cannot comment "
+              "there" % repo)
+        return None
+    if pr:
+        rc, cand = gh_json(["api", "repos/%s/pulls/%d" % (repo, pr)])
+        if rc != 0 or not isinstance(cand, dict) or cand.get("state") != "open":
+            print("wake setup: %s has no open pull request #%d" % (repo, pr))
+            return None
+    else:
+        rc, open_prs = gh_json(["api", "repos/%s/pulls?state=open&per_page=100" % repo])
+        if rc != 0 or not isinstance(open_prs, list):
+            print("wake setup: cannot list the pull requests of %s" % repo)
+            return None
+        open_prs = [p for p in open_prs if isinstance(p, dict)
+                    and isinstance(p.get("number"), int)]
+        wake = [p for p in open_prs if isinstance(p.get("head"), dict)
+                and p["head"].get("ref") == "wake"]
+        cand = wake[0] if len(wake) == 1 else open_prs[0] if len(open_prs) == 1 else None
+        if cand is None and not open_prs:
+            if not push:
+                print("wake setup: %s has no open pull request and your gh login may not "
+                      "create one; open one there (a draft PR is enough) and run setup "
+                      "again" % repo)
+                return None
+            num = wake_create_pr(repo)
+            return (repo, num) if num else None
+        if cand is None:
+            print("wake setup: %s has %d open pull requests; name the wake PR with --pr "
+                  "<number>" % (repo, len(open_prs)))
+            return None
+    if cand.get("locked") is True and not push:
+        print("wake setup: the conversation of %s PR #%s is locked; your gh login cannot "
+              "comment there" % (repo, cand.get("number")))
+        return None
+    return repo, str(cand.get("number"))
+
+
+def wake_setup(agent=None, repo=None, pr=None):
+    """Set up the wake channel of `agent` (#286; default the first agent, whose channel
+    stays wake.json): `repo` an existing private repo (its open PR, or `pr`), else the
+    user's own credo-wake (first agent) or credo-wake-<agent> repo, created when missing.
+    One repo and PR never serves two agents."""
+    agent = agent or Wake.first_agent()
+    first = agent == Wake.first_agent()
+    if repo is not None and (not WAKE_REPO_RE.match(repo)
+                             or repo.split("/")[1] in (".", "..")):
+        print("wake setup: --repo wants <owner>/<name>")
+        return 2
+    if pr is not None and (not repo or not 0 < pr < 10 ** 9):
+        print("wake setup: --pr wants a pull request number and goes with --repo")
+        return 2
     rc, user, _ = gh(["api", "user", "--jq", ".login"])
     user = user.strip()
     if rc != 0 or not re.fullmatch(r"[A-Za-z0-9-]{1,39}", user):
         print("wake setup: gh is not logged in (run gh auth login)")
         return 2
-    repo = "%s/%s" % (user, WAKE_REPO_NAME)
-    # REST API only (gh api), so old gh releases without newer subcommand flags work too
-    rc, priv, _ = gh(["api", "repos/%s" % repo, "--jq", ".private"])
-    if rc != 0:
-        rc, _, err = gh(["api", "-X", "POST", "user/repos", "-f", "name=" + WAKE_REPO_NAME,
-                         "-F", "private=true", "-F", "auto_init=true", "-f",
-                         "description=credo remote bridge wake channel (keep private)"])
-        if rc != 0:
-            print("wake setup: creating %s failed: %s" % (repo, err.strip()[:200]))
-            return 2
-        priv = "true"
-    if priv.strip().lower() != "true":
-        print("wake setup: %s is not private. Refused: in a public repo anyone could wake "
-              "your agent and put text in front of it. Make it private first." % repo)
+    if repo:
+        got = wake_use_repo(repo, pr)
+    else:
+        got = wake_own_repo(user, WAKE_REPO_NAME if first
+                            else "%s-%s" % (WAKE_REPO_NAME, wake_slug(agent)))
+    if not got:
         return 2
-    rc, out, _ = gh(["api", "repos/%s/pulls?state=open&head=%s:wake" % (repo, user),
-                     "--jq", ".[0].number"])
-    pr = out.strip()
-    if rc != 0 or not pr.isdigit():
-        rc, base, _ = gh(["api", "repos/%s" % repo, "--jq", ".default_branch"])
-        base = base.strip() or "main"
-        if not re.fullmatch(r"[A-Za-z0-9._/-]{1,100}", base):
-            base = "main"
-        rc, sha, _ = gh(["api", "repos/%s/git/ref/heads/%s" % (repo, base), "--jq", ".object.sha"])
-        sha = sha.strip()
-        if rc != 0 or not re.fullmatch(r"[0-9a-f]{40}", sha):
-            print("wake setup: cannot read the main branch of %s" % repo)
+    repo, pr = got
+    for name, w, _configured in Wake().channels():
+        if name != agent and w and w["repo"].lower() == repo.lower() and w["pr"] == int(pr):
+            print("wake setup: %s PR #%s is already the wake channel of %s; each agent needs "
+                  "its own (a comment there would wake both)" % (repo, pr, name))
             return 2
-        gh(["api", "-X", "POST", "repos/%s/git/refs" % repo, "-f", "ref=refs/heads/wake",
-            "-f", "sha=" + sha])
-        content = base64.b64encode(b"credo remote bridge wake channel\n").decode()
-        gh(["api", "-X", "PUT", "repos/%s/contents/wake.md" % repo, "-f",
-            "message=wake channel", "-f", "content=" + content, "-f", "branch=wake"])
-        rc, out, err = gh(["api", "-X", "POST", "repos/%s/pulls" % repo, "-f", "head=wake",
-                           "-f", "base=" + base, "-f", "title=credo wake channel",
-                           "-F", "draft=true", "-f",
-                           "body=Comments here wake the remote agent. Keep this repo private.",
-                           "--jq", ".number"])
-        pr = out.strip()
-        if rc != 0 or not pr.isdigit():
-            print("wake setup: creating the draft PR failed: %s" % err.strip()[:200])
-            return 2
-    write_json(sp("wake.json"), {"repo": repo, "pr": int(pr)})
-    audit("wake_setup", repo_pr=pr)
-    print("wake channel: %s PR #%s" % (repo, pr))
-    print("In the agent: add an automation 'GitHub PR activity' on repo %s, PR #%s, "
+    rec = {"repo": repo, "pr": int(pr)}
+    if first:
+        write_json(sp("wake.json"), rec)
+        table = Wake._agent_table()
+        if agent in table:
+            table.pop(agent)
+            write_json(sp(WAKE_AGENTS_FILE), table)
+    else:
+        table = Wake._agent_table()
+        table[agent] = rec
+        write_json(sp(WAKE_AGENTS_FILE), table)
+    audit("wake_setup", repo_pr=pr, agent=agent)
+    print("wake channel%s: %s PR #%s" % ("" if first and len(agents()) == 1
+                                         else " (%s)" % agent, repo, pr))
+    print("In the agent %s: add an automation 'GitHub PR activity' on repo %s, PR #%s, "
           "comments on; its task: call wait_replies without a cursor and handle the new "
-          "messages from ALL sessions (standing instruction in `info`, stored in the "
-          "agent's persistent instructions)." % (repo, pr))
+          "messages from ALL sessions (standing instruction in `info%s`, stored in the "
+          "agent's persistent instructions). `wake test%s` posts one test comment."
+          % (agent, repo, pr, "" if first else " --agent %s" % agent,
+             "" if first else " --agent %s" % agent))
     return 0
 
 
-def print_info(host=None):
+def print_info(host=None, agent=None):
+    """The setup steps; the standing instruction names the wake channel of `agent` (#286;
+    default the first agent). With several agents a closing line lists every channel."""
     host = host or public_host() or "<your-host>.ts.net"
-    w = read_json(sp("wake.json"))
-    wake = "%s PR #%s" % (w["repo"], w["pr"]) if isinstance(w, dict) and w.get("repo") \
-        else "<github-user>/%s PR #1 (after `wake setup`)" % WAKE_REPO_NAME
+    first = not agent or agent == Wake.first_agent()
+    w = Wake().conf(agent)
+    wake = wake_channel_text(w) if w else "<github-user>/%s PR #1 (after `wake setup%s`)" % (
+        WAKE_REPO_NAME if first else "%s-%s" % (WAKE_REPO_NAME, wake_slug(agent)),
+        "" if first else " --agent %s" % agent)
     print(SETUP_TEXT % {"host": host, "scope": SCOPE, "wait": WAIT_MAX, "wake": wake,
                         "repo": wake.split(" ")[0], "dot_url": DOT_INSTRUCTIONS_URL,
-                        "recog": recognition_text()})
+                        "recog": recognition_text(agent)})
+    if len(agents()) > 1:
+        print("Wake channels (one per agent; `info --agent <name>` shows the steps with that "
+              "agent's channel): %s" % "; ".join(wake_status_lines()))
 
 
-def recognition_text():
+def recognition_text(agent=None):
     """The standing-instruction sentence on how the agent's conversation is recognised:
-    automatically (one dot agent), else by calling rename with its name first."""
+    automatically (one dot agent), else by calling rename with its name first. For another
+    agent than the dot (#286 `info --agent`) the rename sentence with that agent's name."""
     dot = dot_agent()
-    if dot:
+    if dot and (not agent or agent == dot):
         return ("The bridge recognises you as \"%s\" automatically; if another conversation "
                 "ever took that name over, call rename with \"%s\" to take it back." % (dot, dot))
-    name = agents()[0]["name"]
+    name = agent or agents()[0]["name"]
     return ("Before your first other credo call in a conversation, call rename with \"%s\" "
             "(that marks this conversation as the agent: only then do you get the sessions' "
             "posts and wake signals)." % name)
@@ -10086,6 +10372,10 @@ Steps (nothing here touched any device yet):
    data/wake-token (0600, owner 10001); data/wake.json is copied when the pc has one (else
    run `wake setup` on the pc first and set up again with --force). Test with
      docker compose exec bridge python3 /opt/credo/scripts/credo-remote-bridge.py wake test
+   An agent with its own wake channel (`wake setup --agent <name>` on the pc) is copied
+   too (data/wake-agents.json); its repo needs the token as well: one token for repos of
+   the same account, else its own token in data/wake-token-<agent> (lowercase, other
+   characters as -); test with `wake test --agent <name>`.
    Without it the mailbox still queues and relays, but it cannot wake the agent (e.g. the
    dot): while the pc is off, replies and messages for the agent wait until it next looks
    by itself.
@@ -10216,6 +10506,14 @@ def run_mailbox_setup(args):
     if w:
         # the same wake repo and PR (the token for it is the user's step on the device)
         write_json(os.path.join(dst, "data", "wake.json"), {"repo": w["repo"], "pr": w["pr"]})
+    # #286: every other agent's own wake channel too (repo and PR only); --force drops the
+    # ones the pc no longer has, so the mailbox never wakes through a removed channel
+    first = Wake.first_agent()
+    table = dict((n, {"repo": c["repo"], "pr": c["pr"]}) for n, c, ok in Wake().channels()
+                 if ok and c and n != first)
+    tpath = os.path.join(dst, "data", WAKE_AGENTS_FILE)
+    if table or os.path.exists(tpath):
+        write_json(tpath, table)
     if not os.path.exists(os.path.join(dst, "ts.env")):
         write_private(os.path.join(dst, "ts.env"), TS_ENV % {"name": name})
     write_bridge_env(os.path.join(dst, "bridge.env"), agent_defs())
@@ -10312,8 +10610,14 @@ def run_mailbox_link(args):
     return 0
 
 
-def run_info(_args):
-    print_info()
+def run_info(args):
+    agent = None
+    if getattr(args, "agent", None):
+        agent, err = wake_agent_arg(args)
+        if err:
+            print("info: %s" % err)
+            return 2
+    print_info(agent=agent)
     return 0
 
 
@@ -10342,7 +10646,8 @@ def main(argv=None):
     s.add_argument("--agent", help="bind the client approved in this window to this agent "
                    "(name, kind or alias; default the first agent)")
     sub.add_parser("revoke")
-    sub.add_parser("info")
+    s = sub.add_parser("info")
+    s.add_argument("--agent", help="show the steps with this agent's wake channel (#286)")
     for name in ("sign-setup", "sign-rotate"):
         s = sub.add_parser(name)
         s.add_argument("--agent", help="the agent the paste text is for (name, kind or "
@@ -10370,6 +10675,11 @@ def main(argv=None):
     s.add_argument("--session")
     s = sub.add_parser("wake")
     s.add_argument("action", nargs="?", default="status", choices=("setup", "off", "status", "test"))
+    s.add_argument("--agent", help="the agent whose wake channel (name, kind or alias; default "
+                   "the first agent, whose channel is wake.json)")
+    s.add_argument("--repo", help="setup: an existing PRIVATE repo <owner>/<name> to use "
+                   "(its open PR; default: your own credo-wake repo, created when missing)")
+    s.add_argument("--pr", type=int, help="setup with --repo: the pull request to comment on")
     s = sub.add_parser("mailbox-setup", help="prepare an always-on mailbox folder (optional)")
     s.add_argument("dir")
     s.add_argument("--name", default="credo-mailbox", help="the mailbox's tailnet node name")

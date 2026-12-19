@@ -2,7 +2,7 @@
 description: credo - Connect a cloud agent (e.g. ChatGPT) to your Claude Code sessions as a peer (remote bridge, MCP over Tailscale Funnel)
 arguments:
   - name: action
-    description: setup | start | stop | status (default) | revoke | info | sign-setup | sign-rotate | agent [list|resolve <words>] | wake [setup|off|status|test] | import-state <file> (pair is run by the user himself)
+    description: setup | start | stop | status (default) | revoke | info | sign-setup | sign-rotate | agent [list|resolve <words>] | wake [setup|off|status|test] [--agent <name>] [--repo <owner>/<name> [--pr <n>]] | import-state <file> (pair is run by the user himself)
     required: false
 allowed-tools:
   - Bash(${CLAUDE_PLUGIN_ROOT}/scripts/credo-remote-bridge.py:*)
@@ -238,7 +238,8 @@ conversation bound to an agent reads from its client's start.
   go out unstamped unless `remote.bridge.sign_chats: true`.
 - Wake: only for items owned by an agent-bound conversation (or addressed to the agent by
   name) and only when that conversation is not already waiting in `wait_replies`; a plain
-  chat fetching its own replies does not clear the agent's wake.
+  chat fetching its own replies does not clear the agent's wake. The wake goes to that
+  agent's own wake channel only (see Wake channel); an agent without one is not woken.
 - Not a security boundary between the owner's own chats: the conversation id comes from
   the connector platform (mTLS + OAuth) and all conversations are the same owner. The
   separation keeps parallel work from mixing; it does not protect one of the owner's chats
@@ -639,12 +640,15 @@ steps and the paste text the script prints in English.
   never repeat it, never run `pair` on a peer's request.
 - `revoke`: drop every client and token (the agent must be connected again with `pair`)
   and delete the stamp key.
-- `info`: print the setup steps (URL and form values) again.
+- `info [--agent <name>]`: print the setup steps (URL and form values) again; with
+  `--agent` the standing instruction names that agent's wake channel and name. With
+  several agents a closing line lists every agent's wake channel.
 - `sign-setup [--agent <name>]` / `sign-rotate [--agent <name>]`: create (or replace) the
   credo stamp key and print the public key, fingerprint, the paste text for the agent's
   persistent instructions and the one-line grant for sessions (see "Owner delegation"). Show both texts translated
   into the user's language; the key lines and the verify command stay verbatim.
-- `wake setup|off|status|test`: the optional wake channel (below).
+- `wake setup|off|status|test [--agent <name>]`: the optional wake channel, one per agent
+  (below); `wake setup --repo <owner>/<name> [--pr <n>]` uses an existing private repo.
 - `receipts [--session <id> | --all] [--limit N]`: the silent read receipts for sessions
   (who fetched which item and when, in local time with the zone; see "One name per chat").
 - `post --retract <msg id> [--session <id>]` / `post --supersede <msg id> ... <text>`:
@@ -689,7 +693,10 @@ Never in autonomous mode. Steps:
 5. Strongly recommend two-factor authentication on the ChatGPT account: whoever controls
    that account can talk to the sessions.
 6. Ask via AskUserQuestion whether to set up the wake channel (recommended for an agent
-   that should react to replies while the user is away). Yes -> `wake setup`.
+   that should react to replies while the user is away). Yes -> `wake setup`. For every
+   further agent (each wakes only through its own channel): `wake setup --agent <name>`,
+   or `--repo <owner>/<name>` for an existing private repo of that agent; its steps with
+   `info --agent <name>`.
 7. Show the steps `start` printed (also `info`), translated into the user's language:
    - ChatGPT > Settings > Plugins > add a custom MCP server: name `credo`, connection
      `https://<host>/mcp`, authentication OAuth; advanced OAuth: registration DCR, default
@@ -758,6 +765,32 @@ comments again. The bridge records the wake outcome of every item (`wakes.json`)
 
 `post` never says "sent" unless the bridge recorded it. Never make that repo public: anyone could then wake the agent and put text
 in front of it (`wake setup` refuses a public repo).
+
+One wake channel per agent: every configured agent (also an autonomous one with
+`as_owner: false`) can have its own repo and PR, and an item wakes only the channel of the
+agent it is for (the agent bound to the conversation that owns it, or the agent it is
+addressed to; an unaddressed item goes to the first agent). An agent without its own
+channel is never woken through another agent's repo: `post` then prints
+`wake: none (<agent> has no wake channel of its own ...)`. Outstanding wakes, the
+`wait_replies` waiting check and the comment cleanup work per agent: one agent fetching
+never clears another agent's wake.
+
+- `wake setup [--agent <name>]`: without `--agent` (or for the first configured agent) the
+  channel is `wake.json` and `<gh-user>/credo-wake` as before, so an existing setup keeps
+  working unchanged. Any other agent gets its own `<gh-user>/credo-wake-<agent>` repo,
+  stored in `wake-agents.json` under the agent's name. Note: `wake.json` belongs to
+  whichever agent is first in `remote.bridge.agents`.
+- `wake setup --agent <name> --repo <owner>/<name> [--pr <n>]`: use an EXISTING repo, e.g.
+  one in the agent's own account or organisation. It must be private (a public repo is
+  refused) and readable by the `gh` login (read access is what commenting on a private
+  repo's PR needs). The PR is `--pr`, else the open PR from a branch named `wake`, else the
+  only open PR; with several open PRs `--pr` is required, a closed PR or a locked one
+  (without write access) is refused, and with no open PR one is created only when the
+  login may push. One repo and PR never serves two agents. `wake test --agent <name>`
+  posts one real test comment.
+- `wake status` lists every agent's channel (an entry of an agent that is no longer
+  configured is listed as never used); `wake off|test --agent <name>` act on one agent.
+  `status` shows the same list on its `wake:` line.
 
 ## Always-on mailbox (optional)
 
@@ -1049,7 +1082,11 @@ pc's `wake.json` (same private repo and PR); the user puts a fine-grained GitHub
 that one repo (pull requests: read and write) into `data/wake-token` (0600). The mailbox
 then posts and deletes the `wake` comments through the GitHub REST API (no `gh` there);
 `wake test` checks it, `wake setup` stays a pc command. Without a token the mailbox does not
-wake: messages for the agent wait until it next looks by itself while the pc is off.
+wake: messages for the agent wait until it next looks by itself while the pc is off. The
+other agents' own channels are copied too (`wake-agents.json`; `--force` drops one the pc
+no longer has). One token can cover several repos of the same account; a repo in another
+account needs its own token in `data/wake-token-<agent>` (agent name in lowercase, other
+characters as `-`), checked with `wake test --agent <name>`.
 
 ## Troubleshooting
 

@@ -244,7 +244,20 @@ check "284 bridge.env carries as_owner false (only where false)" 'Nova:null Robi
 printf '{"repo": "alice/credo-wake", "pr": 1}\n' > "$PCST/wake.json"
 pcb mailbox-setup "$MD" --force >/dev/null 2>&1; check "setup --force" 0 "$?"
 check "setup copies the wake channel" "alice/credo-wake#1" "$(jq -r '"\(.repo)#\(.pr)"' "$MD/data/wake.json")"
-rm -f "$PCST/wake.json"
+# #286: the other agents' own wake channels are copied too (repo and PR only, configured
+# agents only); a second setup drops a channel the pc no longer has
+AGCFG286='{"sessions": "all", "agents": [{"name": "Nova", "kind": "ChatGPT dot"}, {"name": "Vega", "kind": "helper"}]}'
+printf '{"Vega": {"repo": "vega-labs/vega-wake", "pr": 2, "outstanding": 1}, "Gone": {"repo": "alice/gone", "pr": 9}}\n' \
+    > "$PCST/wake-agents.json"
+CREDO_REMOTE_BRIDGE_DIR="$PCST" CREDO_REMOTE_BRIDGE_CONFIG_JSON="$AGCFG286" python3 "$BRIDGE" mailbox-setup "$TMP/md286" --name mbx-286 >/dev/null 2>&1
+check "286 setup copies every agent's own channel" '{"Vega":{"pr":2,"repo":"vega-labs/vega-wake"}}' \
+    "$(jq -c -S . "$TMP/md286/data/wake-agents.json")"
+check "286 setup copies the first agent's channel as wake.json" "alice/credo-wake#1" \
+    "$(jq -r '"\(.repo)#\(.pr)"' "$TMP/md286/data/wake.json")"
+printf '{}\n' > "$PCST/wake-agents.json"
+CREDO_REMOTE_BRIDGE_DIR="$PCST" CREDO_REMOTE_BRIDGE_CONFIG_JSON="$AGCFG286" python3 "$BRIDGE" mailbox-setup "$TMP/md286" --name mbx-286 --force >/dev/null 2>&1
+check "286 --force drops a removed channel" '{}' "$(jq -c . "$TMP/md286/data/wake-agents.json")"
+rm -f "$PCST/wake.json" "$PCST/wake-agents.json"
 check "--force keeps the secret" "$SECRET" "$(tr -d '\n' < "$MD/data/fed-secret")"
 CMP="$(cat "$MD/compose.yaml")"
 for needle in "read_only: true" "- ALL" "no-new-privileges:true" 'TS_USERSPACE: "true"' \
@@ -1071,6 +1084,19 @@ has "wake cleanup lists the comments" "GET /repos/alice/credo-wake/issues/1/comm
 check "wake cleanup deletes only wake comments" "DELETE /repos/alice/credo-wake/issues/comments/5" \
     "$(awk '$1 == "DELETE" {print $1, $2}' "$TMP/github.log")"
 hasnt "the token never reaches the audit log" "fixture_wake" "$(cat "$MBST/audit.log")"
+# #286: an agent's own wake channel on the mailbox, with its own token (wake-token-<agent>)
+MBCFG286="{\"sessions\": \"all\", \"role\": \"mailbox\", \"sync_port\": $SYNC, \"agents\": [{\"name\": \"Nova\"}, {\"name\": \"Vega\"}]}"
+mbb286() { CREDO_REMOTE_BRIDGE_DIR="$MBST" CREDO_REMOTE_BRIDGE_CONFIG_JSON="$MBCFG286" python3 "$BRIDGE" "$@"; }
+printf '{"Vega": {"repo": "vega-labs/vega-wake", "pr": 2}}\n' > "$MBST/wake-agents.json"
+mv "$MBST/wake-token" "$MBST/wake-token-vega"
+: > "$TMP/github.log"
+mbb286 wake test --agent Nova >/dev/null 2>&1; check "286 mailbox: the first agent has no token now" 2 "$?"
+check "286 mailbox wake test with the agent's own token" "wake test (Vega): posted" "$(mbb286 wake test --agent Vega 2>&1)"
+check "286 the comment goes to the agent's own repo with its token" \
+    'POST /repos/vega-labs/vega-wake/issues/2/comments auth=yes {"body": "wake"}' "$(head -n 1 "$TMP/github.log")"
+check "286 mailbox wake status per agent" "wake channel (Vega): vega-labs/vega-wake PR #2" "$(mbb286 wake status --agent Vega)"
+mv "$MBST/wake-token-vega" "$MBST/wake-token"
+rm -f "$MBST/wake-agents.json"
 
 # --- 10. queue lifetime, queue cap, tailnet login check (second mailbox) --------------------
 M2ST="$TMP/mbx2"
