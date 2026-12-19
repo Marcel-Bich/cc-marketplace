@@ -700,7 +700,8 @@ steps and the paste text the script prints in English.
   each way, plus the mailbox path when one is linked). The task text fetches with
   `wait_replies` without cursor, session or filter, short timeout; with a linked mailbox it
   fetches BOTH connectors on every run (an empty fetch on one says nothing about the other:
-  a message that lies only on the mailbox is never seen through the pc connector), answers
+  mailbox items for the agent are forwarded to the pc only while the pc syncs, so while it
+  is off a message can lie only on the mailbox; reading both never shows one twice), answers
   through the connector the message came on, never answers ack, receipt, retracted, expired
   or redelivered items, and answers once or ends the run. Show it translated into the user's
   language (commands, names and the PR stay verbatim). `--send` posts it to the agent with
@@ -893,6 +894,25 @@ Federation (when the pc bridge is linked and both run):
   `delivery`); a message to one is queued (`queued: true`), the pc delivers it within
   seconds and the sender gets the `ack`, the session's answers and errors as usual, with
   `via: pc`.
+- Agent items reach the pc (#290): a message a mailbox chat sends to an agent's identity on
+  the mailbox (the dot bound there) is also delivered to the conversation bound to the same
+  agent on the pc, while the pc syncs (`pc_online`) and runs a credo that takes it
+  (capability `agent_fwd`). `send_message` then answers `forwarded: "pc"`. The pc copy keeps
+  the message id and the sender (`from_peer` with `via: mailbox`; the sender's own agent
+  binding only as the pc's config defines that agent, an unknown one is dropped), is never
+  stamped, and the pc wakes the agent. The mailbox holds its copy and wakes nobody for it.
+  Exactly once: the connector the agent reads it on tells the other bridge (`fwd_read`), which
+  hides its copy for good and settles its outstanding wake when nothing else waits there;
+  read receipts go back to the sender as usual. A retraction follows the message to the pc
+  (`before` there if unread, else `after` with a `retracted` item where the agent read it).
+  Today's behaviour stays when it cannot work: the pc off or older (the mailbox delivers and
+  wakes as before), the agent's conversation waiting in `wait_replies` on the mailbox right
+  now, no conversation of that agent on the pc (the pc refuses, the mailbox delivers and
+  wakes), a full queue. A forwarded item shows on the mailbox again, with one wake, while
+  the pc stops syncing; one that waited there while the pc was off is forwarded once it syncs
+  again. A forward the pc took but never answered within 10 minutes is read on the mailbox
+  again (never hidden for good). Only while the pc and the mailbox cannot reach each other
+  but the agent reaches both can it see one message on both connectors.
 - `list_sessions` on the mailbox says how fresh the pc is: `pc_online`, `pc_last_seen`
   ("12 s ago", "7 min ago", or `never`) and `pc_last_seen_at` (local time with zone). The
   pc counts as online for 45 s after its last sync (a healthy pc syncs back to back, every

@@ -4175,6 +4175,59 @@ done
 check "unit288 count" 28 "$(printf '%s\n' $U288 | grep -c '^ok_')"
 grep -q Traceback "$TMP/u288.err" && { echo "unit288 stderr:"; head -n 30 "$TMP/u288.err"; }
 
+# --- #290: a lone pc bridge never forwards; a forwarded copy read elsewhere stays hidden ----------
+cat > "$TMP/unit290.py" <<'EOF'
+import importlib.util, json, os, sys, time
+spec = importlib.util.spec_from_file_location("rb", sys.argv[1])
+rb = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(rb)
+out = []
+def ok(name, cond):
+    out.append(("ok_" if cond else "NOK_") + name.replace(" ", "_"))
+AG = [{"name": "Nova", "kind": "ChatGPT dot", "aliases": []}]
+os.environ["CREDO_REMOTE_BRIDGE_CONFIG_JSON"] = json.dumps({"sessions": "all", "agents": AG})
+rb.config(refresh=True)
+br = rb.Bridge("https://box-1.example.ts.net")
+br.name_gate = False
+wakes = []
+br.replies.on_queued = lambda item: wakes.append(item["message_id"]) or {"state": "requested"}
+def tool(conv, name, args):
+    return br.call_tool("cli-1", name, args, {"session": conv})["structuredContent"]
+tool("conv-nova", "rename", {"name": "Nova"})
+tool("conv-alpha", "rename", {"name": "Alpha"})
+nkey = br.identities.holder("Nova")
+ok("capability announced", "agent_fwd" in rb.FED_CAPS and rb.FWD_CAP == "agent_fwd")
+r = tool("conv-alpha", "send_message", {"session": "Nova", "text": "local 290"})
+it = next(i for i in br.replies.items if i["message_id"] == r["message_id"])
+ok("the pc never forwards", "forwarded" not in r and "fwd" not in it and br.fwd_agent(nkey) is None)
+ok("the pc wakes as before", r["message_id"] in wakes)
+ok("the pc has no sweep", br.fwd_sweep() == 0)
+got = tool("conv-nova", "wait_replies", {"timeout": 0})["replies"]
+ok("delivered here", any(g["text"] == "local 290" for g in got))
+# a copy of a mailbox item that was read on the mailbox: hidden, not unread, no wake
+frm = {"name": "Xray", "display_name": "Xray", "kind": "chat", "platform": "chatgpt",
+       "handle": "abcdef12", "via": "mailbox"}
+c = br.replies.add_peer(nkey, frm, "copy 290", item_id="9000000000000001", fwd_from="mailbox")
+ok("a copy wakes the agent here", "9000000000000001" in wakes)
+br.apply_fwd_read({"ids": ["9000000000000001", "not-an-id"]})
+ok("read on the mailbox", c.get("read_on") == "mailbox" and c.get("rcpt") is True)
+ok("hidden from wait_replies", tool("conv-nova", "wait_replies", {"timeout": 0})["replies"] == [])
+ok("hidden from the unread block", br.unread(br.who_key(nkey)) is None)
+ok("not unread", not br.replies.is_unread(c))
+ok("a held item never wakes", br.wake_for(c) is False and br.wake_why(c) == "the agent already read it on the mailbox")
+ok("fwd_read needs a list", br.apply_fwd_read({"ids": "x"}) is False)
+ok("a plain item is never hidden by fwd_read", br.apply_fwd_read({"ids": [r["message_id"]]})
+   and not it.get("read_on"))
+ok("fwd_result is a control message", rb.fed_class({"type": "fwd_result"}) == "ctl")
+print("\n".join(out))
+EOF
+U290="$(CREDO_REMOTE_BRIDGE_DIR="$TMP/state-u290" python3 "$TMP/unit290.py" "$BRIDGE" 2>"$TMP/u290.err")"
+for ln in $U290; do
+    case "$ln" in ok_*) pass=$((pass + 1)) ;; *) fail=$((fail + 1)); echo "FAIL: unit290 $ln" ;; esac
+done
+check "unit290 count" 14 "$(printf '%s\n' $U290 | grep -c '^ok_')"
+grep -q Traceback "$TMP/u290.err" && { echo "unit290 stderr:"; head -n 30 "$TMP/u290.err"; }
+
 # HTTP level: _meta / header / clientInfo reach the identity, labels in the frames
 full_pair; T230="$ACC"
 callm() { # token meta-json tool args-json [curl args...] -> structuredContent

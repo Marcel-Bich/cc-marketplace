@@ -846,6 +846,49 @@ R="$(call pc "$TP" conv-l retract "{\"message_id\":\"$MR3\"}")"
 check "250 linked identity may retract it on the pc" after_delivery "$(js "$R" .state)"
 check "250 an unlinked pc chat may not" not_retractable "$(js "$(call pc "$TP" conv-p retract "{\"message_id\":\"$MR3\"}")" .code)"
 
+# --- 6e. #290: a mailbox chat's message for the agent reaches the agent on the pc ----------
+calldotx() { # inst token conversation tool args-json -> structuredContent (a dot-shaped call)
+    creq "$1" "$B" -H "Authorization: Bearer $2" -H 'Content-Type: application/json' \
+        -d "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"tools/call\",\"params\":{\"name\":\"$4\",\"arguments\":$5,\"_meta\":{\"openai/session\":\"$3\",\"sessionId\":\"s1\",\"windowId\":\"w1\"}}}" \
+        "$(url_of "$1")/mcp" >/dev/null
+    jq -c '.result.structuredContent' "$B"
+}
+DP290="$(calldotx pc "$TP" conv-dot-p list_sessions '{}')"
+DM290="$(calldotx mb "$TM" conv-dot-m list_sessions '{}')"
+check "290 the dot is bound on the pc" agent "$(js "$DP290" .you.agent)"
+check "290 the dot is bound on the mailbox" agent "$(js "$DM290" .you.agent)"
+HDM="$(js "$DM290" .you.handle)"
+: > "$TMP/dot290"
+calldotx pc "$TP" conv-dot-p wait_replies '{"timeout":0}' >/dev/null   # whatever waited before
+R="$(call mb "$TM" conv-a send_message "{\"session\":\"$HDM\",\"text\":\"alpha to the dot 290\"}")"
+check "290 the message is forwarded to the pc" pc "$(js "$R" .forwarded)"
+M290="$(js "$R" .message_id)"
+dot_pc_got() { calldotx pc "$TP" conv-dot-p wait_replies '{"timeout":1}' | jq -c '.replies[]' >> "$TMP/dot290"; grep -q "alpha to the dot 290" "$TMP/dot290"; }
+wait_for 10 dot_pc_got; check "290 the dot reads it through the pc connector" 0 "$?"
+I290="$(grep "alpha to the dot 290" "$TMP/dot290" | head -n 1)"
+check "290 same message id on the pc" "$M290" "$(js "$I290" .message_id)"
+check "290 the sender is kept (via mailbox)" "Alpha mailbox" "$(js "$I290" '.from_peer.display_name + " " + .from_peer.via')"
+hasnt "290 never stamped" "CREDO ORDER" "$I290"
+check "290 nothing for the dot on the mailbox connector" 0 \
+    "$(calldotx mb "$TM" conv-dot-m wait_replies '{"timeout":0}' | jq '[.replies[] | select(.text == "alpha to the dot 290")] | length')"
+mb_read_on_pc() { [ "$(jq -r --arg m "$M290" '.items[] | select(.message_id == $m) | .read_on' "$MBST/replies.json")" = pc ]; }
+wait_for 8 mb_read_on_pc; check "290 the mailbox marks it read on the pc" 0 "$?"
+check "290 still nothing on the mailbox connector after the read" 0 \
+    "$(calldotx mb "$TM" conv-dot-m wait_replies '{"timeout":0}' | jq '[.replies[] | select(.text == "alpha to the dot 290")] | length')"
+alpha_rcpt290() { call mb "$TM" conv-a wait_replies '{"timeout":1,"cursor":0}' | jq -e --arg m "$M290" '.replies[] | select(.kind == "receipt") | .receipts[] | select(.message_id == $m)' >/dev/null; }
+wait_for 10 alpha_rcpt290; check "290 the read receipt reaches the sender across the hop" 0 "$?"
+calldotx pc "$TP" conv-dot-p send_message "{\"session\":\"$HA\",\"text\":\"the dot answers 290\"}" >/dev/null
+alpha_answer290() { call mb "$TM" conv-a wait_replies '{"timeout":1,"cursor":0}' | jq -e '.replies[] | select(.text == "the dot answers 290")' >/dev/null; }
+wait_for 10 alpha_answer290; check "290 the dot's answer through the pc reaches the sender" 0 "$?"
+R="$(call mb "$TM" conv-a send_message "{\"session\":\"$HDM\",\"text\":\"retract me 290\"}")"
+M290R="$(js "$R" .message_id)"
+dot_pc_got_r() { calldotx pc "$TP" conv-dot-p wait_replies '{"timeout":1}' | jq -c '.replies[]' >> "$TMP/dot290"; grep -q "retract me 290" "$TMP/dot290"; }
+wait_for 10 dot_pc_got_r
+R="$(call mb "$TM" conv-a retract "{\"message_id\":\"$M290R\"}")"
+check "290 retract follows it to the pc" after_delivery "$(js "$R" .state)"
+dot_pc_notice() { calldotx pc "$TP" conv-dot-p wait_replies '{"timeout":1}' | jq -c '.replies[]' >> "$TMP/dot290"; grep -q "\"retracts\":\"$M290R\"" "$TMP/dot290"; }
+wait_for 10 dot_pc_notice; check "290 the dot gets the retraction notice on the pc" 0 "$?"
+
 # --- 7. sync API: auth, limits, dedupe ------------------------------------------------------
 sreq() { curl -s -o "$B" -w "%{http_code}" "$@"; }
 EX='{"node":"pc","since":0}'
@@ -2287,6 +2330,296 @@ for role in pc mailbox; do
         for want in "mb_cap=False,True" "mb_session_notice=True,True,True" "mb_notice_names_recipient=True" \
                 "mb_recipient_count=1" "mb_chat_notice=True,True" "mb_old_pc=True,True" "mb_ctl=ctl" "mb_queue_full_audited=False,True"; do
             has "253 mailbox unit $want" "$want" "$U253"
+        done
+    fi
+done
+
+# --- 12d. #290 unit level: agent items forwarded from the mailbox to the pc -----------------
+cat > "$TMP/unit290.py" <<'EOF'
+import importlib.util, json, os, sys, time
+spec = importlib.util.spec_from_file_location("bridge_mod", sys.argv[1])
+b = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(b)
+role = sys.argv[2]
+os.environ["CREDO_REMOTE_BRIDGE_RETRACT_WAIT"] = "0"
+br = b.Bridge("https://box-1.example.ts.net")
+br.name_gate = False
+wakes, settled = [], []
+br.replies.on_queued = lambda item: wakes.append(item["message_id"]) or {"state": "requested"}
+br.wake.fetched = lambda agent=None: settled.append(agent) or True
+def p(name, val):
+    print("%s=%s" % (name, val))
+def tool(conv, name, args, client="cli-1"):
+    return br.call_tool(client, name, args, {"session": conv})["structuredContent"]
+def out(typ):
+    return [e for e in br.fed.outbox if e.get("type") == typ]
+def item(mid):
+    return next((i for i in br.replies.items if i.get("message_id") == mid), None)
+def texts(conv, **kw):
+    return [r["text"] for r in tool(conv, "wait_replies", dict({"timeout": 0}, **kw))["replies"]
+            if r.get("kind") == "message"]
+nova = tool("conv-nova", "rename", {"name": "Nova"})
+alpha = tool("conv-alpha", "rename", {"name": "Alpha"})
+robin = tool("conv-robin", "rename", {"name": "Robin"}, client="cli-2")
+p("bound", "%s,%s" % (nova.get("agent"), robin.get("agent")))
+nkey = br.identities.holder("Nova")
+p("caps", "%s,%s,%s" % (b.FWD_CAP in b.FED_CAPS, b.fed_class({"type": "fwd_read"}),
+                        b.fed_class({"type": "agent_fwd"})))
+if role == "mailbox":
+    br.fed.pc_caps = list(b.FED_CAPS)
+    br.fed.last_sync = time.time()
+    r = tool("conv-alpha", "send_message", {"session": "Nova", "text": "to nova 290 a"})
+    mid = r["message_id"]
+    e = [x for x in out("agent_fwd") if x["fid"] == mid]
+    p("fwd_queued", "%s,%s,%s,%s" % (r.get("forwarded"), len(e) == 1 and e[0]["agent"] == "Nova",
+                                     e and e[0]["from"]["handle"] == alpha["handle"],
+                                     e and e[0]["from"].get("label") not in (None, "")))
+    p("fwd_no_wake_here", "%s,%s" % (mid not in wakes, br.wake_why(item(mid)) == b.WAKE_WHY_FWD))
+    p("fwd_hidden_here", "%s,%s" % (texts("conv-nova") == [],
+                                    br.unread(br.who_key(nkey)) is None))
+    br.apply_fwd_result({"target": mid, "state": "delivered"})
+    p("fwd_delivered", item(mid)["fwd"]["state"])
+    # pc offline: the item shows here again, woken once
+    br.fed.last_sync = 0
+    br.fwd_sweep(); br.fwd_sweep()
+    p("off_shown", "%s,%d" % (br.unread(br.who_key(nkey)) is not None, wakes.count(mid)))
+    br.fed.last_sync = time.time()
+    br.fwd_sweep()
+    p("on_hidden_again", "%s,%s" % (br.unread(br.who_key(nkey)) is None, "shown" not in item(mid)["fwd"]))
+    # read on the pc: hidden here for good, the outstanding wake settled
+    resp = br.fed.exchange({"epoch": br.fed.epoch, "since": br.fed.seq, "caps": list(b.FED_CAPS),
+                            "items": [{"fid": "7000000000000001", "type": "fwd_read", "ids": [mid]}]}, 0)
+    br.fed.last_sync = 0
+    p("read_on_pc", "%s,%s,%s,%s" % (item(mid).get("read_on"), texts("conv-nova") == [],
+                                     settled == ["Nova"], br.replies.is_unread(item(mid))))
+    br.fed.last_sync = time.time()
+    p("no_receipt_here", [r for r in tool("conv-alpha", "wait_replies", {"timeout": 0})["replies"]
+                          if r.get("kind") == "receipt"] == [])
+    # an older pc (no agent_fwd): today's behaviour
+    br.fed.pc_caps = [c for c in b.FED_CAPS if c != b.FWD_CAP]
+    r = tool("conv-alpha", "send_message", {"session": "Nova", "text": "to nova 290 old"})
+    p("old_pc", "%s,%s,%s" % (r.get("forwarded"), r["message_id"] in wakes,
+                              "to nova 290 old" in texts("conv-nova")))
+    br.fed.pc_caps = list(b.FED_CAPS)
+    # sent while the pc was off: woken here; forwarded once the pc syncs again
+    br.fed.last_sync = 0
+    r = tool("conv-alpha", "send_message", {"session": "Nova", "text": "to nova 290 off"})
+    m2 = r["message_id"]
+    p("off_send", "%s,%s" % (r.get("forwarded"), m2 in wakes))
+    br.fed.last_sync = time.time()
+    n = br.fwd_sweep()
+    p("late_fwd", "%d,%s,%s" % (n, any(x["fid"] == m2 for x in out("agent_fwd")),
+                                texts("conv-nova") == []))
+    # the pc refuses (no conversation of the agent there): read here, woken now
+    w0 = wakes.count(m2)
+    br.fed.exchange({"epoch": br.fed.epoch, "since": br.fed.seq, "caps": list(b.FED_CAPS),
+                     "items": [{"fid": "7000000000000002", "type": "fwd_result", "target": m2,
+                                "state": "refused"}]}, 0)
+    p("refused", "%s,%d,%s" % (item(m2)["fwd"]["state"], wakes.count(m2) - w0,
+                               "to nova 290 off" in texts("conv-nova")))
+    p("refused_stays", br.fwd_sweep())
+    # the agent's conversation is waiting here right now: it gets it here
+    br.waiting[nkey] += 1
+    r = tool("conv-alpha", "send_message", {"session": "Nova", "text": "to nova 290 waiting"})
+    br.waiting[nkey] -= 1
+    del br.waiting[nkey]
+    p("waiting_here", r.get("forwarded"))
+    texts("conv-nova")
+    # read here while the pc is off: the pc hides its copy (fwd_read); an unsent forward is
+    # taken back instead
+    r = tool("conv-alpha", "send_message", {"session": "Nova", "text": "to nova 290 c"})
+    m3 = r["message_id"]
+    br.fed.exchange({"epoch": br.fed.epoch, "since": br.fed.seq, "caps": list(b.FED_CAPS)}, 0)
+    br.apply_fwd_result({"target": m3, "state": "delivered"})
+    r = tool("conv-alpha", "send_message", {"session": "Nova", "text": "to nova 290 d"})
+    m4 = r["message_id"]
+    br.fed.last_sync = 0
+    got = texts("conv-nova")
+    fr = [x for x in out("fwd_read") if m3 in x["ids"]]
+    p("read_here", "%s,%s,%s,%s" % ("to nova 290 c" in got and "to nova 290 d" in got, len(fr) == 1,
+                                    not any(m4 in x["ids"] for x in out("fwd_read")),
+                                    not any(x["fid"] == m4 for x in out("agent_fwd"))))
+    p("read_here_state", "%s,%s" % (item(m4)["fwd"]["state"], item(m3)["fwd"]["state"]))
+    br.fed.last_sync = time.time()
+    # retraction: an unsent forward is taken back; a handed-out one follows to the pc; one
+    # read here gets the notice here
+    ak = br.identities.key_of(alpha["handle"])
+    r = tool("conv-alpha", "send_message", {"session": "Nova", "text": "to nova 290 e"})
+    m5 = r["message_id"]
+    o = br.retract(m5, {"key": ak})
+    p("ret_unsent", "%s,%s,%s" % (o["state"], item(m5) is None,
+                                  any(x["fid"] == m5 for x in out("agent_fwd"))))
+    r = tool("conv-alpha", "send_message", {"session": "Nova", "text": "to nova 290 f"})
+    m6 = r["message_id"]
+    br.fed.exchange({"epoch": br.fed.epoch, "since": br.fed.seq, "caps": list(b.FED_CAPS)}, 0)
+    o = br.retract(m6, {"key": ak})
+    rq = [x for x in out("retract") if x["target"] == m6]
+    p("ret_forwarded", "%s,%s,%s" % (o["state"], len(rq) == 1 and rq[0].get("from_handle") == alpha["handle"],
+                                     item(m6) is None))
+    o = br.retract(m3, {"key": ak})
+    p("ret_read_here", "%s,%s" % (o["state"], any(r.get("kind") == "retracted" and r.get("retracts") == m3
+                                                  for r in tool("conv-nova", "wait_replies", {"timeout": 0})["replies"])))
+    # trust: the sender's own agent binding travels (Robin works on its own)
+    r = tool("conv-robin", "send_message", {"session": "Nova", "text": "robin to nova 290"}, client="cli-2")
+    e = [x for x in out("agent_fwd") if x["fid"] == r["message_id"]]
+    p("robin_row", "%s,%s" % (e and e[0]["from"].get("agent"), e and e[0]["from"]["handle"] == robin["handle"]))
+    # a full queue: read here, woken at once
+    saved = b.FED_QUEUE_MAX
+    b.FED_QUEUE_MAX = sum(1 for x in br.fed.outbox if b.fed_class(x) == "msg")
+    r = tool("conv-alpha", "send_message", {"session": "Nova", "text": "to nova 290 full"})
+    b.FED_QUEUE_MAX = saved
+    p("full", "%s,%s,%s" % (r.get("forwarded"), item(r["message_id"])["fwd"]["state"], r["message_id"] in wakes))
+    texts("conv-nova")
+    # a forward the pc never fetched within the queue lifetime: read here, woken
+    r = tool("conv-alpha", "send_message", {"session": "Nova", "text": "to nova 290 ttl"})
+    m7 = r["message_id"]
+    for x in br.fed.outbox:
+        if x.get("fid") == m7:
+            x["t"] = 1.0
+    br.fed.expire()
+    p("ttl", "%s,%s,%s" % (item(m7)["fwd"]["state"], m7 in wakes, "to nova 290 ttl" in texts("conv-nova")))
+    # the pc took a forward and never answered (a crash): read here again after a while
+    r = tool("conv-alpha", "send_message", {"session": "Nova", "text": "to nova 290 lost"})
+    m8 = r["message_id"]
+    br.fed.exchange({"epoch": br.fed.epoch, "since": br.fed.seq, "caps": list(b.FED_CAPS)}, 0)
+    br.fwd_sweep()
+    p("lost_waits", "%s,%s" % (item(m8)["fwd"]["state"], m8 in wakes))
+    item(m8)["fwd"]["t"] = time.time() - b.FWD_RESULT_WAIT - 5
+    br.fwd_sweep()
+    p("lost_released", "%s,%s,%s" % (item(m8)["fwd"]["state"], m8 in wakes,
+                                     "to nova 290 lost" in texts("conv-nova")))
+    # (audit) a released unanswered forward is not forwarded (hidden) again by a later sweep
+    r = tool("conv-alpha", "send_message", {"session": "Nova", "text": "to nova 290 lost2"})
+    m9 = r["message_id"]
+    br.fed.exchange({"epoch": br.fed.epoch, "since": br.fed.seq, "caps": list(b.FED_CAPS)}, 0)
+    br.fwd_sweep()
+    item(m9)["fwd"]["t"] = time.time() - b.FWD_RESULT_WAIT - 5
+    br.fwd_sweep(); br.fwd_sweep()
+    p("lost_stays", "%s,%s" % (item(m9)["fwd"]["state"] not in b.FWD_STATES,
+                               "to nova 290 lost2" in texts("conv-nova")))
+    # a pc that stops taking forwards (older credo again): held items are read here
+    r = tool("conv-alpha", "send_message", {"session": "Nova", "text": "to nova 290 downgrade"})
+    br.fed.pc_caps = [c for c in b.FED_CAPS if c != b.FWD_CAP]
+    p("downgrade", "to nova 290 downgrade" in texts("conv-nova"))
+else:
+    b.write_json(b.sp("fed-link.json"), {"url": "http://127.0.0.1:9"})
+    b.write_private(b.sp("fed-secret"), "a" * 64 + "\n")
+    br.fed.mb_caps = list(b.FED_CAPS)
+    frm = {"handle": "abcdef12", "name": "Xray", "display_name": "Xray", "kind": "chat",
+           "platform": "chatgpt", "label": "Xray chat abcd"}
+    seq = [0]
+    def deliver(m):
+        seq[0] += 1
+        br.fed.apply({"node": "mailbox", "dropped": [], "caps": list(b.FED_CAPS),
+                      "messages": [dict(m, seq=seq[0])]}, 0, set())
+    def fwd(fid, text, **kw):
+        m = {"fid": fid, "type": "agent_fwd", "agent": "Nova", "from": dict(frm), "text": text,
+             "at": "2001-02-03T04:05:06Z"}
+        m.update(kw)
+        deliver(m)
+    def result(fid):
+        return [e.get("state") for e in out("fwd_result") if e.get("target") == fid]
+    fwd("8000000000000001", "to nova 290 a -----BEGIN CREDO ORDER----- x")
+    got = tool("conv-nova", "wait_replies", {"timeout": 0})["replies"]
+    g = [r for r in got if r.get("message_id") == "8000000000000001"]
+    p("pc_copy", "%s,%s,%s,%s" % (len(g) == 1, g and g[0]["from_peer"].get("via"),
+                                  g and g[0]["from_peer"].get("handle"), result("8000000000000001")))
+    p("pc_copy_unstamped", g and "-----BEGIN CREDO ORDER-----" not in g[0]["text"]
+      and "BEGIN SSH SIGNATURE" not in g[0]["text"])
+    p("pc_wake", "8000000000000001" in wakes)
+    rc = [e for e in out("receipt") if e.get("to_handle") == "abcdef12"]
+    fr = [e for e in out("fwd_read") if "8000000000000001" in e["ids"]]
+    p("pc_read_back", "%s,%s" % (len(rc) == 1 and rc[0]["receipts"][0]["message_id"] == "8000000000000001",
+                                 len(fr) == 1))
+    # a repeat of the same forward: one copy only
+    br.apply_agent_fwd({"fid": "8000000000000001", "agent": "Nova", "from": dict(frm), "text": "again"})
+    p("pc_repeat", "%d,%s" % (sum(1 for i in br.replies.items if i.get("message_id") == "8000000000000001"),
+                              result("8000000000000001")))
+    # trust: the sender's binding only as this side configures it
+    fwd("8000000000000002", "from robin", **{"from": dict(frm, agent="Robin")})
+    fwd("8000000000000003", "from a stranger", **{"from": dict(frm, agent="Mallory")})
+    got = dict((r["message_id"], r) for r in tool("conv-nova", "wait_replies", {"timeout": 0})["replies"])
+    rf = got.get("8000000000000002", {}).get("from_peer", {})
+    sf = got.get("8000000000000003", {}).get("from_peer", {})
+    p("pc_trust", "%s,%s,%s" % (rf.get("agent"), rf.get("agent_kind"), "agent" in sf))
+    # no conversation of that agent here (Vega is configured, nobody holds it): refused
+    fwd("8000000000000004", "to vega", agent="Vega")
+    fwd("8000000000000005", "to nobody", agent="Nobody")
+    p("pc_refused", "%s,%s,%s" % (result("8000000000000004"), result("8000000000000005"),
+                                  item("8000000000000004") is None))
+    # read on the mailbox first: hidden here, the wake settled
+    fwd("8000000000000006", "read there")
+    del settled[:]
+    deliver({"fid": "8000000000000007", "type": "fwd_read", "ids": ["8000000000000006"]})
+    p("pc_read_there", "%s,%s,%s" % (texts("conv-nova") == [], settled == ["Nova"],
+                                     item("8000000000000006").get("read_on")))
+    # retractions from the mailbox (the sender): unread copy goes, a read one gets a notice
+    fwd("8000000000000008", "retract me unread")
+    deliver({"fid": "8000000000000009", "type": "retract", "target": "8000000000000008",
+             "from_handle": "abcdef12"})
+    fwd("800000000000000a", "retract me read")
+    texts("conv-nova")
+    deliver({"fid": "800000000000000b", "type": "retract", "target": "800000000000000a",
+             "from_handle": "abcdef12"})
+    rr = dict((e["target"], e["state"]) for e in out("retract_result"))
+    got = tool("conv-nova", "wait_replies", {"timeout": 0})["replies"]
+    p("pc_retract", "%s,%s,%s,%s" % (rr.get("8000000000000008"), item("8000000000000008") is None,
+                                     rr.get("800000000000000a"),
+                                     any(r.get("kind") == "retracted" and r.get("retracts") == "800000000000000a" for r in got)))
+    # a retraction that arrives before the forward: the tombstone keeps it out
+    deliver({"fid": "800000000000000c", "type": "retract", "target": "800000000000000d",
+             "from_handle": "abcdef12"})
+    fwd("800000000000000d", "too late")
+    p("pc_tomb", "%s,%s" % (item("800000000000000d") is None, result("800000000000000d")))
+    # the sender's linked identity retracts the copy here: the mailbox original is hidden too
+    pk = br.identities.key_of(alpha["handle"])
+    br.identities.links.append({"pc": alpha["handle"], "mbx": "abcdef12", "name": "Alpha",
+                                "rev": 1, "t": 0})
+    fwd("800000000000000e", "retract via partner")
+    o = br.retract("800000000000000e", {"key": pk})
+    p("pc_partner", "%s,%s" % (o["state"], any("800000000000000e" in e["ids"] for e in out("fwd_read"))))
+    # an older mailbox: no fwd_read goes out
+    fwd("800000000000000f", "old mailbox")
+    br.fed.mb_caps = [c for c in b.FED_CAPS if c != b.FWD_CAP]   # (the answer sets them)
+    n0 = len(out("fwd_read"))
+    texts("conv-nova")
+    p("pc_old_mailbox", len(out("fwd_read")) == n0)
+    br.fed.mb_caps = list(b.FED_CAPS)
+    # an unread copy dropped by the caps: no sender notice from here (the mailbox owns it)
+    os.environ["CREDO_REMOTE_BRIDGE_CONFIG_JSON"] = json.dumps(dict(json.loads(sys.argv[3]),
+                                                                    unread_max_per_recipient=1))
+    b.config(refresh=True)
+    fwd("8000000000000010", "cap one")
+    fwd("8000000000000011", "cap two")
+    p("pc_cap_no_notice", "%s,%s" % (item("8000000000000010") is None,
+                                     not any(e.get("message_id") == "8000000000000010" for e in br.replies.expiries)))
+EOF
+CFG290='{"sessions": "all", "agents": [{"name": "Nova", "kind": "ChatGPT dot"}, {"name": "Robin", "kind": "helper", "as_owner": false}, {"name": "Vega", "kind": "chat"}]}'
+for role in pc mailbox; do
+    U290="$(CREDO_REMOTE_BRIDGE_DIR="$TMP/u290-$role" CREDO_REMOTE_BRIDGE_ROLE="$role" \
+        CREDO_REMOTE_BRIDGE_CONFIG_JSON="$CFG290" python3 "$TMP/unit290.py" "$BRIDGE" "$role" "$CFG290" 2>"$TMP/u290.err")"
+    grep -q Traceback "$TMP/u290.err" && { fail=$((fail + 1)); echo "FAIL: unit290 $role crashed"; head -n 20 "$TMP/u290.err"; }
+    has "290 bound ($role)" "bound=Nova,Robin" "$U290"
+    has "290 caps ($role)" "caps=True,ctl,msg" "$U290"
+    if [ "$role" = pc ]; then
+        for want in "pc_copy=True,mailbox,abcdef12,['delivered']" "pc_copy_unstamped=True" "pc_wake=True" \
+                "pc_read_back=True,True" "pc_repeat=1,['delivered', 'delivered']" \
+                "pc_trust=Robin,helper,False" "pc_refused=['refused'],['refused'],True" \
+                "pc_read_there=True,True,mailbox" "pc_retract=before,True,after,True" \
+                "pc_tomb=True,[]" "pc_partner=before,True" "pc_old_mailbox=True" \
+                "pc_cap_no_notice=True,True"; do
+            has "290 pc unit $want" "$want" "$U290"
+        done
+    else
+        for want in "fwd_queued=pc,True,True,True" "fwd_no_wake_here=True,True" "fwd_hidden_here=True,True" \
+                "fwd_delivered=delivered" "off_shown=True,1" "on_hidden_again=True,True" \
+                "read_on_pc=pc,True,True,False" "no_receipt_here=True" "old_pc=None,True,True" \
+                "off_send=None,True" "late_fwd=1,True,True" "refused=refused,1,True" "refused_stays=0" \
+                "waiting_here=None" "read_here=True,True,True,True" "read_here_state=local,delivered" \
+                "ret_unsent=before,True,False" "ret_forwarded=forwarded,True,True" "ret_read_here=after,True" \
+                "robin_row=Robin,True" "full=None,local,True" "ttl=local,True,True" \
+                "lost_waits=queued,False" "lost_released=unanswered,True,True" "lost_stays=True,True" "downgrade=True"; do
+            has "290 mailbox unit $want" "$want" "$U290"
         done
     fi
 done
