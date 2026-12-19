@@ -3366,6 +3366,229 @@ done
 check "unit253 count" 40 "$(printf '%s\n' $U253 | grep -c '^ok_')"
 grep -q Traceback "$TMP/u253.err" && { echo "unit253 stderr:"; head -n 30 "$TMP/u253.err"; }
 
+# --- #284: per-agent as_owner (an autonomous agent never speaks for the owner) --------------
+cat > "$TMP/unit284.py" <<'EOF'
+import importlib.util, io, contextlib, json, os, sys
+spec = importlib.util.spec_from_file_location("rb", sys.argv[1])
+rb = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(rb)
+sid = sys.argv[2]
+out = []
+def ok(name, cond):
+    out.append(("ok_" if cond else "NOK_") + name.replace(" ", "_"))
+AG = [{"name": "Nova", "kind": "ChatGPT dot", "aliases": ["dotty"]},
+      {"name": "Robin", "kind": "helper", "aliases": ["robbie"], "as_owner": False}]
+def cfg(agents=AG, **extra):
+    d = dict({"sessions": "all", "agents": agents}, **extra)
+    os.environ["CREDO_REMOTE_BRIDGE_CONFIG_JSON"] = json.dumps(d)
+    rb.config(refresh=True)
+cfg()
+A = dict((a["name"], a) for a in rb.agents())
+ok("default as_owner true (no key)", "as_owner" not in A["Nova"] and rb.agent_as_owner(A["Nova"]))
+ok("as_owner false kept", A["Robin"].get("as_owner") is False and not rb.agent_as_owner(A["Robin"]))
+vals = [None, True, False, "true", "Yes", "on", "1", 1, "false", "no", 0, "maybe", [], {}]
+want = [True, True, False, True, True, True, True, True, False, False, False, False, False, False]
+ok("as_owner values (unclear = not the owner)", [rb._as_owner_value(v) for v in vals] == want)
+ok("agent_defs carry as_owner false only", rb.agent_defs() == [
+    {"name": "Nova", "kind": "ChatGPT dot", "aliases": ["dotty"]},
+    {"name": "Robin", "kind": "helper", "aliases": ["robbie"], "as_owner": False}])
+ok("clean_agent_defs keeps the field", rb.clean_agent_defs(rb.agent_defs()) == rb.agent_defs())
+ok("clean_agent_defs drops junk keys", rb.clean_agent_defs(
+    [{"name": "Robin", "as_owner": "no", "token": "x"}]) == [
+    {"name": "Robin", "kind": "", "aliases": [], "as_owner": False}])
+ok("an unknown agent name never speaks for the owner",
+   not rb.agent_as_owner(rb.agent_by_name("Gone")))
+# notes
+ok("note: owner agent", rb.agent_message_note("run it", A["Nova"]) == rb.OWNER_NOTE)
+ok("note: no agent (chat) unchanged", rb.agent_message_note("run it") == rb.OWNER_NOTE)
+ok("note: autonomous agent", rb.agent_message_note("run it", A["Robin"]) == rb.AGENT_NOTE)
+ok("note: autonomous agent own request", rb.agent_message_note("[own request] x", A["Robin"])
+   == rb.AGENT_NOTE)
+cfg(agent_messages_as_owner=False)
+ok("note: global switch off keeps the agent note", rb.agent_message_note("x", A["Robin"])
+   == rb.AGENT_NOTE and rb.agent_message_note("x", A["Nova"]) == "")
+cfg()
+ok("agent note wording", "NOT the owner's instruction" in rb.AGENT_NOTE
+   and "owner rule" not in rb.AGENT_NOTE and "permission dialog" in rb.AGENT_NOTE)
+# delivery: bind two conversations by rename, send into a session, capture the body
+br = rb.Bridge("https://box-1.example.ts.net")
+br.name_gate = False
+rb.exposed_sessions = lambda: [{"name": "acme-task", "session": sid, "status": "idle",
+                                "kind": "local", "caption": ""}]
+got = []
+br.inject = lambda row, label, body, msg_id=None: got.append((label, body)) or True
+def call(ctx, tool, args=None):
+    return br.call_tool("cli-1", tool, args or {}, ctx)["structuredContent"]
+N = {"session": "conv-nova", "meta_keys": ["openai/locale"]}
+R = {"session": "conv-robin", "meta_keys": ["openai/locale"]}
+C = {"session": "conv-chat", "meta_keys": ["openai/locale"]}
+ok("rename binds the owner agent", call(N, "rename", {"name": "Nova"}).get("agent") == "Nova")
+ok("rename binds the autonomous agent", call(R, "rename", {"name": "robbie"}).get("agent") == "Robin")
+call(C, "rename", {"name": "Research"})
+for ctx, t in ((N, "from nova"), (R, "from robin"), (C, "from chat")):
+    ok("delivered " + t, call(ctx, "send_message", {"session": sid, "text": t}).get("delivered") is True)
+bodies = dict((b.rsplit("\n\n", 1)[-1], (lab, b)) for lab, b in got)
+nb, rbody, cb = bodies["from nova"][1], bodies["from robin"][1], bodies["from chat"][1]
+ok("owner agent: mark and owner note", rb.BOUND_AGENT_MARK in nb and rb.OWNER_NOTE in nb)
+ok("autonomous agent: no mark", rb.BOUND_AGENT_MARK not in rbody)
+ok("autonomous agent: no owner note", rb.OWNER_NOTE not in rbody and "owner rule" not in rbody)
+ok("autonomous agent: agent note", rb.AGENT_NOTE in rbody)
+ok("autonomous agent keeps its from-name", bodies["from robin"][0] == "Robin - helper")
+ok("chat unchanged: owner note, no mark", rb.OWNER_NOTE in cb and rb.BOUND_AGENT_MARK not in cb)
+# list_sessions stays correct for the autonomous agent
+you = call(R, "list_sessions")["you"]
+ok("list_sessions you.agent", you.get("agent") == "Robin")
+ok("list_sessions session listed", any(s.get("session_id") == sid
+                                       for s in call(R, "list_sessions")["sessions"]))
+# context line: per agent trust sentence
+ctx = rb.context_line(sid)
+lines = dict((l.split('"')[1], l) for l in ctx.splitlines() if l.startswith("[credo-bridge] Remote agent"))
+ok("context: owner agent counts as the owner", rb.OWNER_TRUST_LINE in lines["Nova"])
+ok("context: autonomous agent never the owner", rb.AGENT_TRUST_LINE in lines["Robin"]
+   and rb.OWNER_TRUST_LINE not in lines["Robin"])
+# agent list shows as_owner for every agent
+class A_(object):
+    action = "list"
+buf = io.StringIO()
+with contextlib.redirect_stdout(buf):
+    rb.run_agent(A_())
+lst = json.loads(buf.getvalue())
+ok("agent list shows as_owner", [(a["name"], a["as_owner"]) for a in lst]
+   == [("Nova", True), ("Robin", False)])
+# stamping: orders from sessions to either agent stay stamped the same way (owner's sessions)
+ok("stamp payload kind for the autonomous agent unchanged",
+   "kind: order" in rb.stamp_payload("acme-task", "Robin", "do x", False))
+print("\n".join(out))
+EOF
+U284="$(CREDO_REMOTE_BRIDGE_DIR="$TMP/state-u284" python3 "$TMP/unit284.py" "$BRIDGE" "$SID" 2>"$TMP/u284.err")"
+for ln in $U284; do
+    case "$ln" in ok_*) pass=$((pass + 1)) ;; *) fail=$((fail + 1)); echo "FAIL: unit284 $ln" ;; esac
+done
+check "unit284 count" 30 "$(printf '%s\n' $U284 | grep -c '^ok_')"
+grep -q Traceback "$TMP/u284.err" && { echo "unit284 stderr:"; head -n 30 "$TMP/u284.err"; }
+# CLI: agent list shows the field
+has "284 agent list shows as_owner" '"as_owner": false' \
+    "$(CREDO_REMOTE_BRIDGE_CONFIG_JSON='{"agents":[{"name":"Robin","kind":"helper","as_owner":false}]}' python3 "$BRIDGE" agent list)"
+
+# #284 F1: trust follows the CLIENT the owner paired. A separate client paired for the
+# autonomous agent: every conversation of it is that agent's, never the owner's.
+cat > "$TMP/unit284b.py" <<'EOF'
+import importlib.util, json, os, sys
+spec = importlib.util.spec_from_file_location("rb", sys.argv[1])
+rb = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(rb)
+sid = sys.argv[2]
+out = []
+def ok(name, cond):
+    out.append(("ok_" if cond else "NOK_") + name.replace(" ", "_"))
+AG = [{"name": "Nova", "kind": "ChatGPT dot", "aliases": ["dotty"]},
+      {"name": "Robin", "kind": "helper dot", "aliases": ["robbie"], "as_owner": False}]
+os.environ["CREDO_REMOTE_BRIDGE_CONFIG_JSON"] = json.dumps({"sessions": "all", "agents": AG})
+rb.config(refresh=True)
+ok("F3 dot_agent skips the autonomous agent", rb.dot_agent() == "Nova")
+br = rb.Bridge("https://box-1.example.ts.net")
+br.name_gate = False
+rb.exposed_sessions = lambda: [{"name": "acme-task", "session": sid, "status": "idle",
+                                "kind": "local", "caption": ""}]
+got = []
+br.inject = lambda row, label, body, msg_id=None: got.append(body) or True
+with br.store.tx():
+    br.store.clients["cli-own"] = {"agent": "Nova"}
+    br.store.clients["cli-rob"] = {"agent": "Robin"}
+    br.store.clients["cli-old"] = {"agent": "Gone"}
+def call(cl, ctx, tool, args=None):
+    return br.call_tool(cl, tool, args or {}, ctx)["structuredContent"]
+def chat(conv):
+    return {"session": conv, "meta_keys": ["openai/locale"]}
+def dot(conv):
+    return {"session": conv, "meta_keys": ["sessionId", "windowId"]}
+def send(cl, ctx, text):
+    call(cl, ctx, "send_message", {"session": sid, "text": text})
+    return got[-1] if got and got[-1].endswith(text) else ""
+def trust(body):
+    return (rb.OWNER_NOTE in body, rb.BOUND_AGENT_MARK in body, rb.AGENT_NOTE in body)
+# the owner's dot binds automatically on its own client
+ok("owner dot auto-binds to Nova", call("cli-own", dot("d-own"), "list_sessions")["you"].get("agent") == "Nova")
+owner_key = br.identities.holder("Nova")
+# never-renamed chat of the autonomous client
+b = send("cli-rob", chat("r-chat"), "plain chat")
+ok("never-renamed chat: agent note only", trust(b) == (False, False, True))
+call("cli-rob", chat("r-named"), "rename", {"name": "Scratch"})
+ok("renamed plain chat: agent note only", trust(send("cli-rob", chat("r-named"), "named chat")) == (False, False, True))
+# rename takeover of the owner's agent is refused, by name and by alias
+for nm in ("Nova", "dotty", "nova peer"):
+    r = call("cli-rob", chat("r-take"), "rename", {"name": nm})
+    ok("rename to %s refused" % nm, r.get("code") == "invalid_argument" and "works on its own" in r.get("error", ""))
+ok("the owner's binding is untouched", br.identities.holder("Nova") == owner_key)
+ok("after the refused takeover: agent note only", trust(send("cli-rob", chat("r-take"), "take")) == (False, False, True))
+# a dot-shaped conversation of the autonomous client binds to its own agent, never Nova
+r = call("cli-rob", dot("r-dot"), "list_sessions")["you"]
+ok("autonomous dot auto-binds to its own agent", r.get("agent") == "Robin")
+r = call("cli-rob", dot("r-dot2"), "list_sessions")["you"]
+ok("a second autonomous dot stays unbound", r.get("agent") is None)
+ok("bound autonomous dot: agent note only", trust(send("cli-rob", dot("r-dot"), "dot")) == (False, False, True))
+# the owner's dot binding is free: the autonomous client still never takes it automatically
+br.identities.rename(owner_key, "Other", None)
+ok("owner dot released", br.identities.holder("Nova") is None)
+call("cli-rob", dot("r-dot3"), "list_sessions")
+ok("no auto takeover of a free Nova", br.identities.holder("Nova") is None)
+call("cli-own", dot("d-own2"), "list_sessions")
+owner_key = br.identities.holder("Nova")
+ok("the owner's next dot binds Nova", owner_key is not None and owner_key.startswith("cli-own:"))
+# a binding to Nova from before the client was paired for Robin is dropped on the next call
+k = br.identities.touch("cli-rob", rb.remote_session_key("r-stale"), "chat")
+br.identities.rename(k, "Nova", agent="Nova")
+r = call("cli-rob", chat("r-stale"), "list_sessions")["you"]
+ok("stale owner binding dropped", r.get("agent") is None and br.identities.holder("Nova") is None)
+call("cli-own", dot("d-own2"), "list_sessions")
+owner_key = br.identities.holder("Nova")
+ok("owner dot binds again", owner_key is not None and owner_key.startswith("cli-own:"))
+# posts and stamped orders for the owner's agent never reach the autonomous client
+br.replies.add(sid, "post for nova", to="Nova")
+br.replies.add(sid, "post for robin", to="Robin")
+br.replies.add(sid, "post for anyone")
+def texts(cl, ctx):
+    w = br.who(cl, ctx)
+    return " | ".join(i["text"] for i in br.replies.peek(w, holders=br.holders(), single=br.single()))
+rt = texts("cli-rob", dot("r-dot"))
+ok("autonomous agent reads its own post", "post for robin" in rt)
+ok("autonomous agent never reads the owner's posts", "post for nova" not in rt and "post for anyone" not in rt)
+ok("an unbound autonomous chat reads nothing of the owner", "post for" not in texts("cli-rob", chat("r-chat")))
+ok("the owner's dot still reads its post", "post for nova" in texts("cli-own", dot("d-own2")))
+# a stale paired agent name keeps today's behaviour (a plain chat: owner note, no mark)
+ok("stale paired name: not autonomous", br.client_autonomous("cli-old") is None)
+ok("stale paired name: chat as before", trust(send("cli-old", chat("o-chat"), "old")) == (True, False, False))
+ok("owner client chat unchanged", trust(send("cli-own", chat("own-chat"), "own")) == (True, False, False))
+ok("owner dot: owner note and mark", trust(send("cli-own", dot("d-own2"), "dotmsg"))[:2] == (True, True))
+# re-audit: never another autonomous agent's binding either, and the client stays
+# autonomous when its agent is removed or renamed in the config (fail-safe)
+AG3 = AG + [{"name": "Zed", "kind": "worker", "aliases": [], "as_owner": False}]
+os.environ["CREDO_REMOTE_BRIDGE_CONFIG_JSON"] = json.dumps({"sessions": "all", "agents": AG3})
+rb.config(refresh=True)
+r = call("cli-rob", chat("r-zed"), "rename", {"name": "Zed"})
+ok("rename to another autonomous agent refused", r.get("code") == "invalid_argument" and br.identities.holder("Zed") is None)
+ok("autonomous mark kept on the client record", br.store.clients["cli-rob"].get("autonomous") is True)
+os.environ["CREDO_REMOTE_BRIDGE_CONFIG_JSON"] = json.dumps({"sessions": "all", "agents": AG[:1]})
+rb.config(refresh=True)
+br.reconcile_agents()
+ok("agent removed: client still autonomous", br.client_autonomous("cli-rob") == "Robin")
+ok("agent removed: chat gets the agent note only", trust(send("cli-rob", chat("r-gone"), "gone")) == (False, False, True))
+r = call("cli-rob", chat("r-gone"), "rename", {"name": "Nova"})
+ok("agent removed: rename to Nova still refused", r.get("code") == "invalid_argument" and br.identities.holder("Nova") == owner_key)
+call("cli-rob", dot("r-gone-dot"), "list_sessions")
+ok("agent removed: no automatic binding", br.identities.holder("Nova") == owner_key)
+os.environ["CREDO_REMOTE_BRIDGE_CONFIG_JSON"] = json.dumps({"sessions": "all", "agents": [AG[0], dict(AG[1], as_owner=True)]})
+rb.config(refresh=True)
+ok("as_owner set back to true clears the mark", br.client_autonomous("cli-rob") is None and "autonomous" not in br.store.clients["cli-rob"])
+print("\n".join(out))
+EOF
+U284B="$(CREDO_REMOTE_BRIDGE_DIR="$TMP/state-u284b" python3 "$TMP/unit284b.py" "$BRIDGE" "$SID" 2>"$TMP/u284b.err")"
+for ln in $U284B; do
+    case "$ln" in ok_*) pass=$((pass + 1)) ;; *) fail=$((fail + 1)); echo "FAIL: unit284b $ln" ;; esac
+done
+check "unit284b count" 32 "$(printf '%s\n' $U284B | grep -c '^ok_')"
+grep -q Traceback "$TMP/u284b.err" && { echo "unit284b stderr:"; head -n 30 "$TMP/u284b.err"; }
+
 # HTTP level: _meta / header / clientInfo reach the identity, labels in the frames
 full_pair; T230="$ACC"
 callm() { # token meta-json tool args-json [curl args...] -> structuredContent
