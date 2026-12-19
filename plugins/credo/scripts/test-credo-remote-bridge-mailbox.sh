@@ -369,10 +369,10 @@ REDIR="https://chatgpt.com/connector_platform_oauth_redirect"
 pkce() { printf '%s' "$1" | openssl dgst -sha256 -binary | base64 | tr '+/' '-_' | tr -d '='; }
 VER="test-verifier-0123456789-abcdefghijklmnopqrstuvwxyz"
 CHAL="$(pkce "$VER")"
-pair() { # inst bridge-fn -> prints an access token
+pair() { # inst bridge-fn [agent] -> prints an access token
     local i="$1" f="$2" u code cid q ac
     u="$(url_of "$i")"
-    code="$("$f" pair --seconds 60 | awk 'NF == 1 && $1 ~ /^[0-9A-Z]{4}-/ { print $1 }')"
+    code="$("$f" pair ${3:+--agent "$3"} --seconds 60 | awk 'NF == 1 && $1 ~ /^[0-9A-Z]{4}-/ { print $1 }')"
     creq "$i" "$B" -H 'Content-Type: application/json' \
         -d "{\"redirect_uris\":[\"$REDIR\"],\"client_name\":\"ChatGPT\"}" "$u/register" >/dev/null
     cid="$(jq -r '.client_id // empty' "$B")"
@@ -1029,8 +1029,8 @@ R="$(call m2 "$T2" conv-c send_message '{"session":"acme-task","text":"room agai
 check "queue cap: room again after expiry" true "$(printf '%s' "$R" | jq -r .queued)"
 
 # --- 10b. #238 A2: the pc's agent definitions reach the mailbox in the exchange ------------
-calldot() { # conversation -> structuredContent of list_sessions with a dot-shaped call
-    creq m2 "$B" -H "Authorization: Bearer $T2" -H 'Content-Type: application/json' \
+calldot() { # conversation [token] -> structuredContent of list_sessions with a dot-shaped call
+    creq m2 "$B" -H "Authorization: Bearer ${2:-$T2}" -H 'Content-Type: application/json' \
         -d "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"tools/call\",\"params\":{\"name\":\"list_sessions\",\"arguments\":{},\"_meta\":{\"openai/session\":\"$1\",\"sessionId\":\"s1\",\"windowId\":\"w1\"}}}" \
         "$M2U/mcp" >/dev/null
     jq -c '.result.structuredContent' "$B"
@@ -1075,6 +1075,15 @@ P284="$(m2b pair --agent Robin --seconds 5)"
 has "284 mailbox CLI pair --agent for a synced agent" "For agent: Robin" "$P284"
 check "284 mailbox CLI pair --agent unknown still refused" 2 "$(m2b pair --agent Nobody >/dev/null; echo $?)"
 check "284 the dot stays bound to Vega" Vega "$(js "$(calldot conv-dot-a2)" .you.agent)"
+# F1: a separate client paired on the mailbox for the autonomous agent never speaks for the owner
+TR284="$(pair m2 m2b Robin)"
+check "284 mailbox: a client paired for Robin" 1 "$([ -n "$TR284" ] && echo 1)"
+check "284 mailbox: its dot-shaped chat binds to Robin, not Vega" Robin "$(js "$(calldot conv-r284-dot "$TR284")" .you.agent)"
+check "284 mailbox: its plain chat stays unbound" null "$(js "$(call m2 "$TR284" conv-r284-chat list_sessions '{}')" .you.agent)"
+R="$(call m2 "$TR284" conv-r284-chat rename '{"name":"Vega"}')"
+check "284 mailbox: rename takeover of the owner's agent refused" invalid_argument "$(js "$R" .code)"
+has "284 mailbox: it is told why" "works on its own" "$(js "$R" .error)"
+check "284 mailbox: the owner's dot keeps Vega" Vega "$(js "$(calldot conv-dot-a2)" .you.agent)"
 hasnt "A2 the mailbox never gets a stamp key" "credo_stamp.pub" "$(ls "$M2ST/stamp" 2>/dev/null)"
 
 # --- 11. unit level: pc side dedupe, no stamped items crossing, validation ------------------

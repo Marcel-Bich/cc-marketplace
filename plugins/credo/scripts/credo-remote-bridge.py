@@ -742,8 +742,9 @@ def dot_agent():
     """The canonical name of the configured agent that is the ChatGPT agent ("dot"): the
     only agent with the word "dot" in its kind, name or an alias; with none of them saying
     so, the only agent there is (also the default agent without config); None otherwise
-    (several candidates: nothing is bound automatically, the agent calls rename)."""
-    all_agents = agents()
+    (several candidates: nothing is bound automatically, the agent calls rename). An
+    agent with as_owner false (#284) is never the owner's dot."""
+    all_agents = [a for a in agents() if agent_as_owner(a)]
     hits = [a["name"] for a in all_agents
             if any(DOT_WORD_RE.search(w or "") for w in [a["kind"], a["name"]] + a["aliases"])]
     if not hits and len(all_agents) == 1:
@@ -2171,7 +2172,11 @@ class Replies(object):
           agent (and pre-#230 clients paired for it); with no binding, only the single
           live identity;
         - anything else (queued before #230): legacy clients, agent-bound identities, or
-          the single live identity."""
+          the single live identity.
+        A conversation of a client paired for an autonomous agent (who["autonomous"], #284)
+        reads only its own items and those addressed to its own agent, never the posts
+        and stamped orders meant for the owner's agent or chats."""
+        auto = who.get("autonomous")
         irt = i.get("in_reply_to")
         if irt or i.get("owner"):
             owner = self.owners.get(irt) if irt else i.get("owner")
@@ -2182,6 +2187,9 @@ class Replies(object):
             return ":" not in owner and owner == who["client"] \
                 and (who.get("agent") is not None or single)
         to = i.get("to")
+        if to and auto and to != auto and (to != who.get("agent")
+                                           or agent_as_owner(agent_by_name(to))):
+            return False
         if to:
             if i.get("taken_by") and i["taken_by"] != who["key"] \
                     and not (who.get("legacy") and ":" not in i["taken_by"]):
@@ -2193,6 +2201,8 @@ class Replies(object):
                 return (who.get("agent") is None or who["agent"] == to) \
                     and (not holder or holder == who["key"])
             return holder == who["key"] if holder else single
+        if auto:
+            return False
         return bool(who.get("legacy")) or who.get("agent") is not None or single
 
     def peek(self, who, allowed=None, holders=None, single=True, since=None):
@@ -3971,9 +3981,29 @@ class Bridge(object):
             if h != NO_SESSION else "unknown"
         platform = remote_platform(ctx.get("meta_keys"), ctx.get("client_name"))
         key = self.identities.touch(client, h, kind, platform, ctx.get("client_name"))
+        self.release_owner_binding(key)
         if h and h != NO_SESSION and self.identities.kind(key) == "dot":
             self.auto_bind(key)
         return self.who_key(key)
+
+    def release_owner_binding(self, key):
+        """#284: a conversation of a client paired for an autonomous agent never holds an
+        owner agent's binding (one bound before the client was paired for that agent, or
+        before the agent got as_owner false): the binding goes, the owner's dot binds anew."""
+        reg = self.identities
+        with reg.lock:
+            agent = reg.agent_of(key)
+            client = reg.get(key).get("client") or key
+            if not agent or not agent_as_owner(agent_by_name(agent)) \
+                    or not self.client_autonomous(client):
+                return
+            reg.bindings.pop(agent, None)
+            e = reg.ids.get(key) or {}
+            e.pop("agent", None)
+            e.pop("name", None)
+            reg._save()
+        audit("binding_dropped", agent=agent, identity=identity_handle(key),
+              reason="autonomous client")
 
     def reconcile_agents(self):
         """After an agent change (#238 final audit): bindings to agents that no longer exist
@@ -3985,6 +4015,7 @@ class Bridge(object):
             reg._save()
             keys = [k for k in reg.ids if reg.ids[k].get("hash") not in ("", None, NO_SESSION)]
         for k in keys:
+            self.release_owner_binding(k)
             e = reg.get(k)
             if reg.agent_of(k):
                 continue
@@ -4008,9 +4039,11 @@ class Bridge(object):
         """A dot-shaped conversation is bound to THE configured dot agent (dot_agent) when
         no conversation holds that agent yet - so the agent works without calling rename.
         An explicit rename elsewhere still moves the binding; a normal chat is never bound
-        automatically. Check and bind run under the registry lock (no race)."""
-        agent = dot_agent()
+        automatically. Check and bind run under the registry lock (no race). A conversation
+        of a client paired for an autonomous agent (#284) binds only to that agent, never
+        to the owner's dot."""
         reg = self.identities
+        agent = self.client_autonomous(reg.get(key).get("client") or key) or dot_agent()
         with reg.lock:
             if not agent or reg.holder(agent) or reg.agent_of(key):
                 return
@@ -4052,6 +4085,7 @@ class Bridge(object):
         legacy = not e.get("hash")
         agent = reg.agent_of(key) or (self.client_agent(client) if legacy else None)
         return {"key": key, "client": client, "legacy": legacy, "agent": agent,
+                "autonomous": self.client_autonomous(client),
                 "kind": reg.kind(key), "platform": e.get("platform") or "mcp",
                 "canonical": reg.canonical(key), "label": reg.label(key),
                 "display_name": reg.display_name(key), "handle": identity_handle(key),
@@ -4258,6 +4292,14 @@ class Bridge(object):
             return tool_error(ERR_INVALID_ARGUMENT, "this call carries no conversation id; "
                                                     "rename works only inside a conversation")
         agent = rename_agent(name)
+        if agent and who.get("autonomous") and agent != who["autonomous"] \
+                and agent_as_owner(agent_by_name(agent)):
+            audit("identity_rename_refused", identity=who["handle"], agent=agent,
+                  reason="autonomous client")
+            return tool_error(ERR_INVALID_ARGUMENT, "this connection was paired for the "
+                                                    "agent %s, which works on its own; it "
+                                                    "cannot take the name of the owner's "
+                                                    "agent %s" % (who["autonomous"], agent))
         if who["legacy"] and agent is None:
             return tool_error(ERR_INVALID_ARGUMENT, "this connection sends no conversation id; "
                                                     "it keeps the name of its agent")
@@ -4388,7 +4430,9 @@ class Bridge(object):
         if row["kind"] == "fed":
             return self.queue_for_pc(who, row, msg_id, text)
         self.replies.own(msg_id, who["key"])
-        bound = agent_by_name(who["agent"]) if who.get("agent") else None
+        # #284: trust follows the client the owner paired, then the conversation's binding
+        sender = who.get("autonomous") or who.get("agent")
+        bound = agent_by_name(sender) if sender else None
         ok = self.deliver(row, msg_id, who["canonical"], who["handle"], who["label"], text,
                           agent_message_note(text, bound),
                           agent=bound is not None and agent_as_owner(bound))
@@ -4627,6 +4671,16 @@ class Bridge(object):
         """The agent an OAuth client was paired for (default: the first agent)."""
         c = self.store.clients.get(client) or {}
         return c.get("agent") or agents()[0]["name"]
+
+    def client_autonomous(self, client):
+        """#284: the autonomous agent (as_owner false) an OAuth client was paired for, else
+        None. Every conversation of such a client speaks for that agent, never for the
+        owner. A paired name that is no longer configured counts as None (as before)."""
+        name = (self.store.clients.get(client) or {}).get("agent")
+        for a in agents() if name else []:
+            if a["name"] == name:
+                return None if agent_as_owner(a) else name
+        return None
 
     def client_created(self, client):
         """Creation time of an OAuth client (registration or import), or None."""
