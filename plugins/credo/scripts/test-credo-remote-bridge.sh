@@ -3976,6 +3976,133 @@ done
 check "unit284b count" 32 "$(printf '%s\n' $U284B | grep -c '^ok_')"
 grep -q Traceback "$TMP/u284b.err" && { echo "unit284b stderr:"; head -n 30 "$TMP/u284b.err"; }
 
+# #288: an autonomous agent's new conversation takes its binding from a stale conversation of
+# the SAME client; name_required names rename with the agent's name (a link never can)
+cat > "$TMP/unit288.py" <<'EOF'
+import importlib.util, json, os, sys, time
+spec = importlib.util.spec_from_file_location("rb", sys.argv[1])
+rb = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(rb)
+sid = sys.argv[2]
+out = []
+def ok(name, cond):
+    out.append(("ok_" if cond else "NOK_") + name.replace(" ", "_"))
+AG = [{"name": "Nova", "kind": "ChatGPT dot", "aliases": []},
+      {"name": "Robin", "kind": "helper", "aliases": [], "as_owner": False},
+      {"name": "Zed", "kind": "worker", "aliases": [], "as_owner": False}]
+os.environ["CREDO_REMOTE_BRIDGE_CONFIG_JSON"] = json.dumps({"sessions": "all", "agents": AG})
+rb.config(refresh=True)
+br = rb.Bridge("https://box-1.example.ts.net")
+br.name_gate = True
+rb.exposed_sessions = lambda: [{"name": "acme-task", "session": sid, "status": "idle",
+                                "kind": "local", "caption": ""}]
+with br.store.tx():
+    br.store.clients["cli-own"] = {"agent": "Nova"}
+    br.store.clients["cli-rob"] = {"agent": "Robin"}
+    br.store.clients["cli-rob2"] = {"agent": "Robin"}
+    br.store.clients["cli-zed"] = {"agent": "Zed"}
+reg = br.identities
+def call(cl, ctx, tool, args=None):
+    return br.call_tool(cl, tool, args or {}, ctx)["structuredContent"]
+def chat(conv):
+    return {"session": conv, "meta_keys": ["openai/locale"]}
+def dot(conv):
+    return {"session": conv, "meta_keys": ["sessionId", "windowId"]}
+def key(cl, conv):
+    return "%s:%s" % (cl, rb.remote_session_key(conv))
+def stale(k):
+    with reg.lock:
+        reg.ids[k]["last_seen"] = time.time() - (rb.PEERS_LIVE_HOURS + 1) * 3600
+def audit_events():
+    with open(os.path.join(os.environ["CREDO_REMOTE_BRIDGE_DIR"], "audit.log")) as fh:
+        return [json.loads(l) for l in fh if l.strip()]
+# the first conversation after pairing binds Robin (dot-shaped)
+r = call("cli-rob", dot("r-first"), "rename", {"name": "Robin"})
+ok("first conversation holds Robin", reg.holder("Robin") == key("cli-rob", "r-first"))
+# a new conversation of the same client while the holder is live: name_required, rename hint
+r = call("cli-rob", chat("r-new"), "list_sessions")
+ok("live holder: name_required", r.get("code") == "name_required")
+ok("hint names rename with the agent", "rename" in r.get("error", "") and "Robin" in r.get("error", ""))
+ok("hint does not send it to link", "link_code" not in r.get("error", "") and r.get("next_step", "").startswith("rename"))
+ok("hint says a link cannot carry it", "never" in r.get("next_step", "") or "never" in r.get("error", ""))
+ok("live holder kept", reg.holder("Robin") == key("cli-rob", "r-first"))
+# the holder goes stale: another client paired for the same agent still never takes it
+stale(key("cli-rob", "r-first"))
+r = call("cli-rob2", chat("r2-new"), "list_sessions")
+ok("other client: no takeover", r.get("code") == "name_required" and reg.holder("Robin") == key("cli-rob", "r-first"))
+# another autonomous agent's client never takes it either
+r = call("cli-zed", chat("z-new"), "list_sessions")
+ok("other agent: no takeover", r.get("code") == "name_required" and reg.holder("Robin") == key("cli-rob", "r-first"))
+# a renamed chat of the same client keeps its own name
+call("cli-rob", chat("r-scratch"), "rename", {"name": "Scratch"})
+stale(key("cli-rob", "r-first"))
+r = call("cli-rob", chat("r-scratch"), "list_sessions")
+ok("named chat keeps its name", r.get("you", {}).get("agent") is None and reg.holder("Robin") == key("cli-rob", "r-first"))
+# the same client's unnamed conversation takes it over
+stale(key("cli-rob", "r-first"))
+r = call("cli-rob", chat("r-new"), "list_sessions")
+ok("same client, stale holder: taken over", r.get("code") is None and r.get("you", {}).get("agent") == "Robin")
+ok("binding moved", reg.holder("Robin") == key("cli-rob", "r-new"))
+ok("old conversation lost the binding", reg.agent_of(key("cli-rob", "r-first")) is None)
+ev = [e for e in audit_events() if e["event"] == "identity_binding_moved" and e.get("reason") == "stale holder"]
+ok("move audit-logged", len(ev) == 1 and ev[0].get("agent") == "Robin"
+   and ev[0].get("moved_from") == rb.identity_handle(key("cli-rob", "r-first")))
+# a held binding that is live is never taken by a second new conversation
+r = call("cli-rob", chat("r-third"), "list_sessions")
+ok("second new conversation: no takeover from a live holder", r.get("code") == "name_required" and reg.holder("Robin") == key("cli-rob", "r-new"))
+# a holder from another client paired for the same agent is never taken, even stale
+call("cli-rob2", chat("r2-new"), "rename", {"name": "Robin"})
+ok("rename still moves it explicitly", reg.holder("Robin") == key("cli-rob2", "r2-new"))
+stale(key("cli-rob2", "r2-new"))
+r = call("cli-rob", chat("r-fourth"), "list_sessions")
+ok("stale holder of another client: no takeover", r.get("code") == "name_required" and reg.holder("Robin") == key("cli-rob2", "r2-new"))
+# the owner's agent: unchanged (no takeover from a stale owner dot by a plain chat)
+# audit: rename to a plain name never grabs a stale binding first
+stale(key("cli-rob2", "r2-new"))
+call("cli-rob2", chat("r2-plain"), "rename", {"name": "Plainname"})
+ok("plain rename never grabs the stale binding", reg.holder("Robin") == key("cli-rob2", "r2-new")
+   and reg.get(key("cli-rob2", "r2-plain")).get("name") == "Plainname")
+stale(key("cli-rob2", "r2-new"))
+call("cli-own", dot("d-own"), "list_sessions")
+ok("owner dot binds Nova", reg.holder("Nova") == key("cli-own", "d-own"))
+r = call("cli-own", dot("d-own2"), "list_sessions")
+ok("second owner dot: name_required names rename Nova", r.get("code") == "name_required"
+   and "Nova" in r.get("error", "") and "link_code" not in r.get("error", ""))
+stale(key("cli-own", "d-own"))
+r = call("cli-own", chat("own-chat"), "list_sessions")
+ok("owner plain chat: no takeover of a stale Nova", r.get("code") == "name_required" and reg.holder("Nova") == key("cli-own", "d-own"))
+ok("owner plain chat: link hint as before", "link_code" in r.get("error", ""))
+r = call("cli-rob", chat("r-fifth"), "list_sessions")
+ok("autonomous client never takes a stale Nova", reg.holder("Nova") == key("cli-own", "d-own"))
+# audit fix: a conversation that lost the binding to an active one is not told to take it
+# back (two conversations following the hint would flip the binding on every call)
+call("cli-own", dot("d-own2"), "rename", {"name": "Nova"})
+r = call("cli-own", dot("d-own"), "list_sessions")
+ok("lost to an active holder: no take-back hint", r.get("code") == "name_required"
+   and not r.get("next_step", "").startswith("rename with the name Nova")
+   and "Do not take Nova back" in r.get("error", ""))
+ok("lost to an active holder: binding stays", reg.holder("Nova") == key("cli-own", "d-own2"))
+stale(key("cli-own", "d-own2"))
+r = call("cli-own", dot("d-own"), "list_sessions")
+ok("lost to a quiet holder: rename hint again", r.get("next_step", "").startswith("rename with the name Nova"))
+r = call("cli-rob", chat("r-new"), "list_sessions")
+ok("autonomous lost to a quiet holder: rename hint", r.get("next_step", "").startswith("rename with the name Robin"))
+call("cli-rob2", chat("r2-new"), "list_sessions")
+r = call("cli-rob", chat("r-new"), "list_sessions")
+ok("autonomous lost to an active holder: own name hint", "Do not take Robin back" in r.get("error", "")
+   and reg.holder("Robin") == key("cli-rob2", "r2-new"))
+call("cli-rob", chat("r-new"), "rename", {"name": "Robin"})
+ok("explicit rename still takes it back", reg.holder("Robin") == key("cli-rob", "r-new")
+   and not reg.get(key("cli-rob", "r-new")).get("lost"))
+print("\n".join(out))
+EOF
+U288="$(CREDO_REMOTE_BRIDGE_DIR="$TMP/state-u288" python3 "$TMP/unit288.py" "$BRIDGE" "$SID" 2>"$TMP/u288.err")"
+for ln in $U288; do
+    case "$ln" in ok_*) pass=$((pass + 1)) ;; *) fail=$((fail + 1)); echo "FAIL: unit288 $ln" ;; esac
+done
+check "unit288 count" 28 "$(printf '%s\n' $U288 | grep -c '^ok_')"
+grep -q Traceback "$TMP/u288.err" && { echo "unit288 stderr:"; head -n 30 "$TMP/u288.err"; }
+
 # HTTP level: _meta / header / clientInfo reach the identity, labels in the frames
 full_pair; T230="$ACC"
 callm() { # token meta-json tool args-json [curl args...] -> structuredContent

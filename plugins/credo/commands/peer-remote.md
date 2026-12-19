@@ -56,7 +56,14 @@ exactly seven tools and nothing else - no shell, no files:
 The name is mandatory. A chat without a name gets only `rename` and `link`; every other
 tool answers `name_required` with the names already taken (pc and mailbox), the chat's own
 handle (`you`) and the instruction to link first (code from the other connector) or, if
-the other connector is not reachable or not present, to rename. A conversation bound to a
+the other connector is not reachable or not present, to rename. A conversation that stands
+for an agent (one of a connector paired for an autonomous agent, or a dot-shaped one whose
+dot agent another conversation holds) is told instead to `rename` with that agent's name,
+which moves the binding; a link never carries an agent's name. A conversation that lost
+that binding to a takeover while the new holder is active (seen within 24 hours) is not
+told to take it back (two conversations would flip it on every call): it is told to rename
+to a name of its own and to take the agent's name back only when the user asks for it.
+A conversation bound to a
 configured agent (the dot, also when bound automatically) counts as named through the
 agent's name; a client without conversation ids keeps its agent's name as before. A call
 without a conversation id from a client that sends them cannot have a name and is refused.
@@ -387,6 +394,11 @@ agent's note, it can never `rename` to an owner agent's or another agent's name 
 only to Robin (never to the owner's dot, which `dot_agent` never picks among
 `as_owner: false` agents), a binding to another agent it held before is dropped on its
 next call,
+an unnamed, unbound conversation of it takes Robin's binding automatically when the holder
+is a conversation of the SAME connector not seen for 24 hours (e.g. one bound right after
+pairing; never from another connector, never on `rename` or `link`, audit-logged as
+`identity_binding_moved` with reason `stale holder`; a live holder keeps it, `rename Robin`
+moves it explicitly),
 and it never reads the posts or stamped orders meant for the owner's agent or chats. The
 connector stays the autonomous agent's when that agent is later removed from the config
 or renamed (no binding then); only setting its `as_owner` back to `true` makes it a
@@ -938,7 +950,8 @@ it by id. Instead:
   (rename meanwhile).
 - The model does this by itself. A rename result carries `next_step` ("if this chat also
   has the other connector, link it now: link_code here, link with that code there"), the
-  `name_required` refusal names linking first and rename as the fallback, and a `name_taken`
+  `name_required` refusal names linking first and rename as the fallback (for a
+  conversation that stands for an agent: rename with the agent's name, never a link), and a `name_taken`
   refusal for a name the other side holds carries the same instruction. The user only sees
   the result.
 - The link record (pc handle, mailbox handle, name, version, time) is owned by the pc and

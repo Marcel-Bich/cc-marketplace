@@ -2826,12 +2826,14 @@ class Identities(object):
                     pe = self.ids.get(prev) or {}
                     pe.pop("agent", None)
                     pe.pop("name", None)
+                    pe["lost"] = agent   # #288: never told to take it back (no ping-pong)
                 self.bindings[agent] = key
                 e["agent"] = agent
                 e["name"] = agent
             else:
                 e["name"] = name
             e["named_at"] = time.time()
+            e.pop("lost", None)
             if offline:
                 e["off"] = True
             else:
@@ -4305,6 +4307,43 @@ class Bridge(object):
         self.lower_base(key)
         audit("identity_auto_bound", agent=agent, identity=identity_handle(key))
 
+    def take_stale_binding(self, key):
+        """#288: an unnamed, unbound conversation of a client paired for an autonomous agent
+        takes that agent's binding when its holder is a conversation of the SAME client that
+        is no longer live (not seen within PEERS_LIVE_HOURS): the agent's current
+        conversation, while an older one (e.g. bound right after pairing) went quiet. Never
+        from another client (also not one paired for the same agent), never another agent's
+        binding, never the owner's agents (their bindings move only as before: auto_bind
+        and rename). A live holder keeps it; rename with the agent's name still moves it.
+        True when the binding moved here."""
+        reg = self.identities
+        e = reg.get(key)
+        if e.get("hash") in ("", None, NO_SESSION):
+            return False   # no conversation id: never an agent's binding
+        client = e.get("client") or key
+        own = self.client_autonomous(client)
+        if not own or not any(a["name"] == own for a in agents()):
+            return False
+        with reg.lock:
+            if reg.renamed(key):
+                return False   # bound already, or named on purpose: keep it
+            prev = reg.holder(own)
+            if not prev or prev == key:
+                return False
+            pe = reg.ids.get(prev) or {}
+            if pe.get("client") != client or pe.get("hash") in ("", None, NO_SESSION):
+                return False
+            if prev in reg.live(PEERS_LIVE_HOURS):
+                return False
+            _, err = reg.rename(key, own, agent=own)
+            if err:
+                return False
+        self.lower_base(key, prev)
+        self.names_changed()
+        audit("identity_binding_moved", agent=own, identity=identity_handle(key),
+              moved_from=identity_handle(prev), reason="stale holder")
+        return True
+
     def lower_base(self, key, prev=None):
         """A conversation just bound to an agent reads from its client's start: the item
         that caused the wake may lie before the conversation was first seen (e.g. the
@@ -4988,6 +5027,9 @@ class Bridge(object):
             return None
         try:
             who = self.who(client, ctx)
+            # #288: not on rename or link, which set a name of their own choosing
+            if name not in ("rename", "link") and self.take_stale_binding(who["key"]):
+                who = self.who_key(who["key"])
             if self.name_gate and name not in ("rename", "link") and not self.is_named(who):
                 return self.name_required(who)
             return self.decorate(who, name, fn(self, who, args), args)
@@ -5090,11 +5132,54 @@ class Bridge(object):
                 return r
         return None
 
+    def agent_name_for(self, who):
+        """#288: the agent an unnamed conversation stands for and gets by rename with that
+        agent's name: the autonomous agent its client was paired for (still configured),
+        or for a dot-shaped conversation of an owner client the owner's dot agent. None
+        for any other chat (it takes a name of its own or a link's)."""
+        own = who.get("autonomous")
+        if own:
+            return own if any(a["name"] == own for a in agents()) else None
+        if who.get("kind") == "dot" and not who.get("legacy"):
+            return dot_agent()
+        return None
+
+    def holder_live(self, agent, key):
+        """True when a conversation other than `key` holds `agent` and was seen within
+        PEERS_LIVE_HOURS."""
+        reg = self.identities
+        h = reg.holder(agent)
+        return bool(h and h != key and h in reg.live(PEERS_LIVE_HOURS))
+
     def name_required(self, who):
         e = self.identities.get(who["key"])
+        extra = {}
+        agent = self.agent_name_for(who) if e.get("hash") != NO_SESSION else None
         if e.get("hash") == NO_SESSION:
             msg = ("this call carries no conversation id, so it cannot have a name; use the "
                    "tools inside a conversation")
+        elif agent and e.get("lost") == agent and self.holder_live(agent, who["key"]):
+            # #288: this conversation lost the binding to a takeover by a conversation that
+            # is active; telling it to take the name back would make the two flip it
+            msg = ("This conversation has no name yet; every tool except rename and link "
+                   "refuses until it has one. It was the agent %s until another, active "
+                   "conversation (%s) took that name over. Do not take %s back unless the "
+                   "user asks for it; set a name of your own with rename (one that is not "
+                   "taken)." % (agent, identity_handle(self.identities.holder(agent)), agent))
+            extra["next_step"] = ("rename with a name of your own (not %s); take %s back "
+                                  "only when the user asks for it" % (agent, agent))
+        elif agent:
+            # #288: a link never carries an agent's name (take_link_name), so link_code and
+            # link cannot help here; rename with the agent's name moves the binding
+            holder = self.identities.holder(agent)
+            held = (" Its binding is held by another conversation (%s); rename moves it "
+                    "here." % identity_handle(holder)) if holder else ""
+            msg = ("This conversation has no name yet; every tool except rename and link "
+                   "refuses until it has one. It belongs to the agent %s.%s Call rename with "
+                   "the name %s now (do it yourself, without asking the user)."
+                   % (agent, held, agent))
+            extra["next_step"] = ("rename with the name %s; never link_code or link (a link "
+                                  "never carries an agent's name)" % agent)
         else:
             msg = ("This chat has no name yet; every tool except rename and link refuses "
                    "until it has one. First: if you already have a name on %s, call "
@@ -5102,7 +5187,7 @@ class Bridge(object):
                    "asking the user); that adopts your name. Only if %s is not reachable or "
                    "not present: set a name with rename (one that is not taken)."
                    % (self.other_connector(), self.other_connector()))
-        extra = {"names_taken": self.taken_names(who["key"]), "you": self.me(who)}
+        extra.update({"names_taken": self.taken_names(who["key"]), "you": self.me(who)})
         note = self.identities.take_notice(who["key"])
         if note:
             extra["notice"] = note
