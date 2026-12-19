@@ -8581,6 +8581,10 @@ def run_start(args):
     if is_mailbox():
         print(MAILBOX_SERVE_NOTE)
         return 2
+    bad = module_problems()
+    if bad:   # #285: said here, not only in bridge.log after the detached serve refused
+        print(module_problem_text(bad) + " Not started.")
+        return 2
     ensure_dirs()
     port = bridge_port()
     host = public_host()

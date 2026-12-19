@@ -292,6 +292,26 @@ has "285 partial copy: names the update rule" "copy the whole credo/ folder" "$M
 hasnt "285 partial copy: never starts listening" "listening on" "$MOUT"
 MOUT="$(mcb "$PART" status 2>&1)"
 has "285 partial copy: status reports the missing module" "modules:   MISSING credo_peer_outbox.py" "$MOUT"
+# pc role: start refuses right away (not "on" while the detached serve dies)
+MOUT="$(CREDO_REMOTE_BRIDGE_DIR="$MCST" CREDO_REMOTE_BRIDGE_CONFIG_JSON='{"sessions": "all"}' \
+    timeout 20 python3 "$PART/credo-remote-bridge.py" start --no-funnel 2>&1)"; RC=$?
+check "285 partial copy, pc start: refuses (rc)" 2 "$RC"
+has "285 partial copy, pc start: names the missing file" "credo_peer_outbox.py (missing)" "$MOUT"
+hasnt "285 partial copy, pc start: never says on" "credo remote bridge: on" "$MOUT"
+# runtime log label: a missing credo module names its file and the update rule
+LBL="$(python3 - "$BRIDGE" <<'EOF'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("b285l", sys.argv[1])
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+print(m.exc_label(ModuleNotFoundError("x", name="credo_peer_outbox")))
+print(m.exc_label(ModuleNotFoundError("x", name="yaml")))
+print(m.exc_label(OSError("x")))
+EOF
+)"
+has "285 log label: names the missing module file" "ModuleNotFoundError (credo_peer_outbox.py missing or not importable;" "$LBL"
+has "285 log label: names the update rule" "copy the whole credo/ folder" "$LBL"
+check "285 log label: other errors stay the bare type" "ModuleNotFoundError OSError" \
+    "$(printf '%s\n' "$LBL" | sed -n '2p;3p' | tr '\n' ' ' | sed 's/ $//')"
 # a module the bridge imports at load time: one clear line instead of a traceback
 PART2="$TMP/partial-copy-2"
 mkdir -p "$PART2"

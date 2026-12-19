@@ -611,6 +611,8 @@ steps and the paste text the script prints in English.
   internet that timed out after the ClientHello since the last one that worked (see
   "Troubleshooting"). `status --probe` also runs `funnel-check`. Only when the MTU check
   (see `start`) finds a problem, `status` adds an `mtu: WARNING` line with the fix lines.
+  Its `modules:` line is `ok`, or `MISSING <files>` when a credo module the bridge imports
+  is missing or not importable (an incomplete scripts copy: copy the whole `credo/` folder).
 - `funnel-check [--host <name>]`: connect to the bridge through its PUBLIC Funnel address
   the way ChatGPT does (the name resolved by the public resolver `probe_resolver`, then TLS
   and one HTTP request) and print `ok` with the timings, or `TIMEOUT` with a hint and the
@@ -1024,8 +1026,8 @@ To update the mailbox to a new credo version, run `mailbox-setup <folder> --forc
 pc, copy the whole `credo/` folder to the device again (with its hidden `.claude-plugin`
 folder; never copy only the scripts that changed - a new credo version may add modules,
 and the bridge refuses to start, naming the missing file, when one it imports is not
-there; `status` shows it as `modules:   MISSING ...`), then on the device `docker compose up -d --build` AND `docker compose restart
-bridge`. The scripts are a read-only mount, not part of the image. When only the scripts
+there; `status` shows it as `modules:   MISSING ...`), then on the device
+`docker compose up -d --build` AND `docker compose restart bridge`. The scripts are a read-only mount, not part of the image. When only the scripts
 changed, `up -d --build` sees nothing to rebuild and the running bridge keeps the old code
 until the restart. A changed `compose.yaml` needs `docker compose up -d`, which re-creates
 the container; a restart alone keeps the old environment. `mailbox-setup` puts the pc's
