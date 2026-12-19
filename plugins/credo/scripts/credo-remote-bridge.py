@@ -2826,12 +2826,14 @@ class Identities(object):
                     pe = self.ids.get(prev) or {}
                     pe.pop("agent", None)
                     pe.pop("name", None)
+                    pe["lost"] = agent   # #288: never told to take it back (no ping-pong)
                 self.bindings[agent] = key
                 e["agent"] = agent
                 e["name"] = agent
             else:
                 e["name"] = name
             e["named_at"] = time.time()
+            e.pop("lost", None)
             if offline:
                 e["off"] = True
             else:
@@ -5142,6 +5144,13 @@ class Bridge(object):
             return dot_agent()
         return None
 
+    def holder_live(self, agent, key):
+        """True when a conversation other than `key` holds `agent` and was seen within
+        PEERS_LIVE_HOURS."""
+        reg = self.identities
+        h = reg.holder(agent)
+        return bool(h and h != key and h in reg.live(PEERS_LIVE_HOURS))
+
     def name_required(self, who):
         e = self.identities.get(who["key"])
         extra = {}
@@ -5149,6 +5158,16 @@ class Bridge(object):
         if e.get("hash") == NO_SESSION:
             msg = ("this call carries no conversation id, so it cannot have a name; use the "
                    "tools inside a conversation")
+        elif agent and e.get("lost") == agent and self.holder_live(agent, who["key"]):
+            # #288: this conversation lost the binding to a takeover by a conversation that
+            # is active; telling it to take the name back would make the two flip it
+            msg = ("This conversation has no name yet; every tool except rename and link "
+                   "refuses until it has one. It was the agent %s until another, active "
+                   "conversation (%s) took that name over. Do not take %s back unless the "
+                   "user asks for it; set a name of your own with rename (one that is not "
+                   "taken)." % (agent, identity_handle(self.identities.holder(agent)), agent))
+            extra["next_step"] = ("rename with a name of your own (not %s); take %s back "
+                                  "only when the user asks for it" % (agent, agent))
         elif agent:
             # #288: a link never carries an agent's name (take_link_name), so link_code and
             # link cannot help here; rename with the agent's name moves the binding

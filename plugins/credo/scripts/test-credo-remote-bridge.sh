@@ -4057,6 +4057,12 @@ stale(key("cli-rob2", "r2-new"))
 r = call("cli-rob", chat("r-fourth"), "list_sessions")
 ok("stale holder of another client: no takeover", r.get("code") == "name_required" and reg.holder("Robin") == key("cli-rob2", "r2-new"))
 # the owner's agent: unchanged (no takeover from a stale owner dot by a plain chat)
+# audit: rename to a plain name never grabs a stale binding first
+stale(key("cli-rob2", "r2-new"))
+call("cli-rob2", chat("r2-plain"), "rename", {"name": "Plainname"})
+ok("plain rename never grabs the stale binding", reg.holder("Robin") == key("cli-rob2", "r2-new")
+   and reg.get(key("cli-rob2", "r2-plain")).get("name") == "Plainname")
+stale(key("cli-rob2", "r2-new"))
 call("cli-own", dot("d-own"), "list_sessions")
 ok("owner dot binds Nova", reg.holder("Nova") == key("cli-own", "d-own"))
 r = call("cli-own", dot("d-own2"), "list_sessions")
@@ -4068,13 +4074,33 @@ ok("owner plain chat: no takeover of a stale Nova", r.get("code") == "name_requi
 ok("owner plain chat: link hint as before", "link_code" in r.get("error", ""))
 r = call("cli-rob", chat("r-fifth"), "list_sessions")
 ok("autonomous client never takes a stale Nova", reg.holder("Nova") == key("cli-own", "d-own"))
+# audit fix: a conversation that lost the binding to an active one is not told to take it
+# back (two conversations following the hint would flip the binding on every call)
+call("cli-own", dot("d-own2"), "rename", {"name": "Nova"})
+r = call("cli-own", dot("d-own"), "list_sessions")
+ok("lost to an active holder: no take-back hint", r.get("code") == "name_required"
+   and not r.get("next_step", "").startswith("rename with the name Nova")
+   and "Do not take Nova back" in r.get("error", ""))
+ok("lost to an active holder: binding stays", reg.holder("Nova") == key("cli-own", "d-own2"))
+stale(key("cli-own", "d-own2"))
+r = call("cli-own", dot("d-own"), "list_sessions")
+ok("lost to a quiet holder: rename hint again", r.get("next_step", "").startswith("rename with the name Nova"))
+r = call("cli-rob", chat("r-new"), "list_sessions")
+ok("autonomous lost to a quiet holder: rename hint", r.get("next_step", "").startswith("rename with the name Robin"))
+call("cli-rob2", chat("r2-new"), "list_sessions")
+r = call("cli-rob", chat("r-new"), "list_sessions")
+ok("autonomous lost to an active holder: own name hint", "Do not take Robin back" in r.get("error", "")
+   and reg.holder("Robin") == key("cli-rob2", "r2-new"))
+call("cli-rob", chat("r-new"), "rename", {"name": "Robin"})
+ok("explicit rename still takes it back", reg.holder("Robin") == key("cli-rob", "r-new")
+   and not reg.get(key("cli-rob", "r-new")).get("lost"))
 print("\n".join(out))
 EOF
 U288="$(CREDO_REMOTE_BRIDGE_DIR="$TMP/state-u288" python3 "$TMP/unit288.py" "$BRIDGE" "$SID" 2>"$TMP/u288.err")"
 for ln in $U288; do
     case "$ln" in ok_*) pass=$((pass + 1)) ;; *) fail=$((fail + 1)); echo "FAIL: unit288 $ln" ;; esac
 done
-check "unit288 count" 21 "$(printf '%s\n' $U288 | grep -c '^ok_')"
+check "unit288 count" 28 "$(printf '%s\n' $U288 | grep -c '^ok_')"
 grep -q Traceback "$TMP/u288.err" && { echo "unit288 stderr:"; head -n 30 "$TMP/u288.err"; }
 
 # HTTP level: _meta / header / clientInfo reach the identity, labels in the frames

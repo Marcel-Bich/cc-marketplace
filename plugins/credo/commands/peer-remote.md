@@ -59,7 +59,11 @@ handle (`you`) and the instruction to link first (code from the other connector)
 the other connector is not reachable or not present, to rename. A conversation that stands
 for an agent (one of a connector paired for an autonomous agent, or a dot-shaped one whose
 dot agent another conversation holds) is told instead to `rename` with that agent's name,
-which moves the binding; a link never carries an agent's name. A conversation bound to a
+which moves the binding; a link never carries an agent's name. A conversation that lost
+that binding to a takeover while the new holder is active (seen within 24 hours) is not
+told to take it back (two conversations would flip it on every call): it is told to rename
+to a name of its own and to take the agent's name back only when the user asks for it.
+A conversation bound to a
 configured agent (the dot, also when bound automatically) counts as named through the
 agent's name; a client without conversation ids keeps its agent's name as before. A call
 without a conversation id from a client that sends them cannot have a name and is refused.
