@@ -76,6 +76,11 @@ for f in "$CLI" "$MODULE" "$GUARD" "$HOOK"; do
     [ -f "$f" ] || { echo "FAIL: $f missing"; echo "passed: 0, failed: 1"; exit 1; }
 done
 
+# no BASH_ENV/ENV: every bash the suite starts (the registry hook of the fake target) would
+# source a host startup file, and one that prepends PATH puts a real tmux ahead of the fake one;
+# the registry then records "tmux": null and no pane check can pass
+unset BASH_ENV ENV
+
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/cot.XXXXXX")" || { echo "FAIL: mktemp"; exit 1; }
 # the pane typing lock (credo_pane_lock) keeps its files in the temp dir
 export CREDO_PANE_LOCK_DIR="$TMP/pane-locks"

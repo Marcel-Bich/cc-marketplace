@@ -1,4 +1,6 @@
 #!/bin/bash
+# A host BASH_ENV can prepend PATH dirs in every non-interactive bash and shadow the fake tmux (#294).
+unset BASH_ENV ENV
 # Tests for credo-peer-check.py - the read-only multi-channel peer check.
 #
 # Everything runs against a throwaway HOME, fake socket dirs, a fake CODEX_HOME,

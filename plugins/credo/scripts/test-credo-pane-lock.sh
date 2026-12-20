@@ -1,4 +1,6 @@
 #!/bin/bash
+# A host BASH_ENV can prepend PATH dirs in every non-interactive bash and shadow the fake tmux (#294).
+unset BASH_ENV ENV
 # Tests for credo_pane_lock.py - the one typing lock per tmux pane shared by every credo
 # writer (reminder, self-compact, self-reload, self-restart, owner-type) - and its use in
 # credo_pane_wake.py, credo-self-restart.py and credo_owner_type.py.

@@ -1,4 +1,6 @@
 #!/bin/bash
+# A host BASH_ENV can prepend PATH dirs in every non-interactive bash and shadow the fake tmux (#294).
+unset BASH_ENV ENV
 # Tests for the credo session registry: one entry per Claude session (session id, name,
 # host, pid and start time, tmux socket and pane, credo mode, updated) under the profile.
 #   scripts/credo_session_registry.py   logic (record, verify, prune, paths)
