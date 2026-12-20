@@ -66,6 +66,10 @@ has "read before any other work" "Read the whole file with the Read tool now, be
 has "never over safety" "never over the safety rules" "$out"
 pos="$(printf '%s' "$out" | grep -bo '\[credo-rules\]' | head -n 1 | cut -d: -f1)"
 if [ -n "$pos" ] && [ "$pos" -lt 1800 ]; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); echo "FAIL reminder inside the visible prefix (byte $pos)"; fi
+# the whole reminder line (path plus read order) must fit, not only its tag: the shared Ask
+# text (hooks/credo-ask-text.sh, #292) stands before it, so a longer Ask text pushes it out
+line_len="$(printf '%s\n' "$out" | grep -F '[credo-rules]' | head -n 1 | wc -c)"
+if [ -n "$pos" ] && [ $((pos + line_len)) -lt 2048 ]; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); echo "FAIL whole reminder line inside the visible prefix (ends at byte $((pos + line_len)))"; fi
 case "$out" in "[credo-ask]"*) PASS=$((PASS + 1)) ;; *) FAIL=$((FAIL + 1)); echo "FAIL Ask rules still first" ;; esac
 for src in resume compact clear; do
     has "$src: reminder too" "[credo-rules]" "$(run "$src")"

@@ -167,12 +167,16 @@ fi
 # and the shorthand legend still apply there.
 # ASK_TOP leads every session-start context: a context over the inline limit is saved to a
 # file and only its first ~2 KB stay visible, so the Ask-tool rules must come first.
-ASK_TOP='[credo-ask] Ask tool rules (credo, they win over the question format of any other skill): text that follows a tool call in the same turn reaches the owner only as a one-line summary. So an explanation before an Ask call is the FIRST text of the turn (no tool call before it), then credo-code-next.sh Q (the code goes into the Ask question text as "❓ Qn"), then one separate Bash call whose ENTIRE command is `echo ok`, then the Ask call. If a tool call is needed first, END the turn with the explanation and "### ❓ Qn · <topic>" as text instead, in the block format of the credo verify skill ("---" before it, context inside the block, "**Recommendation:**" on its own line; the owner answers "Qn: ..." in chat); a hook denies an Ask call after other tool calls. End the reply with the open-codes footer (**❓: Qn**).'
+# The text itself lives in credo-ask-text.sh (shared with session-mode-inject.sh, #292).
+CREDO_ASK_TEXT=""
+# shellcheck source=credo-ask-text.sh
+. "$(dirname "${BASH_SOURCE[0]}")/credo-ask-text.sh" 2>/dev/null || CREDO_ASK_TEXT=""
+ASK_TOP="$CREDO_ASK_TEXT"
 # RULES_TOP (#269, mechanism 6) rides right after ASK_TOP for the same reason; empty unless set
 # below.
 RULES_TOP=""
 emit() {
-    jq -n --arg ctx "$ASK_TOP"$'\n\n'"${RULES_TOP:+$RULES_TOP$'\n\n'}$1" \
+    jq -n --arg ctx "${ASK_TOP:+$ASK_TOP$'\n\n'}${RULES_TOP:+$RULES_TOP$'\n\n'}$1" \
         '{hookSpecificOutput: {hookEventName: "SessionStart", additionalContext: $ctx}, suppressOutput: true}' 2>/dev/null
 }
 

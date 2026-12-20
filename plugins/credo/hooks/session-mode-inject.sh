@@ -52,7 +52,11 @@ fi
 # ASK_RULES: the Ask-tool rules, re-injected on every prompt in every mode that may ask
 # (none, active, passive) - the SessionStart legend can be cut away when the session-start
 # context is too large to stay inline.
-ASK_RULES='[credo-ask] Ask tool rules (credo, they win over the question format of any other skill): text that follows a tool call in the same turn reaches the owner only as a one-line summary. So an explanation before an Ask call is the FIRST text of the turn (no tool call before it), then credo-code-next.sh Q (the code goes into the Ask question text as "❓ Qn"), then one separate Bash call whose ENTIRE command is `echo ok`, then the Ask call. If a tool call is needed first, END the turn with the explanation and "### ❓ Qn · <topic>" as text instead, in the block format of the credo verify skill ("---" before it, context inside the block, "**Recommendation:**" on its own line; the owner answers "Qn: ..." in chat); a hook denies an Ask call after other tool calls. End the reply with the open-codes footer (**❓: Qn**).'
+# The text lives in credo-ask-text.sh (shared with credo-session-start.sh, #292).
+CREDO_ASK_TEXT=""
+# shellcheck source=credo-ask-text.sh
+. "$(dirname "${BASH_SOURCE[0]}")/credo-ask-text.sh" 2>/dev/null || CREDO_ASK_TEXT=""
+ASK_RULES="$CREDO_ASK_TEXT"
 
 STATE_DIR="${CREDO_SESSION_MODES_DIR:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}/credo/session-modes}"
 state_file="$STATE_DIR/$session_id"
