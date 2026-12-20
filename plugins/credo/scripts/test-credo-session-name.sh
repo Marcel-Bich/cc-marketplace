@@ -1,4 +1,6 @@
 #!/bin/bash
+# A host BASH_ENV can prepend PATH dirs in every non-interactive bash and shadow the fake tmux (#294).
+unset BASH_ENV ENV
 # Tests for credo_session_name.py - the one fallback order for every peer / session name
 # credo shows:  caption -> kitty label -> tmux label -> short session id.
 #

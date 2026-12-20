@@ -1,4 +1,6 @@
 #!/bin/bash
+# A host BASH_ENV can prepend PATH dirs in every non-interactive bash and shadow the fake tmux (#294).
+unset BASH_ENV ENV
 # Tests for credo-self-reload.py.
 #
 # NOTHING real is ever typed into: tmux is a FAKE binary first on a restricted PATH
