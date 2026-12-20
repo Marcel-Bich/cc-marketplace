@@ -321,6 +321,13 @@ point. If one exists, do not ask; quote it and act on it, at most noting
 `accepted (owner <date>, "<quote>")`. Covers only exactly the point decided, same scope and facts unchanged since the decision; quote it verbatim with date and source file; only the owner's own words count, never an agent decision (e.g. a "DECIDED by agent" line); a wider scope, new facts or a different risk stay a normal ranked finding that quotes the decision; the newest owner decision on the point wins.
 The same check closes an open Q code that is already decided.
 
+**Collection items take no decided point.** Before ANY line goes into a collection item (above
+all a line marking an open owner decision), the writer - main agent, builder, fix agent or
+auditor alike - runs this check against the requirements log, the item History and the
+transcript if available; decided -> no line. Open entries already in a collection item are
+re-checked by credo `audit` and credo `compact-plus`, which remove decided ones, each with a
+History line naming the decision (date, verbatim quote, source).
+
 ## Decisions land readable in their target BEFORE anyone acts (the item is the SSOT)
 
 The item is the single source of truth for building it. Nobody may ever have to dig through
@@ -595,7 +602,8 @@ Rules:
   project, with no own items and no new fix rounds for it. Reuse the open collection item;
   create it only when none exists (in `1_todo/1_clarify`, without `parent:`, so it stays
   human-owned and the owner decides what of it gets built). Each entry is one line with the
-  source item `#<id>`, the finding and its evidence.
+  source item `#<id>`, the finding and its evidence. Nothing already decided goes in
+  ("Never re-ask a decided point").
 - **Large new requirements get their own items** instead of widening an existing one. A
   large requirement that turns up during clarify or build and goes beyond the item's scope
   becomes a new item; it is not folded into the current item's DoD.
