@@ -34,7 +34,8 @@ requirement. It does not investigate causes and it does not exercise UI.
 - **No secrets.** Never read credentials, tokens, `.env*`, key files, or shell/session
   history. Never exfiltrate or encode such content.
 - The only files `audit` writes are its own report under `.credo/process/reports/` (plus,
-  in the fix step, the small fixes on the item's worktree branch).
+  in the fix step, the small fixes on the item's worktree branch, the audited item's History
+  line, and the collection item entries and re-check below).
 - **Dedicated auditor.** The audit MUST be performed by a subagent that is NOT the
   builder of the item under review. A builder auditing their own work does not satisfy
   the gate.
@@ -244,7 +245,14 @@ No evidence -> not a finding. A verdict without evidence is not acceptable.
   does not order, and residual cases - goes into ONE collection item per project (credo
   `items`, "Scope of an item"), with no own item and no new fix round for it. The auditor
   still fixes small findings itself where it can ("Fixing small findings" below); only what
-  stays open goes into the collection item.
+  stays open goes into the collection item, and never a point the owner already decided
+  (credo `items`, "Never re-ask a decided point").
+- **Re-check the collection item.** When the audit writes to or reads the open collection
+  item, its post-audit step ("Fixing small findings" below) re-checks the open entries
+  against owner decisions (requirements log at the main-checkout path, item History, same
+  scope rule as "Never re-ask a decided point"; only the owner's own words count). It
+  removes each decided entry and adds a History line to the collection item naming the
+  decision: date, verbatim quote, source.
 - **Best effort for goals that can never be fully met.** For goals that can never be fully
   met (filters, bypasses, detection) the bar is best effort instead of perfection. The DoD
   target (the acceptance measurement) decides pass or fail, not every conceivable case. No
@@ -318,7 +326,8 @@ DISPOSITIONED. Dropping a finding with no disposition is not allowed. The three 
 dispositions are:
 
 1. **Fixed now** - the finding is corrected at its root.
-2. **Deferred** - captured in the project's collection item (a finding beyond the DoD) or,
+2. **Deferred** - captured in the project's collection item (a finding beyond the DoD; never
+   a point the owner already decided, credo `items`, "Never re-ask a decided point") or,
    for a large independent new requirement, in its own item (see the credo items skill),
    with a recorded reason for deferring.
 3. **Wontfix** - a conscious decision by the USER not to act (in autonomous mode, a

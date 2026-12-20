@@ -175,6 +175,10 @@ the security block):
   follow-ups, build questions) get `clarify_owner: agent`, `parent: <id>` and a
   `created by agent` first History line; while the parent is not GO'd they stay
   human-owned, so a not yet GO'd user item is never sliced into agent-GO'able children.
+- Nothing the owner already decided goes into a collection item, and no "owner decision
+  open" line for it: before writing any collection item line the agent runs the
+  decided-point check (credo `items`, "Never re-ask a decided point"; requirements log at the
+  main-checkout path, item History).
 - Builders run the fast check (dogma `relevant` stage, else the changed tests), not the
   full suite. An audit of a branch touching shared core files runs the whole core test
   folder.
@@ -252,7 +256,8 @@ the security block):
   agent-internal re-clarify); say so in the next reply or report.
 - **Only DoD findings get fix rounds.** MINOR and NIT findings the DoD does not order and
   residual cases start no fix round. The auditor fixes them once, or they go into the
-  project's collection item (credo `items`, "Scope of an item").
+  project's collection item (credo `items`, "Scope of an item"), never a point the owner
+  already decided (credo `items`, "Never re-ask a decided point").
 - **Polish items** (`polish: true`, credo `items`, "Polish items"): no fix round loop. One light
   audit, one best-effort fix pass, leftovers into `## Verify`, then done. The model and effort
   stay as the user set them.

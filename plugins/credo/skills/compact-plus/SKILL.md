@@ -163,6 +163,12 @@ then go straight to the report (step 8) and skip steps 4-7.
    listed hits to a subagent that writes each missing decision readable into its target
    (item, rules file or log), and check again; in MINIMAL mode just name the gaps in the
    handoff instead.
+   Then re-check the open entries of the project's open collection item (and any other
+   collection item this stretch touched) against the owner decisions (credo `items`,
+   "Never re-ask a decided point": requirements log, item History, this transcript; only
+   owner words count). Remove each decided entry and add a History line to the collection
+   item naming the decision (date, verbatim quote, source); in MINIMAL mode just name them
+   in the handoff instead.
 3. Update the rolling handoff at `.credo/process/handoffs/HANDOFF.md` so the current
    plan and the done/pending state survive: what is done, what is open, what comes next.
    Include the typed-code state: the next free number for each counter (T, Q, V; informational only, the real numbers always come from `credo-code-next.sh`) and every

@@ -207,5 +207,14 @@ has "verify: shortened repeats keep the copyable command" "$VERIFY" "Shortened r
 has "rules: owner question checked against grants first" "$RULES_SKILL" "Before an owner question or an approval park"
 has "safety: grant check before an install park" "$SAFETY_SKILL" "waits on approval"
 
+# --- 10. collection items take no decided point (#291) ---
+has "items: decided-point check before a collection item write" "$ITEMS" "Collection items take no decided point"
+has "items: collection scope points to the decided-point check" "$ITEMS" "Nothing already decided goes in"
+has "audit: disposition skips decided points" "$AUDIT" "never a point the owner already decided"
+has "audit: re-checks the collection item" "$AUDIT" "Re-check the collection item"
+has "compact-plus: re-checks collection item entries" "$COMPACT" "re-check the open entries of the project's open collection item"
+has "orchestration: brief carries the decided-point rule" "$ORCH" "Nothing the owner already decided goes into a collection item"
+has "orchestration: fix-round disposition skips decided points" "$ORCH" 'already decided (credo `items`, "Never re-ask a decided point")'
+
 echo "test-credo-defaults: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
