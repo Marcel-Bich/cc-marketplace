@@ -106,5 +106,22 @@ printf 'autonomous\n' > "$TMP/modes/s-aut"
 aut_ctx="$(printf '{"session_id":"s-aut"}' | CREDO_SESSION_MODES_DIR="$TMP/modes" CLAUDE_CONFIG_DIR="$TMP/cfg" bash "$INJ" | jq -r '.hookSpecificOutput.additionalContext // ""')"
 if printf '%s' "$aut_ctx" | grep -qF '[credo-ask]'; then FAIL=$((FAIL + 1)); echo "FAIL prompt, autonomous: no Ask rules (it never asks)"; else PASS=$((PASS + 1)); fi
 
+# The Ask rules point at the verify skill and name the veto anchors (credo item #292), in both
+# injects, from one shared definition
+ask_start="$(printf '%s' "$LEGEND" | awk 'NR == 1')"
+for where in "session start:$ask_start" "prompt, no mode:$none_ctx" "prompt, active:$act_ctx" "prompt, passive:$pas_ctx"; do
+    name="${where%%:*}"; ctx="${where#*:}"
+    has "$name: verify pointer" 'follow the credo verify skill: if its text is not verbatim in your current context (e.g. after a compact), load it first (Skill credo:verify' "$ctx"
+    has "$name: never rely on memory" 'never rely on memory' "$ctx"
+    has "$name: veto heading" '"### ✋✋ Vn · Veto possible: <what was decided or done> ✋✋" (German "Veto möglich")' "$ctx"
+    has "$name: veto footer part" 'its own footer part **✋: Vn**' "$ctx"
+    has "$name: V is never a question" 'a V code is never a question (never ❓, never in the ❓ footer part)' "$ctx"
+done
+in_file "verify skill: veto heading format matches" '`### ✋✋ V2 · Veto possible: <what was decided or done> ✋✋` (in a German conversation the marker word is `Veto möglich`)' "$PLUGIN_DIR/skills/verify/SKILL.md"
+in_file "verify skill: veto footer part matches" '**✋: V2, V5**' "$PLUGIN_DIR/skills/verify/SKILL.md"
+ask_defs="$(grep -lF "'[credo-ask] Ask tool rules" "$PLUGIN_DIR"/hooks/*.sh)"
+has "one shared [credo-ask] definition" "credo-ask-text.sh" "$ask_defs"
+[ "$(printf '%s\n' "$ask_defs" | grep -c .)" -eq 1 ] && PASS=$((PASS + 1)) || { FAIL=$((FAIL + 1)); printf 'FAIL [credo-ask] defined more than once:\n%s\n' "$ask_defs"; }
+
 echo "explain shorthands: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
