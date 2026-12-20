@@ -6,6 +6,24 @@ Changelog of the credo plugin. Newest first. Months group releases; no day dates
 
 ### v0.115
 
+#### v0.115.2
+
+##### Fixed
+
+- The `[credo-ask]` text injected at session start and on every prompt now points at the
+  credo verify skill for typed codes, the open-codes footer and all verify work, with the
+  rule to load the skill first when its text is not in context (e.g. after a compact). It
+  also names the veto anchors: the `### ✋✋ Vn · Veto possible: ... ✋✋` heading, the own
+  `**✋: Vn**` footer part, and that a V code is never a question. Both hooks share one
+  definition (`hooks/credo-ask-text.sh`).
+- The periodic reminder and the self-compact, self-reload and self-restart workers (and the
+  owner-type connector) no longer type into the same input field at the same time: they share
+  one typing lock per tmux pane, held from the last empty-input check through typing and Enter,
+  and check the field again inside the lock before they type
+- A typed self-compact or self-reload line that still shows next to other text after Enter is
+  reported (`failed: left in field`, ntfy) instead of counting as sent; nothing the owner typed
+  is deleted
+
 #### v0.115.1
 
 ##### Fixed
