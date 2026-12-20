@@ -46,6 +46,8 @@ if [ -z "$PY" ]; then echo "SKIP: python3 not found"; exit 0; fi
 for f in "$HELPER" "$GUARD"; do [ -f "$f" ] || { echo "FAIL: $f missing"; exit 1; }; done
 
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/csc.XXXXXX")"
+# the pane typing lock (credo_pane_lock) keeps its files in the temp dir
+export CREDO_PANE_LOCK_DIR="$TMP/pane-locks"
 PIDS=""
 cleanup() {
     for p in $PIDS; do kill -TERM "$p" 2>/dev/null || true; done

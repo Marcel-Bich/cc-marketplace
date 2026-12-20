@@ -537,12 +537,14 @@ def attempt(pane, plan, text, mode, trig):
     reference point (time and turn) moves to now, also for a skipped try."""
     status, sent, notice = "waiting", True, False
     try:
-        pane.wait_safe(float("inf"), stop=lambda: field_holds_text(pane))
-        if current_mode(plan) != mode or not due_now(plan, trig):
-            return
-        # the first reminder that is actually sent in a session also names the switch
-        notice = not read_state(plan["state"]).get("notice_sent")
-        wk.send_whole(pane, "%s %s" % (text, NOTICE) if notice else text)
+        # the pane typing lock (shared with self-compact, self-reload, self-restart and
+        # owner-type) is held from the last empty check through the burst and its Enter
+        with wk.typing_turn(pane, float("inf"), stop=lambda: field_holds_text(pane)):
+            if current_mode(plan) != mode or not due_now(plan, trig):
+                return
+            # the first reminder that is actually sent in a session also names the switch
+            notice = not read_state(plan["state"]).get("notice_sent")
+            wk.send_whole(pane, "%s %s" % (text, NOTICE) if notice else text)
         log("reminder sent")
     except wk.Woken:
         log("reminder skipped: the input field holds text, left as it is")

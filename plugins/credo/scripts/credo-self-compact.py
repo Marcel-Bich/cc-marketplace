@@ -440,16 +440,18 @@ def worker(plan_file):
             if marker_cancelled(plan):
                 raise wk.Cancelled()
             time.sleep(min(0.5, max(0.0, end - time.time())))
-        pane.wait_safe(plan["timeout"])
-        with csr.MarkerLock(plan["marker"]):
-            if marker_cancelled(plan):
-                raise wk.Cancelled()
-            write_marker(plan, "typing")
-        # a cancel while typing aborts before Enter; type_and_enter takes the own
-        # line back out of the input field (only when it holds exactly that line)
-        stage = "type"
-        plan["typed_at"] = time.time()
-        confirmed = wk.type_and_enter(pane, plan["text"])
+        # the pane typing lock (shared with the reminder, self-reload, self-restart and
+        # owner-type) is held from the last empty check through typing and Enter
+        with wk.typing_turn(pane, plan["timeout"]):
+            with csr.MarkerLock(plan["marker"]):
+                if marker_cancelled(plan):
+                    raise wk.Cancelled()
+                write_marker(plan, "typing")
+            # a cancel while typing aborts before Enter; type_and_enter takes the own
+            # line back out of the input field (only when it holds exactly that line)
+            stage = "type"
+            plan["typed_at"] = time.time()
+            confirmed = wk.type_and_enter(pane, plan["text"])
         write_marker(plan, "sent" if confirmed else "sent (unconfirmed)")
         log("/compact %s" % ("sent" if confirmed else "sent (unconfirmed)"))
         stage = "wake"
@@ -466,6 +468,12 @@ def worker(plan_file):
             ntfy("credo self-compact gave up",
                  "Session %s: /compact was not typed (%s). Run /compact by hand when ready."
                  % (plan["session_id"], exc.detail), plan)
+        elif stage == "type" and exc.status == "failed: left in field":
+            log("/compact not submitted: %s" % exc.detail)
+            ntfy("credo self-compact stopped",
+                 "Session %s: the /compact line was typed and Enter pressed, but the input "
+                 "field still holds it next to other text (%s). Check the prompt of that "
+                 "session." % (plan["session_id"], exc.detail), plan)
         elif stage == "type":
             log("pre-Enter check failed (%s); NOT pressing Enter" % exc.detail)
             ntfy("credo self-compact stopped",

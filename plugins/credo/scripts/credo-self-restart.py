@@ -109,6 +109,7 @@ sys.path.insert(0, SCRIPT_DIR)
 import credo_lock  # noqa: E402
 import credo_platform  # noqa: E402
 import credo_pane_guard as pane_guard  # noqa: E402
+import credo_pane_lock  # noqa: E402
 import credo_pane_wake as pane_wake  # noqa: E402
 import credo_runtime as runtime  # noqa: E402
 DEFAULT_MARKETPLACE = "marcel-bich-claude-marketplace"
@@ -1111,8 +1112,13 @@ def dialog_guard_tmux(target, socket=None):
         if text is not None:
             seen_pane = True
             if any(DIALOG_RE.search(line) for line in text.splitlines()):
-                subprocess.run(pane_guard.tmux_base(socket) + ["send-keys", "-t", target]
-                               + DIALOG_ANSWER_TMUX_KEYS, capture_output=True, timeout=10)
+                # the pane typing lock, as every credo writer (a no-op for a session name)
+                try:
+                    with credo_pane_lock.PaneLock(target, socket).held(5.0):
+                        subprocess.run(pane_guard.tmux_base(socket) + ["send-keys", "-t", target]
+                                       + DIALOG_ANSWER_TMUX_KEYS, capture_output=True, timeout=10)
+                except credo_pane_lock.Busy:
+                    continue  # another writer types right now: look again
                 log("resume-from-summary dialog detected in %s; answered %s"
                     % (target, DIALOG_ANSWER_TMUX_KEYS))
                 return "answered"
@@ -1811,10 +1817,50 @@ def wait_idle(plan):
     return reason
 
 
+def lock_idle_pane(plan):
+    """wait_idle, then the pane typing lock (credo_pane_lock, shared with the reminder,
+    self-compact, self-reload and owner-type) and one more probe inside it, so no other credo
+    writer types into the input field between the last empty check and the stop keys.
+    (err, lock): err as wait_idle returns it, lock the held PaneLock (None for other methods
+    or on an error). When another writer holds the lock or the pane changed before it was
+    ours, the lock is given back and the idle wait starts again."""
+    if plan.get("method") != "tmux":
+        return wait_idle(plan), None
+    pane = plan["method_details"]["pane"]
+    sock = plan["method_details"].get("socket")
+    lock = credo_pane_lock.PaneLock(pane, sock)
+    # one deadline for all rounds, as a single wait_idle has (no endless re-wait on a busy lock)
+    end = time.time() + env_float("CREDO_SELF_RESTART_IDLE_TIMEOUT", 1800)
+    while True:
+        err = wait_idle(plan)
+        if err:
+            return err, None
+        if not lock.acquire(max(0.0, min(env_float("CREDO_SELF_RESTART_LOCK_WAIT", 60),
+                                         end - time.time())),
+                            should_stop=lambda: marker_cancelled(plan)):
+            if marker_cancelled(plan):
+                return "cancelled", None
+            if time.time() >= end:
+                return "timeout: another credo writer kept the pane typing lock", None
+            log("pane %s: another credo writer is typing; waiting again" % pane)
+            continue
+        oerr = pane_owner_error(pane, sock, plan["target_pid"], plan["target_start"])
+        safe, why = (False, "pane ownership lost: " + oerr) if oerr else \
+            pane_guard.probe_pane(pane, sock)
+        if safe:
+            return None, lock
+        lock.release()
+        if time.time() >= end:
+            return why, None
+        log("pane %s changed before the typing lock was taken (%s); waiting again"
+            % (pane, why))
+
+
 def worker(plan_file):
     with open(plan_file) as fh:
         plan = json.load(fh)
     cfg, explicit = plan["config_dir"], plan["config_explicit"]
+    pane_lock = None
     plan["worker_pid"] = os.getpid()
     log("worker started for session %s (target pid %d); announce %ss, delay %ss, "
         "stop scheduled at %s" % (plan["session_id"], plan["target_pid"],
@@ -1835,7 +1881,7 @@ def worker(plan_file):
             if left <= 0:
                 break
             time.sleep(min(1.0, left))
-        idle_err = wait_idle(plan)
+        idle_err, pane_lock = lock_idle_pane(plan)
         if idle_err == "cancelled":
             raise Cancelled()
         if idle_err == "target gone" or (idle_err or "").startswith("pane ownership lost"):
@@ -1868,12 +1914,21 @@ def worker(plan_file):
             write_marker(plan, "stopping")
     except Cancelled:
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        if pane_lock:
+            pane_lock.release()
         log("self-restart cancelled before stopping the target; nothing stopped")
         ntfy("credo self-restart cancelled",
              "Self-restart of session %s was cancelled; the session keeps running."
              % plan["session_id"], cfg, explicit)
         return 0
-    if not stop_target(plan):
+    try:
+        stopped = stop_target(plan)
+    finally:
+        # held from the last empty check through the stop keys; the relaunch types into
+        # the shell after the session is gone, the other writers refuse that pane anyway
+        if pane_lock:
+            pane_lock.release()
+    if not stopped:
         log("target did not exit; aborting (no update, no relaunch)")
         write_marker(plan, "failed: target did not exit")
         ntfy("credo self-restart failed",

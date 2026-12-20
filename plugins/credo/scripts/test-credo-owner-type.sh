@@ -77,6 +77,8 @@ for f in "$CLI" "$MODULE" "$GUARD" "$HOOK"; do
 done
 
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/cot.XXXXXX")" || { echo "FAIL: mktemp"; exit 1; }
+# the pane typing lock (credo_pane_lock) keeps its files in the temp dir
+export CREDO_PANE_LOCK_DIR="$TMP/pane-locks"
 CFG="$TMP/cfg"
 BASE="$TMP/base"
 FT="$TMP/ftmux"

@@ -373,12 +373,13 @@ def worker(plan_file):
                 write_marker(plan, "pending")
         timeout = plan["timeout"]
         for cmd in COMMANDS:
-            pane.wait_safe(timeout)
-            with csr.MarkerLock(plan["marker"]):
-                if marker_cancelled(plan):
-                    raise wk.Cancelled()
-                write_marker(plan, "typing %s" % cmd)
-            wk.type_and_enter(pane, cmd)
+            # the pane typing lock is held from the last empty check through Enter
+            with wk.typing_turn(pane, timeout):
+                with csr.MarkerLock(plan["marker"]):
+                    if marker_cancelled(plan):
+                        raise wk.Cancelled()
+                    write_marker(plan, "typing %s" % cmd)
+                wk.type_and_enter(pane, cmd)
             wait_result(plan, cmd, result_wait)
             timeout = step_timeout
         write_marker(plan, "waking")

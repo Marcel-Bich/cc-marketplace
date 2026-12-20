@@ -86,8 +86,12 @@ Helper: `${CLAUDE_PLUGIN_ROOT}/scripts/credo-self-compact.py`
 4. Runs the full check again (pane ownership, copy mode, busy, dialog / menu) with the expectation that the input field holds exactly that line. Only then does
    it send Enter. Otherwise (someone typed in the same instant, a dialog opened, ...) it
    sends NO Enter, logs the reason and pushes an ntfy note.
+   Steps 2 to 4 run under the pane typing lock (`scripts/credo_pane_lock.py`, shared with the
+   reminder, self-reload, self-restart and owner-type): the safe check is repeated once the
+   lock is held, so no other credo tool types into the same input field meanwhile.
 5. Writes the marker (`sent`, or `sent (unconfirmed)` when the input did not visibly
-   change within ~10 s).
+   change within ~10 s). When the field still shows the own line next to other text after
+   Enter, the status is `failed: left in field` with an ntfy note; nothing is deleted.
 6. **Waits for the compact to finish - deterministically.** Claude Code fires SessionStart
    with source `compact` right after a compaction finished. The SessionStart hook
    `credo-session-dir-record.sh` then writes `<configdir>/credo/self-compact-done-<session-id>`,
