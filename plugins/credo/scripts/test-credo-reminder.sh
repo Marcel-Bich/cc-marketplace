@@ -55,6 +55,11 @@ if [ -z "$PY" ]; then echo "SKIP: python3 not found"; exit 0; fi
 command -v jq >/dev/null 2>&1 || { echo "SKIP: jq not found"; exit 0; }
 [ -f "$HELPER" ] || { echo "FAIL: $HELPER missing"; exit 1; }
 
+# no BASH_ENV/ENV: every bash the suite starts (the hooks) would source a host startup file, and
+# one that prepends PATH puts a real tmux ahead of the fake one; the hooks then find no pane and
+# the reminder is never armed
+unset BASH_ENV ENV
+
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/crem.XXXXXX")"
 # the pane typing lock (credo_pane_lock) keeps its files in the temp dir
 export CREDO_PANE_LOCK_DIR="$TMP/pane-locks"
