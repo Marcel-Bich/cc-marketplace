@@ -299,6 +299,16 @@ t("self-restart: waits for the holder, then holds the lock",
   time.time() - t0 >= 0.5)
 lk.release()
 p.wait()
+# a holder that keeps the lock past the idle timeout ends the wait (one deadline in all)
+os.environ["CREDO_SELF_RESTART_LOCK_WAIT"] = "0.3"
+os.environ["CREDO_SELF_RESTART_IDLE_TIMEOUT"] = "1"
+p = holder(5)
+t0 = time.time()
+err, lk = sr.lock_idle_pane(rplan)
+t("self-restart: gives up at the idle timeout while the lock stays busy",
+  lk is None and (err or "").startswith("timeout") and time.time() - t0 < 4)
+p.kill(); p.wait()
+del os.environ["CREDO_SELF_RESTART_IDLE_TIMEOUT"]
 t("self-restart: other methods take no lock",
   sr.lock_idle_pane({"method": "wt"}) == (None, None))
 print("\n".join(out))

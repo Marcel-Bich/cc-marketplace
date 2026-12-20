@@ -1829,14 +1829,19 @@ def lock_idle_pane(plan):
     pane = plan["method_details"]["pane"]
     sock = plan["method_details"].get("socket")
     lock = credo_pane_lock.PaneLock(pane, sock)
+    # one deadline for all rounds, as a single wait_idle has (no endless re-wait on a busy lock)
+    end = time.time() + env_float("CREDO_SELF_RESTART_IDLE_TIMEOUT", 1800)
     while True:
         err = wait_idle(plan)
         if err:
             return err, None
-        if not lock.acquire(env_float("CREDO_SELF_RESTART_LOCK_WAIT", 60),
+        if not lock.acquire(max(0.0, min(env_float("CREDO_SELF_RESTART_LOCK_WAIT", 60),
+                                         end - time.time())),
                             should_stop=lambda: marker_cancelled(plan)):
             if marker_cancelled(plan):
                 return "cancelled", None
+            if time.time() >= end:
+                return "timeout: another credo writer kept the pane typing lock", None
             log("pane %s: another credo writer is typing; waiting again" % pane)
             continue
         oerr = pane_owner_error(pane, sock, plan["target_pid"], plan["target_start"])
@@ -1845,6 +1850,8 @@ def lock_idle_pane(plan):
         if safe:
             return None, lock
         lock.release()
+        if time.time() >= end:
+            return why, None
         log("pane %s changed before the typing lock was taken (%s); waiting again"
             % (pane, why))
 
