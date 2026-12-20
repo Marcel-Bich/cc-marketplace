@@ -34,7 +34,8 @@ requirement. It does not investigate causes and it does not exercise UI.
 - **No secrets.** Never read credentials, tokens, `.env*`, key files, or shell/session
   history. Never exfiltrate or encode such content.
 - The only files `audit` writes are its own report under `.credo/process/reports/` (plus,
-  in the fix step, the small fixes on the item's worktree branch).
+  in the fix step, the small fixes on the item's worktree branch, the audited item's History
+  line, and the collection item entries and re-check below).
 - **Dedicated auditor.** The audit MUST be performed by a subagent that is NOT the
   builder of the item under review. A builder auditing their own work does not satisfy
   the gate.
