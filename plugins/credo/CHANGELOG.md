@@ -6,6 +6,14 @@ Changelog of the credo plugin. Newest first. Months group releases; no day dates
 
 ### v0.115
 
+#### v0.115.1
+
+##### Fixed
+
+- Collection items no longer collect points the owner already decided: every writer runs the
+  decided-point check first, the subagent brief and the audit disposition carry the rule, and
+  audit and compact-plus re-check open entries and remove decided ones with a History line
+
 #### v0.115.0
 
 ##### Added
