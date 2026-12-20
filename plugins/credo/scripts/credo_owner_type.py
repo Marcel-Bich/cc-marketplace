@@ -21,6 +21,10 @@ work. Every key or paste goes through the same checks:
      sha256 over those rows, whitespace normalized. Every answer needs --expect <digest>, and the
      prompt is read again before every key. The cursor, the checkbox and tab states, the typed text
      of the Type something row and the footer are not part of the digest.
+  5. Typing lock: a send or answer holds the pane's typing lock (credo_pane_lock, shared with the
+     credo reminder and the self-compact / self-reload / self-restart workers) from its first check
+     through its last key, so no other credo writer types into the same field meanwhile. Another
+     writer holding it longer than CREDO_OWNER_TYPE_LOCK_WAIT seconds (30) refuses with pane-busy.
 
 Send (credo-owner-type.py send), simplified by owner decision Q56 and item 160:
   - normal mode: the input field must be empty. The whole text is loaded into a named tmux buffer
@@ -91,6 +95,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 import credo_pane_guard as guard  # noqa: E402
+import credo_pane_lock  # noqa: E402
 import credo_pane_wake as wake  # noqa: E402
 import credo_session_registry as registry  # noqa: E402
 
@@ -182,7 +187,20 @@ def timing():
             "key_pause": _env_float("CREDO_OWNER_TYPE_KEY_PAUSE", 0.3),
             "settle": _env_float("CREDO_OWNER_TYPE_SETTLE", 0.5),
             "recheck": _env_float("CREDO_OWNER_TYPE_RECHECK", 0.5),
-            "confirm_wait": _env_float("CREDO_OWNER_TYPE_CONFIRM_WAIT", 3.0)}
+            "confirm_wait": _env_float("CREDO_OWNER_TYPE_CONFIRM_WAIT", 3.0),
+            "lock_wait": _env_float("CREDO_OWNER_TYPE_LOCK_WAIT", 30.0)}
+
+
+def pane_lock(t, tm):
+    """The pane typing lock (credo_pane_lock, shared with the reminder and the self-* workers),
+    taken before the first check of a send or answer and held through its last key, so no other
+    credo writer types into the field in between. Refused("pane-busy") when another writer keeps
+    it longer than the lock wait; nothing is typed then."""
+    lock = credo_pane_lock.PaneLock(t["pane"], t["socket"])
+    if not lock.acquire(tm["lock_wait"]):
+        raise Refused("pane-busy", "another credo tool is typing into this pane right now; "
+                      "nothing typed, try again in a moment")
+    return lock
 
 
 # --------------------------------------------------------------------------- text and keys
@@ -785,20 +803,30 @@ def send(query, text, force=False, dry_run=False, all_profiles=False, expect=Non
     if err:
         status, code, reason = err
         return finish(None, mode, chars, status, code, reason, log=False)
+    tm, lock = timing(), None
     try:
         if not dry_run:
             ensure_log(t)
+            # held from the empty-field check (plan_send) through Enter and its confirmation
+            lock = pane_lock(t, tm)
         before, appended = plan_send(t, text, force)
+        if dry_run:
+            return finish(t, mode, chars, "dry-run", "dry-run",
+                          "would paste %d character(s) and press Enter; nothing typed"
+                          % len(appended), log=False)
     except OSError as exc:
+        if lock:
+            lock.release()
         return finish(t, mode, chars, "refused", "log", "delivery log not usable: %s"
                       % type(exc).__name__, text, log=False)
     except Refused as exc:
+        if lock:
+            lock.release()
         return finish(t, mode, chars, "refused", exc.code, str(exc), text, log=not dry_run)
-    if dry_run:
-        return finish(t, mode, chars, "dry-run", "dry-run",
-                      "would paste %d character(s) and press Enter; nothing typed" % len(appended),
-                      log=False)
-    return _deliver(t, mode, chars, text, appended, before, timing())
+    try:
+        return _deliver(t, mode, chars, text, appended, before, tm)
+    finally:
+        lock.release()
 
 
 def _check_after_paste(t):
@@ -987,9 +1015,12 @@ def answer(query, spec, dry_run=False, all_profiles=False, expect=None, persist=
     mode = "answer-" + parsed[0]
     text = parsed[1] if parsed[0] == "free" else None
     chars = len(text) if text else 0
+    tm, lock = timing(), None
     try:
         if not dry_run:
             ensure_log(t)
+            # held from the first read of the prompt through the last key of the answer
+            lock = pane_lock(t, tm)
         cap, problem = read_pane(t)
         if problem:
             raise Refused(problem[0], problem[1])
@@ -1004,15 +1035,18 @@ def answer(query, spec, dry_run=False, all_profiles=False, expect=None, persist=
         plan = _answer_plan(how, state, parsed, persist)
         label = choice_label(state, parsed)
     except OSError as exc:
+        if lock:
+            lock.release()
         return finish(t, mode, chars, "refused", "log", "delivery log not usable: %s"
                       % type(exc).__name__, text, log=False)
     except Refused as exc:
+        if lock:
+            lock.release()
         return finish(t, mode, chars, "refused", exc.code, str(exc), text, log=not dry_run)
     if dry_run:
         return finish(t, mode, chars, "dry-run", "dry-run",
                       "would answer %s; nothing sent" % _describe(how, plan, parsed), log=False)
     ctx = {"t": t, "mode": mode, "chars": chars, "text": text, "label": label, "expect": expect}
-    tm = timing()
     try:
         if how == "keys":
             return _answer_steps(ctx, state, plan, tm)
@@ -1022,6 +1056,8 @@ def answer(query, spec, dry_run=False, all_profiles=False, expect=None, persist=
     except Exception as exc:  # a tmux call failing mid-way: report, never guess
         return _done(ctx, "failed", "answer-aborted",
                      "error (%s) while answering; check the pane" % type(exc).__name__)
+    finally:
+        lock.release()
 
 
 def _done(ctx, status, code, reason):

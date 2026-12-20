@@ -56,6 +56,8 @@ command -v jq >/dev/null 2>&1 || { echo "SKIP: jq not found"; exit 0; }
 [ -f "$HELPER" ] || { echo "FAIL: $HELPER missing"; exit 1; }
 
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/crem.XXXXXX")"
+# the pane typing lock (credo_pane_lock) keeps its files in the temp dir
+export CREDO_PANE_LOCK_DIR="$TMP/pane-locks"
 PIDS=""
 worker_pid_of() { sed -n 's/^  "worker_pid": \([0-9][0-9]*\).*/\1/p' "$1" 2>/dev/null | head -1; }
 cleanup() {

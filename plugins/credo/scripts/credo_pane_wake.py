@@ -19,6 +19,11 @@ than the timer) and the wake file is still pending; a "." still left in the inpu
 only gets Enter again. At most `max_nudges` re-sends, then the caller reports failure
 and the wake file stays for the next prompt.
 
+Typing lock (credo_pane_lock): every writer that types into a pane holds that pane's one
+shared lock from its last empty-input check through typing and Enter (typing_turn,
+type_and_enter, send_whole, nudge), so two credo writers (reminder, self-compact,
+self-reload, self-restart, owner-type) never type into the same input field at once.
+
 Pane safety comes from credo_pane_guard (block_on_background=False: background
 subagents, shells, scripts, monitors and other background services never block - they
 survive a reload and a compact). Every probe re-verifies that the pane belongs to the
@@ -27,6 +32,7 @@ target Claude process (credo-self-restart.py pane_owner_error).
 Python 3 stdlib only.
 """
 
+import contextlib
 import datetime
 import json
 import os
@@ -37,6 +43,7 @@ import time
 import urllib.request
 
 import credo_pane_guard as guard
+import credo_pane_lock
 
 WAKE_TEXT = "."
 PANE_RE = re.compile(r"%[0-9]+")
@@ -47,6 +54,9 @@ PANE_RE = re.compile(r"%[0-9]+")
 # periodic reminder uses send_whole instead: one burst, the placeholder is accepted.
 TYPE_CHUNK_CHARS = 200
 TYPE_PAUSE = 0.1
+# Longest wait for the pane typing lock inside type_and_enter / send_whole / nudge when the
+# caller does not hold it yet (another writer types, enters and confirms within seconds).
+LOCK_WAIT = 60.0
 
 
 class Cancelled(Exception):
@@ -81,7 +91,8 @@ def timing(prefix):
             "key_pause": env_float(prefix + "_KEY_PAUSE", 0.5),
             "confirm_wait": env_float(prefix + "_CONFIRM_WAIT", 10.0),
             "blocked_notify": env_float(prefix + "_BLOCKED_NOTIFY", 120.0),
-            "type_pause": env_float(prefix + "_TYPE_PAUSE", TYPE_PAUSE)}
+            "type_pause": env_float(prefix + "_TYPE_PAUSE", TYPE_PAUSE),
+            "lock_wait": env_float(prefix + "_LOCK_WAIT", LOCK_WAIT)}
 
 
 def wake_path(state, sid):
@@ -157,6 +168,68 @@ class Pane(object):
                  % (self.tim.get("blocked_notify", 120.0), reason))
         if self.on_blocked:
             self.on_blocked(reason)
+
+
+def _lock_of(pane):
+    return credo_pane_lock.for_plan(pane.plan)
+
+
+@contextlib.contextmanager
+def _pane_locked(pane):
+    """The pane typing lock for one typing step (reentrant: free when the caller holds it).
+    Raises StepFailed("failed: not idle") when another writer keeps it longer than the lock
+    wait, Cancelled when the worker is cancelled meanwhile."""
+    lock = _lock_of(pane)
+    if not lock.acquire(pane.tim.get("lock_wait", LOCK_WAIT), should_stop=pane.cancelled):
+        if pane.cancelled():
+            raise Cancelled()
+        raise StepFailed("failed: not idle", "another credo writer kept typing into the pane")
+    try:
+        yield lock
+    finally:
+        lock.release()
+
+
+@contextlib.contextmanager
+def typing_turn(pane, timeout, stop=None):
+    """Wait until the pane is safe (Pane.wait_safe), take the pane typing lock and check the
+    pane once more inside the lock (idle, empty input, no dialog). The block runs with the lock
+    held, so no other credo writer types between that last check and the own Enter. When the
+    lock is taken by another writer, or the pane changed before the lock was ours (another
+    writer typed), the lock is given back and the wait starts again, within `timeout` seconds
+    in all. Raises like wait_safe: StepFailed, Cancelled, Woken (stop() turned true)."""
+    lock = _lock_of(pane)
+    end = time.time() + max(0.0, float(timeout))
+
+    def halt():
+        return pane.cancelled() or bool(stop and stop())
+
+    while True:
+        pane.wait_safe(max(0.0, end - time.time()), stop=stop)
+        if not lock.acquire(max(0.0, end - time.time()), should_stop=halt):
+            if stop and stop():
+                raise Woken()
+            if pane.cancelled():
+                raise Cancelled()
+            raise StepFailed("failed: not idle", "timeout: another credo writer kept typing "
+                             "into the pane")
+        try:
+            safe, why = pane.probe()
+        except BaseException:
+            lock.release()
+            raise
+        if safe:
+            break
+        lock.release()
+        pane.log("pane changed before the typing lock was taken (%s); waiting again" % why)
+        if pane.owner_fail:
+            raise StepFailed("failed: pane ownership", pane.owner_fail[0])
+        if time.time() >= end:
+            raise StepFailed("failed: not idle", why)
+    try:
+        yield
+    finally:
+        lock.release()
 
 
 def blocked_text(tool, pane):
@@ -248,10 +321,25 @@ def type_and_enter(pane, text, before_enter=None):
     exactly it, then Enter. A leftover in the field is removed first (clear_leftover);
     if text is still there, StepFailed before anything is typed. before_enter() runs
     right before Enter.
+    Runs under the pane typing lock (taken here unless the caller holds it, typing_turn).
     Returns True when the input visibly changed after Enter within the confirm wait,
-    False when unconfirmed. Raises StepFailed (no Enter sent), Cancelled or Woken; on any
+    False when unconfirmed; StepFailed("failed: left in field") when the field still shows
+    the own text next to other text after Enter (nothing submitted, nothing deleted). Raises StepFailed (no Enter sent), Cancelled or Woken; on any
     abort between typing and Enter the own text is taken back (take_back: only when the
     field ends with it), so it never stays in the input field."""
+    with _pane_locked(pane):
+        return _type_and_enter(pane, text, before_enter)
+
+
+def _mixed(seen, own):
+    """True when the field (`seen`, normalized) still shows the own text `own` (normalized,
+    at least guard.EMPTY_BELOW visible characters) at its start or end with other text next
+    to it: the own text was not submitted and something else was typed into the same field."""
+    return (len(own) >= guard.EMPTY_BELOW and seen != own and
+            (seen.endswith(own) or seen.startswith(own)))
+
+
+def _type_and_enter(pane, text, before_enter=None):
     plan, log = pane.plan, pane.log
     if pane.cancelled():
         raise Cancelled()
@@ -281,11 +369,22 @@ def type_and_enter(pane, text, before_enter=None):
         raise StepFailed("failed: send-keys Enter", "Enter after %s failed" % text)
     log("Enter sent after %s" % text)
     end = time.time() + pane.tim["confirm_wait"]
+    mixed = False
     while time.time() < end:
         seen = guard.input_content(guard.capture(plan["pane"], plan.get("socket")))
+        mixed = False
         if seen is not None and norm(seen) != norm(text):
-            return True
+            if not _mixed(norm(seen), norm(text)):
+                return True  # submitted: the field is empty or shows later input only
+            mixed = True  # the own text is still there, with other text next to it
         time.sleep(0.2)
+    if mixed:
+        # nothing is pressed into the other text and nothing of it is deleted: report
+        log("WARNING: after Enter the input field holds the own text mixed with other text; "
+            "left as it is (%s)" % text)
+        raise StepFailed("failed: left in field", "after Enter the input field still holds the "
+                         "own text mixed with other text, so nothing was submitted; the field "
+                         "is left as it is")
     log("input did not visibly change after Enter (%s)" % text)
     return False
 
@@ -507,6 +606,11 @@ def send_whole(pane, text):
     shows the own burst (exactly the snapshot once one is taken) and no removal has started.
     Returns True when submitted, False when someone typed after Enter. Raises StepFailed or
     Cancelled."""
+    with _pane_locked(pane):
+        return _send_whole(pane, text)
+
+
+def _send_whole(pane, text):
     plan, log = pane.plan, pane.log
     if pane.cancelled():
         raise Cancelled()
@@ -556,7 +660,18 @@ def wait_for_turn(path, seconds, cancelled):
 
 
 def nudge(pane, path):
-    """Send the "." again when the pane allows it. Returns a short result text."""
+    """Send the "." again when the pane allows it, under the pane typing lock. Returns a
+    short result text."""
+    lock = _lock_of(pane)
+    if not lock.acquire(pane.tim.get("lock_wait", LOCK_WAIT), should_stop=pane.cancelled):
+        return "not re-sent (another credo writer is typing into the pane)"
+    try:
+        return _nudge(pane, path)
+    finally:
+        lock.release()
+
+
+def _nudge(pane, path):
     plan = pane.plan
     content = guard.input_content(guard.capture(plan["pane"], plan.get("socket")))
     if content is not None and norm(content) == norm(WAKE_TEXT):
@@ -615,8 +730,8 @@ def wake(pane, path, data, timeout, nudge_wait, max_nudges, on_nudge=None):
         return not os.path.exists(path)
 
     try:
-        pane.wait_safe(timeout, stop=consumed)
-        type_dot(pane, path)
+        with typing_turn(pane, timeout, stop=consumed):
+            type_dot(pane, path)
     except Woken:
         pane.log("a new turn started before the \".\" was needed; nothing sent")
         return 0
