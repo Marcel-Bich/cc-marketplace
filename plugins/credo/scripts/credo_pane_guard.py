@@ -102,6 +102,13 @@ REVIEW_TABS_RE = re.compile(r"^\s*←.*✔ Submit")
 BACKGROUND_RE = re.compile(
     r"(^|[\s·|])\d+\s+(shells?|bash(es)?|background (tasks?|agents?|jobs?)|local agents?)\b"
     r"|^\s*◯\s+\S", re.I)
+# A running Claude Code voice call (/voice call) shows one footer row under the input box, e.g.
+# "✔ Call · listening · ctrl+x m to mute · ctrl+x h to hang up" (seen on Claude Code 2.1.353; the
+# state word also reads speaking, and the binary carries connecting, reconnecting and "Call
+# muted"). Only rows under the input box count (a transcript message quoting it never does);
+# without an input box the bottom CALL_SCAN_NO_BOX rows are read.
+CALL_LINE_RE = re.compile(r"^\s*(?:[^\w\s]\s*)?Call(?:\s+muted)?\s*(?:·|$)|\bto hang up\b", re.I)
+CALL_SCAN_NO_BOX = 8
 # Dim text that is real input, not a placeholder (paste and image references).
 INPUT_TOKEN_RE = re.compile(r"\[(Pasted text|Image|Pasted)|\+\d+ lines")
 
@@ -770,13 +777,36 @@ def classify_pane(text):
     return {"kind": "input", "busy": busy, "reason": "input box visible"}
 
 
-def assess(text, expect=None, block_on_background=True, allow_busy=False):
+def call_line(text):
+    """The footer row of a running voice call (CALL_LINE_RE, stripped), or None. Rows under the
+    bottom-most input box only; without an input box the bottom CALL_SCAN_NO_BOX rows."""
+    lines = (text or "").rstrip("\n").split("\n")
+    box = find_input_box(lines)
+    rows = lines[box[1] + 1:] if box else lines[-CALL_SCAN_NO_BOX:]
+    for row in rows:
+        plain = strip_ansi(row).strip()
+        if plain and CALL_LINE_RE.search(plain):
+            return plain
+    return None
+
+
+def call_state(text):
+    """{"active": bool, "muted": bool, "line": str or None} of the voice call shown in a capture
+    (call_line). muted: the call row says muted (and not unmuted)."""
+    line = call_line(text)
+    muted = bool(line and re.search(r"(?<!un)muted\b", line, re.I))
+    return {"active": line is not None, "muted": muted, "line": line}
+
+
+def assess(text, expect=None, block_on_background=True, allow_busy=False, block_on_call=False):
     """(safe, reason) for one capture-pane snapshot. safe only when an input box is
     visible, no busy indicator is shown, no dialog, picker or menu hint is visible near
     the box, the footer under the box shows no background shells / agents (only when
     block_on_background, the self-restart case; self-compact passes False because
-    background work survives /compact), and the input is empty (one row, nothing or a
-    placeholder). With `expect` the input must
+    background work survives /compact), no voice call runs (only when block_on_call: the
+    reminder, wake, self-reload, self-compact and self-restart writers hold off during a
+    call, item #295; credo-voice-call.py itself passes False), and the input is empty (one
+    row, nothing or a placeholder). With `expect` the input must
     instead hold exactly that text (whitespace and row wraps ignored) - the full check
     right before pressing Enter."""
     lines = (text or "").rstrip("\n").split("\n")
@@ -785,6 +815,10 @@ def assess(text, expect=None, block_on_background=True, allow_busy=False):
         return False, _no_box_reason(lines)
     top, bottom = box
     plain = [strip_ansi(l) for l in lines]
+    if block_on_call:
+        line = call_line(text)
+        if line:
+            return False, "voice call active: %s" % line[:80]
     for idx in range(max(0, top - BUSY_SCAN_ABOVE), top):
         if allow_busy:
             break  # owner delivery: a turn running is fine, typing only edits the input
@@ -930,10 +964,10 @@ def pane_cursor(pane, socket=None):
     return int(parts[0]), int(parts[1])
 
 
-def probe_pane(pane, socket=None, expect=None, block_on_background=True):
+def probe_pane(pane, socket=None, expect=None, block_on_background=True, block_on_call=False):
     """(safe, reason) for the live pane: not in copy mode, not dead, and assess()
-    (with `expect`: the input must hold exactly that text; block_on_background as in
-    assess())."""
+    (with `expect`: the input must hold exactly that text; block_on_background and
+    block_on_call as in assess())."""
     info = pane_info(pane, socket)
     if info is None:
         return False, "pane %s unavailable" % pane
@@ -944,4 +978,4 @@ def probe_pane(pane, socket=None, expect=None, block_on_background=True):
     text = capture(pane, socket)
     if text is None:
         return False, "capture of pane %s failed" % pane
-    return assess(text, expect, block_on_background)
+    return assess(text, expect, block_on_background, block_on_call=block_on_call)

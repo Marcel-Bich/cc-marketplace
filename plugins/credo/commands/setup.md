@@ -876,6 +876,7 @@ a pane they can safely inspect and type into:
 
 - `/credo:self-compact` (the real `/compact` after compact-plus) - tmux only.
 - `/credo:self-reload` (`/reload-plugins` + `/reload-skills` typed into the own pane) - tmux only.
+- `/credo:call` (`/voice call` / `/voice hangup` typed into the own pane on the owner's order) - tmux only.
 - `/credo:self-restart` - works without tmux (new Windows Terminal tab / terminal window),
   but only inside tmux it waits until the pane is idle with an empty input field (so a
   prompt being typed is never lost) and relaunches in the SAME pane.
