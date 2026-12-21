@@ -942,6 +942,8 @@ pp = rb.PublicPath(os.path.join(d, "unit-public-path-296.json"))
 pp.hs_timeout(inbound=True)
 ok("296 inbound counted", pp.d.get("fails") == 1 and pp.d.get("inbound") == 1)
 ok("296 inbound logged as such", len(logged) == 1 and "no TLS ClientHello" in logged[0])
+ok("296 inbound log hedges the cause", "most likely lost between the Funnel relay and this "
+   "host (path MTU or packet loss)" in logged[0] and "on the way in" not in logged[0])
 ok("296 one timeout: no push", pushed == [])
 pp.hs_timeout()
 ok("296 mixed kinds", pp.d.get("fails") == 2 and pp.d.get("inbound") == 1)
@@ -969,6 +971,27 @@ pp2.d["last_alert"] = now - rb.PUBLIC_PATH_ALERT_GAP - 1
 pp2.hs_timeout()
 pp2.hs_timeout()
 ok("296 after the gap: a push again", len(pushed) == 3 and pushed[-1][0] == "credo bridge: public path broken")
+# #296 audit: a streak expires when the previous timeout is older than the streak window, so
+# two single stalls hours apart never reach BROKEN; within the window they still do
+del pushed[:]
+ps = rb.PublicPath(os.path.join(d, "unit-public-path-296-window.json"))
+ps.hs_timeout(inbound=True)
+ps.d["first_fail"] = ps.d["last_fail"] = now - 7200
+ps.hs_timeout(inbound=True)
+ok("296 two timeouts 2 h apart: a new streak, no push", pushed == []
+   and ps.d.get("fails") == 1 and ps.d.get("inbound") == 1 and "alerted" not in ps.d
+   and ps.d.get("first_fail", 0) > now - 5)
+ok("296 two timeouts 2 h apart: not BROKEN", L(dict(ps.d)).startswith("public path: WARNING - 1 "))
+ps.flush()
+ps = rb.PublicPath(ps.path)
+ps.d["last_fail"] = now - rb.PUBLIC_PATH_STREAK_WINDOW - 60
+ps.hs_timeout()
+ok("296 the window survives a restart", pushed == [] and ps.d.get("fails") == 1
+   and "inbound" not in ps.d)
+ps.d["last_fail"] = now - rb.PUBLIC_PATH_STREAK_WINDOW + 60
+ps.hs_timeout()
+ok("296 two timeouts within the window: BROKEN and one push", ps.d.get("fails") == 2
+   and [t for t, _ in pushed] == ["credo bridge: public path broken"])
 rb.ntfy = ntfy_keep
 # #296: the handshake deadline: default 10 s, config key, env override, clamped
 env_keep = os.environ.pop("CREDO_REMOTE_BRIDGE_HS_DEADLINE", None)
@@ -979,7 +1002,11 @@ ok("296 deadline from the config", rb.hs_deadline() == 7.0)
 os.environ["CREDO_REMOTE_BRIDGE_HS_DEADLINE"] = "4"
 ok("296 env overrides the config", rb.hs_deadline() == 4.0)
 os.environ["CREDO_REMOTE_BRIDGE_HS_DEADLINE"] = "nan"
-ok("296 junk env falls back", rb.hs_deadline() == 10.0)
+ok("296 junk env falls back to the config", rb.hs_deadline() == 7.0)
+os.environ["CREDO_REMOTE_BRIDGE_HS_DEADLINE"] = "x"
+ok("296 junk env falls back to the config (not a number)", rb.hs_deadline() == 7.0)
+cfg({})
+ok("296 junk env without a config falls back to 10 s", rb.hs_deadline() == 10.0)
 del os.environ["CREDO_REMOTE_BRIDGE_HS_DEADLINE"]
 cfg({"hs_deadline": 9999})
 ok("296 deadline clamped", rb.hs_deadline() == 60.0)

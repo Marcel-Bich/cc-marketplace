@@ -703,8 +703,9 @@ steps and the paste text the script prints in English.
   of that automation, C the persistent-instruction points (standing instruction of
   `info --agent`, stamp rule of `sign-setup`, own-request prefix or the `as_owner: false`
   wording, how to read a `-32603` or timeout without `(ref ...)` (a connection failure:
-  retry after 30-60 s, then report the exact minute), how the conversation is recognised) and D an acceptance test (a fresh unique ping
-  each way, plus the mailbox path when one is linked). The task text fetches with
+  retry after 30-60 s, then report the exact minute), how the conversation is recognised)
+  and D an acceptance test (a fresh unique ping each way, plus the mailbox path when one is
+  linked). The task text fetches with
   `wait_replies` without cursor, session or filter, short timeout; with a linked mailbox it
   fetches BOTH connectors on every run (an empty fetch on one says nothing about the other:
   mailbox items for the agent are forwarded to the pc only while the pc syncs, so while it
@@ -1200,12 +1201,15 @@ Inbound variant:
 `connection dropped: no TLS ClientHello within the handshake deadline`. The PROXY header
 (a small packet) arrived, the ClientHello (the first full-size segment, about 1.8 KB with
 a post-quantum key share) did not. ChatGPT then reports `-32603 Internal error`,
-`request timed out` or `Connection failed`, and no request reaches the audit log. When
-both the pc bridge and a mailbox behind the same uplink show it in the same minutes, the
-cause is the shared network path (for example a PPPoE uplink with MTU 1492 and no MSS
-clamping on the router), not the bridge. The handshake deadline (`hs_deadline`, 10 s) gives
-TCP room to retransmit a lost segment; a path that loses it every time needs a network fix
-(MSS clamping on the router, or the fixes below on this host).
+`request timed out` or `Connection failed`, and no request reaches the audit log. The
+segment was most likely lost between the Funnel relay and this host (path MTU or packet
+loss). Where exactly is not proven: the relay may pick the node by the server name in the
+ClientHello, so the loss can lie on the relay-to-node leg as well as on the local uplink.
+When both the pc bridge and a mailbox behind the same uplink show it in the same minutes,
+a shared network path is the likely cause, not the bridge. The handshake deadline
+(`hs_deadline`, 10 s) gives TCP room to retransmit a lost segment. A path that loses it
+every time needs a network fix; possible remedies are MSS clamping on the router (for
+example a PPPoE uplink with MTU 1492 and no clamping) or the fixes below on this host.
 
 Telling the errors apart:
 The bridge's own JSON-RPC `-32603` always reads `internal error (ref <8 hex>)`, and

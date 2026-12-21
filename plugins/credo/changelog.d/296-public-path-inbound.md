@@ -13,7 +13,8 @@ bump: patch
 
 ### Added
 
-- One ntfy push when the public path turns BROKEN (at most one per hour) and one when it
+- One ntfy push when the public path turns BROKEN (two handshake timeouts, each within 15
+  minutes of the previous one; at most one push per hour) and one when it
   recovers
 - The bridge's own JSON-RPC `-32603` reads `internal error (ref <8 hex>)` with the same ref
   in the log line; `agent-setup` tells the agent that a `-32603` or timeout without a ref is

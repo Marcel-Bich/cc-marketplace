@@ -652,14 +652,17 @@ def hs_deadline():
     """Seconds for the PROXY header plus the TLS handshake (#296): the env override
     CREDO_REMOTE_BRIDGE_HS_DEADLINE, else remote.bridge.hs_deadline, else HS_DEADLINE;
     clamped to 0.5..60."""
-    raw = os.environ.get("CREDO_REMOTE_BRIDGE_HS_DEADLINE")
-    if not raw:
-        raw = config().get("hs_deadline", HS_DEADLINE)
-    try:
-        v = float(raw)
-    except (TypeError, ValueError):
-        v = HS_DEADLINE
-    if v != v:   # NaN
+    def num(raw):
+        try:
+            v = float(raw)
+        except (TypeError, ValueError):
+            return None
+        return None if v != v else v   # NaN
+
+    v = num(os.environ.get("CREDO_REMOTE_BRIDGE_HS_DEADLINE") or None)
+    if v is None:   # unset or junk env: the config key, then the default
+        v = num(config().get("hs_deadline", HS_DEADLINE))
+    if v is None:
         v = HS_DEADLINE
     return max(0.5, min(60.0, v))
 
@@ -3523,12 +3526,14 @@ def read_proxy_header(sock):
 # path. A public TLS handshake that stalls after the ClientHello is the symptom of a path
 # that drops full-size packets (MTU blackhole): ChatGPT only sees -32603. #296: so is a
 # public connection whose ClientHello never arrives (it stalls after the PROXY header until
-# the deadline): the inbound direction lost the first full-size segment. Both count.
+# the deadline): its first full-size segment was most likely lost before this host. Both count.
 # ---------------------------------------------------------------------------
 TAILNET_NETS = (ipaddress.ip_network("100.64.0.0/10"), ipaddress.ip_network("fd7a:115c:a1e0::/48"))
 PUBLIC_PATH_FLUSH = 2        # seconds: the daemon writes public-path.json at most this often
 PUBLIC_PATH_MOVE = 60        # seconds a recorded time must move before it is written again
 PUBLIC_PATH_BROKEN = 2       # handshake timeouts in a row (no success since) = BROKEN
+PUBLIC_PATH_STREAK_WINDOW = 900  # seconds: a timeout later than this after the previous one
+                                 # starts a new streak (two lone stalls hours apart are no outage)
 PUBLIC_PATH_HINT = "see peer-remote.md Troubleshooting (MTU), run funnel-check"
 PUBLIC_PATH_ALERT_GAP = 3600  # seconds between two "public path broken" pushes (#296)
 
@@ -3559,10 +3564,11 @@ class PublicPath(object):
     """public-path.json (0600): epoch seconds of the last public MCP request and the last
     public TLS handshake that worked, and the public handshakes that timed out since that
     last working one - after the ClientHello, or (#296, "inbound") before any ClientHello
-    arrived; no addresses are kept. When the count reaches PUBLIC_PATH_BROKEN one ntfy push
-    goes out (at most one per PUBLIC_PATH_ALERT_GAP), and one more when a public handshake
-    works again after such a push. Changes are written
-    by the housekeeping loop at most every PUBLIC_PATH_FLUSH seconds, and a change counts
+    arrived; no addresses are kept. A timeout more than PUBLIC_PATH_STREAK_WINDOW seconds
+    after the previous one starts a new count. When the count reaches PUBLIC_PATH_BROKEN
+    one ntfy push goes out (at most one per PUBLIC_PATH_ALERT_GAP), and one more when a
+    public handshake works again after such a push. Changes are written by the housekeeping
+    loop at most every PUBLIC_PATH_FLUSH seconds, and a change counts
     only when the fail count changed or a time moved by more than PUBLIC_PATH_MOVE seconds
     against the written state, so steady traffic or a flood of broken handshakes cannot
     turn into a stream of writes."""
@@ -3608,6 +3614,10 @@ class PublicPath(object):
         inbound=True before any ClientHello arrived (#296)."""
         now = time.time()
         with self.lock:
+            if now - float(self.d.get("last_fail") or 0) > PUBLIC_PATH_STREAK_WINDOW:
+                # the previous timeout is too old to belong to the same outage
+                for k in self.STREAK:
+                    self.d.pop(k, None)
             fails = int(self.d.get("fails") or 0)
             n_in = int(self.d.get("inbound") or 0)
             # the first of its kind in this streak is logged (once per kind)
@@ -3627,8 +3637,9 @@ class PublicPath(object):
             self.dirty = True
         if first_kind and inbound:
             log("public path: a connection from the internet sent no TLS ClientHello within "
-                "the handshake deadline (its first full-size packet was lost on the way in; "
-                "%s)" % PUBLIC_PATH_HINT)
+                "the handshake deadline (its first full-size packet was most likely lost "
+                "between the Funnel relay and this host (path MTU or packet loss); %s)"
+                % PUBLIC_PATH_HINT)
         elif first_kind:
             log("public path: a TLS handshake from the internet timed out after the "
                 "ClientHello (likely an MTU blackhole on the Funnel path; %s)" % PUBLIC_PATH_HINT)
@@ -7347,7 +7358,8 @@ class Server(ThreadingHTTPServer):
         """"hello" once a complete TLS handshake record header (content type 0x16, version
         0x03 xx, length) arrived - peeked, nothing consumed. "stall" (#296) when not one
         byte arrived until the handshake deadline: the ClientHello (the first full-size
-        segment) was lost on the way in, the inbound side of the MTU symptom. "other" for a
+        segment) was most likely lost between the Funnel relay and this host (path MTU or
+        packet loss), the inbound side of the MTU symptom. "other" for a
         connection that closes early or sends anything else (a scanner, not counted)."""
         flags = socket.MSG_PEEK | getattr(socket, "MSG_WAITALL", 0)
         try:
@@ -11035,7 +11047,7 @@ AGENT_SETUP_ERRORS = ("Errors: a -32603 \"Internal error\", \"request timed out\
                       "between ChatGPT and the bridge, not a credo error: retry after 30-60 "
                       "seconds, then report the exact minute to the owner. An error WITH "
                       "\"(ref <id>)\" comes from the bridge itself: report it with that ref.")
-AGENT_SETUP_SEND_INTRO ="""Please apply the following credo setup: store part C (and this task text where your
+AGENT_SETUP_SEND_INTRO = """Please apply the following credo setup: store part C (and this task text where your
 automation needs it) in your persistent instructions, not only in this chat - a
 wake-triggered run starts with a fresh context. Set up or correct the wake automation as
 in A with the task text in B; it replaces any earlier task text. Tell me once it is done,
