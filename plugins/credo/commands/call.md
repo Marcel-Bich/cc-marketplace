@@ -54,8 +54,9 @@ pane typing lock (shared with the reminder, self-reload, self-compact, self-rest
 owner-type), types the command, checks it, presses Enter and waits for the result line
 (`Started a call with Claude.`, `Ended the call.`, `Muted the microphone.`, `Unmuted the
 microphone.`, or Claude Code's error line such as `No microphone found ...`). The marker
-`<configdir>/credo/voice-call-<session-id>.json` records `done`, `unconfirmed` or
-`failed: ...`; a failure sends one ntfy push.
+`<configdir>/credo/voice-call-<session-id>.json` records `done`, `unconfirmed`, `skipped`
+(the call state changed while the worker waited, for example the owner hung up with
+`ctrl+x h`; nothing typed) or `failed: ...`; a failure sends one ntfy push.
 
 ## While a call runs
 
