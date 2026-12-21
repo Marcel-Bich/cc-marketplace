@@ -182,10 +182,11 @@ You can type a few short shorthands in chat; credo's SessionStart hook teaches t
 | `/credo:self-restart`       | Restart and resume this same session (e.g. plugin updates)     |
 | `/credo:self-reload`        | Reload plugins and skills of this session (cheap first try)    |
 | `/credo:self-compact`       | Run the real /compact on this session after compact-plus       |
+| `/credo:call`               | Start, end or mute a voice call (only on the owner's order)    |
 | `/credo:peer-lan`           | Start, stop, or check the LAN peer relay (no cloud)            |
 | `/credo:peer-remote`        | Connect a cloud agent to your sessions as a peer (remote bridge) |
 
-credo also ships auto-discovered skills that trigger on their own (including audit, diag, verify, items, rules, requirements-verbatim, optimize, budget, compact-plus, orchestration, safety, cross-cutting-checklist-generator, skill-capture, wsl-env, pr-vetting, pr-review, issue-prep, issue-triage, and the session-mode skills). You do not call them by hand; they apply when they apply, including inside subagents.
+credo also ships auto-discovered skills that trigger on their own (including audit, diag, verify, items, rules, requirements-verbatim, optimize, budget, compact-plus, orchestration, safety, cross-cutting-checklist-generator, skill-capture, wsl-env, voice-call, pr-vetting, pr-review, issue-prep, issue-triage, and the session-mode skills). You do not call them by hand; they apply when they apply, including inside subagents.
 
 ---
 

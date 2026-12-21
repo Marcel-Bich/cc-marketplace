@@ -71,6 +71,9 @@ commands:
   self-compact:
     description: Run the real /compact on this session after compact-plus, typed into its own tmux pane once the session is idle with an empty input field
     source: commands/self-compact.md
+  call:
+    description: Start, end, mute or unmute a Claude Code voice call (/voice call|hangup|mute|unmute typed into a session's own tmux pane), only on the owner's order
+    source: commands/call.md
   peer-lan:
     description: Start, stop, or check the LAN peer relay (cross-machine peer messaging, no cloud)
     source: commands/peer-lan.md

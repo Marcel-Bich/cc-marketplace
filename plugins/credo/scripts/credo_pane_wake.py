@@ -140,8 +140,11 @@ class Pane(object):
         if oerr:
             self.owner_fail.append(oerr)
             return False, "pane ownership lost: " + oerr
+        # a running voice call holds every writer off (item #295), except the voice-call
+        # tool itself (plan["call_ok"]): typed text could disturb the call
         return guard.probe_pane(self.plan["pane"], self.plan.get("socket"), expect=expect,
-                                block_on_background=False)
+                                block_on_background=False,
+                                block_on_call=not self.plan.get("call_ok"))
 
     def wait_safe(self, timeout, stop=None):
         """Until idle + empty input + no dialog, confirmed twice. Raises StepFailed

@@ -1796,7 +1796,7 @@ def wait_idle(plan):
         if oerr:
             owner_fail.append(oerr)
             return False, "pane ownership lost: " + oerr
-        return pane_guard.probe_pane(pane, sock)
+        return pane_guard.probe_pane(pane, sock, block_on_call=True)
 
     ok, reason = pane_guard.wait_until_safe(
         probe,
@@ -1846,7 +1846,7 @@ def lock_idle_pane(plan):
             continue
         oerr = pane_owner_error(pane, sock, plan["target_pid"], plan["target_start"])
         safe, why = (False, "pane ownership lost: " + oerr) if oerr else \
-            pane_guard.probe_pane(pane, sock)
+            pane_guard.probe_pane(pane, sock, block_on_call=True)
         if safe:
             return None, lock
         lock.release()
