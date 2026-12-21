@@ -2775,5 +2775,49 @@ for role in pc mailbox; do
     fi
 done
 
+# --- #296: public path in the mailbox role (shared code): a public connection that stalls
+# without a ClientHello until the deadline counts (inbound), a close or plain HTTP does not;
+# the deadline comes from the config key remote.bridge.hs_deadline ------------------------
+M3ST="$TMP/mbx3"
+M3PORT="$(free_port)"
+mkdir -p "$M3ST"
+cp "$MBST/fed-secret" "$M3ST/fed-secret"
+M3CFG="{\"sessions\": \"all\", \"role\": \"mailbox\", \"sync_port\": $(free_port), \"hs_deadline\": 2}"
+: > "$NTFY_LOG"
+CREDO_REMOTE_BRIDGE_DIR="$M3ST" CREDO_REMOTE_BRIDGE_CONFIG_JSON="$M3CFG" \
+CREDO_REMOTE_BRIDGE_TS_SOCKET="$TSSOCK" CREDO_REMOTE_BRIDGE_CLIENT_CA="$C/test-ca.crt" \
+    python3 "$BRIDGE" serve --port "$M3PORT" 2>"$TMP/mailbox3.log" &
+PIDS="$PIDS $!"
+wait_for 10 curl -s -o /dev/null --haproxy-protocol --cacert "$C/test-ca.crt" "https://127.0.0.1:$M3PORT/x"
+cat > "$TMP/probe296.py" <<'EOF'
+import socket, sys, time
+SIG = b"\r\n\r\n\x00\r\nQUIT\n"
+cmd, port, ip, secs = sys.argv[1], int(sys.argv[2]), sys.argv[3], float(sys.argv[4])
+a = bytes(int(x) for x in ip.split("."))
+hdr = SIG + bytes([0x21, 0x11]) + (12).to_bytes(2, "big") + a + bytes([127, 0, 0, 1]) \
+    + (40000).to_bytes(2, "big") + (443).to_bytes(2, "big")
+s = socket.create_connection(("127.0.0.1", port), timeout=10)
+s.sendall(hdr + (b"GET / HTTP/1.1\r\nHost: x\r\n\r\n" if cmd == "http" else b""))
+if cmd != "close":
+    time.sleep(secs)
+s.close()
+EOF
+python3 "$TMP/probe296.py" idle "$M3PORT" 198.51.100.40 3 &
+Q1=$!
+python3 "$TMP/probe296.py" idle "$M3PORT" 198.51.100.41 3 &
+Q2=$!
+python3 "$TMP/probe296.py" close "$M3PORT" 198.51.100.42 0 &
+Q3=$!
+python3 "$TMP/probe296.py" http "$M3PORT" 198.51.100.43 3 &
+Q4=$!
+wait "$Q1" "$Q2" "$Q3" "$Q4"
+sleep 2.5   # the daemon writes the state at most every 2 s
+L296="$(CREDO_REMOTE_BRIDGE_DIR="$M3ST" CREDO_REMOTE_BRIDGE_CONFIG_JSON="$M3CFG" python3 "$BRIDGE" status 2>&1 | grep '^public path:')"
+has "296 mailbox: inbound stalls make the path BROKEN" "public path: BROKEN - 2 TLS handshakes timed out since " "$L296"
+has "296 mailbox: the inbound count separately" "(2 inbound: the ClientHello never arrived)" "$L296"
+check "296 mailbox: one push" 1 "$(grep -c '^credo bridge: public path broken$' "$NTFY_LOG")"
+has "296 mailbox: the inbound drop is logged" "connection dropped: no TLS ClientHello within the handshake deadline" "$(cat "$TMP/mailbox3.log" "$M3ST/bridge.log" 2>/dev/null)"
+check "296 mailbox: still serves TLS after the drops" 200 \
+    "$(curl -s -o /dev/null -w '%{http_code}' --haproxy-protocol --cacert "$C/test-ca.crt" "https://127.0.0.1:$M3PORT/.well-known/oauth-protected-resource")"
 echo "test-credo-remote-bridge-mailbox: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

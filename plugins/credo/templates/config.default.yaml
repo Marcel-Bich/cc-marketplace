@@ -448,6 +448,9 @@ remote:
     # Funnel sends a PROXY protocol v2 header with the real client address (start sets
     # --proxy-protocol=2); connections without it are refused
     proxy_protocol: true
+    # seconds for the PROXY header plus the TLS handshake of a new connection (0.5..60);
+    # long enough for TCP to retransmit a lost first segment (the ClientHello)
+    hs_deadline: 10
     # funnel-check (status --probe): the public DNS resolver ("host", "host:port", an IPv6
     # address or "[ipv6]:port") that resolves the bridge's public name, because the
     # tailnet's MagicDNS answers with the tailnet address; empty = the system resolver

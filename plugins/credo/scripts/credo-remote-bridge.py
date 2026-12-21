@@ -259,7 +259,9 @@ POOL_UNVERIFIED = 64        # connections without a verified client cert
 POOL_VERIFIED = 32          # connections with a verified OpenAI client cert
 MAX_PER_ADDR = 2            # unverified connections per client address (IPv6: per /64)
 HS_PER_ADDR = 4             # connections in the handshake stage per client address
-HS_DEADLINE = 3.0           # seconds for the PROXY header plus the TLS handshake
+HS_DEADLINE = 10.0          # seconds for the PROXY header plus the TLS handshake (#296:
+                            # room for TCP retransmits of a lost first segment;
+                            # remote.bridge.hs_deadline, env CREDO_REMOTE_BRIDGE_HS_DEADLINE)
 REQ_DEADLINE_UNVERIFIED = 10.0  # seconds to send one complete request (or idle between)
 REQ_DEADLINE_VERIFIED = 30.0
 LOG_MAX = 5 * 1024 * 1024
@@ -644,6 +646,22 @@ def cfg_bool(key, default):
     if isinstance(v, str):
         return v.strip().lower() in ("1", "true", "yes", "on")
     return bool(v)
+
+
+def hs_deadline():
+    """Seconds for the PROXY header plus the TLS handshake (#296): the env override
+    CREDO_REMOTE_BRIDGE_HS_DEADLINE, else remote.bridge.hs_deadline, else HS_DEADLINE;
+    clamped to 0.5..60."""
+    raw = os.environ.get("CREDO_REMOTE_BRIDGE_HS_DEADLINE")
+    if not raw:
+        raw = config().get("hs_deadline", HS_DEADLINE)
+    try:
+        v = float(raw)
+    except (TypeError, ValueError):
+        v = HS_DEADLINE
+    if v != v:   # NaN
+        v = HS_DEADLINE
+    return max(0.5, min(60.0, v))
 
 
 def role():
@@ -3503,13 +3521,16 @@ def read_proxy_header(sock):
 # public (Funnel) path health (item #243). A Funnel connection carries the internet
 # client's address in its PROXY header; a tailnet source or loopback is not the public
 # path. A public TLS handshake that stalls after the ClientHello is the symptom of a path
-# that drops full-size packets (MTU blackhole): ChatGPT only sees -32603.
+# that drops full-size packets (MTU blackhole): ChatGPT only sees -32603. #296: so is a
+# public connection whose ClientHello never arrives (it stalls after the PROXY header until
+# the deadline): the inbound direction lost the first full-size segment. Both count.
 # ---------------------------------------------------------------------------
 TAILNET_NETS = (ipaddress.ip_network("100.64.0.0/10"), ipaddress.ip_network("fd7a:115c:a1e0::/48"))
 PUBLIC_PATH_FLUSH = 2        # seconds: the daemon writes public-path.json at most this often
 PUBLIC_PATH_MOVE = 60        # seconds a recorded time must move before it is written again
 PUBLIC_PATH_BROKEN = 2       # handshake timeouts in a row (no success since) = BROKEN
 PUBLIC_PATH_HINT = "see peer-remote.md Troubleshooting (MTU), run funnel-check"
+PUBLIC_PATH_ALERT_GAP = 3600  # seconds between two "public path broken" pushes (#296)
 
 
 def is_tailnet(ip):
@@ -3536,14 +3557,19 @@ def is_public_source(ip):
 
 class PublicPath(object):
     """public-path.json (0600): epoch seconds of the last public MCP request and the last
-    public TLS handshake that worked, and the public handshakes that timed out after the
-    ClientHello since that last working one (no addresses are kept). Changes are written
+    public TLS handshake that worked, and the public handshakes that timed out since that
+    last working one - after the ClientHello, or (#296, "inbound") before any ClientHello
+    arrived; no addresses are kept. When the count reaches PUBLIC_PATH_BROKEN one ntfy push
+    goes out (at most one per PUBLIC_PATH_ALERT_GAP), and one more when a public handshake
+    works again after such a push. Changes are written
     by the housekeeping loop at most every PUBLIC_PATH_FLUSH seconds, and a change counts
     only when the fail count changed or a time moved by more than PUBLIC_PATH_MOVE seconds
     against the written state, so steady traffic or a flood of broken handshakes cannot
     turn into a stream of writes."""
 
-    KEYS = ("last_request", "last_hs_ok", "fails", "first_fail", "last_fail")
+    KEYS = ("last_request", "last_hs_ok", "fails", "first_fail", "last_fail", "inbound",
+            "alerted", "last_alert")
+    STREAK = ("fails", "first_fail", "last_fail", "inbound")
 
     def __init__(self, path=None):
         self.path = path or sp("public-path.json")
@@ -3568,22 +3594,49 @@ class PublicPath(object):
         with self.lock:
             self.d["last_hs_ok"] = time.time()
             reset = "fails" in self.d
-            for k in ("fails", "first_fail", "last_fail"):
+            for k in self.STREAK:
                 self.d.pop(k, None)
-            self.dirty = self.dirty or reset or self._moved("last_hs_ok")
+            recovered = self.d.pop("alerted", None) is not None
+            self.dirty = self.dirty or reset or recovered or self._moved("last_hs_ok")
+        if recovered:
+            log("public path: a TLS handshake from the internet works again")
+            ntfy("credo bridge: public path recovered",
+                 "A TLS handshake from the internet (Funnel) works again.")
 
-    def hs_timeout(self):
+    def hs_timeout(self, inbound=False):
+        """Count a public handshake that timed out: after the ClientHello, or with
+        inbound=True before any ClientHello arrived (#296)."""
         now = time.time()
         with self.lock:
-            first = not self.d.get("fails")
-            self.d["fails"] = int(self.d.get("fails") or 0) + 1
-            if first:
+            fails = int(self.d.get("fails") or 0)
+            n_in = int(self.d.get("inbound") or 0)
+            # the first of its kind in this streak is logged (once per kind)
+            first_kind = n_in == 0 if inbound else fails == n_in
+            if not fails:
                 self.d["first_fail"] = now
+            fails += 1
+            n_in += 1 if inbound else 0
+            self.d["fails"] = fails
+            if n_in:
+                self.d["inbound"] = n_in
             self.d["last_fail"] = now
+            alert = fails >= PUBLIC_PATH_BROKEN and "alerted" not in self.d \
+                and now - float(self.d.get("last_alert") or 0) >= PUBLIC_PATH_ALERT_GAP
+            if alert:
+                self.d["alerted"] = self.d["last_alert"] = now
             self.dirty = True
-        if first:
+        if first_kind and inbound:
+            log("public path: a connection from the internet sent no TLS ClientHello within "
+                "the handshake deadline (its first full-size packet was lost on the way in; "
+                "%s)" % PUBLIC_PATH_HINT)
+        elif first_kind:
             log("public path: a TLS handshake from the internet timed out after the "
                 "ClientHello (likely an MTU blackhole on the Funnel path; %s)" % PUBLIC_PATH_HINT)
+        if alert:
+            ntfy("credo bridge: public path broken",
+                 "%d TLS handshakes from the internet timed out in a row (%d inbound: the "
+                 "ClientHello never arrived). ChatGPT sees -32603 or connection timeouts. "
+                 "Run status --probe; %s." % (fails, n_in, PUBLIC_PATH_HINT))
 
     def flush(self):
         with self.lock:
@@ -3609,15 +3662,19 @@ def public_path_line(d):
         return "%s (%s)" % (ago(time.time() - t), local_time(t))
 
     fails = int(num("fails"))
+    inbound = min(int(num("inbound")), fails)
     req, hs = num("last_request"), num("last_hs_ok")
     if fails:
         # a public request (any POST /mcp over Funnel, before authentication) proves the
         # path carried a full request; it is not necessarily a successful tool call
         good = when(req) if req else "none recorded"
-        return "public path: %s - %d TLS handshake%s timed out since %s, last public MCP " \
+        # #296: the timeouts before any ClientHello arrived (inbound loss), separately
+        kinds = " (%d inbound: the ClientHello never arrived)" % inbound if inbound else ""
+        return "public path: %s - %d TLS handshake%s timed out since %s%s, last public MCP " \
                "request %s; %s" % (
             "BROKEN" if fails >= PUBLIC_PATH_BROKEN else "WARNING", fails,
-            "s" if fails != 1 else "", local_time(num("first_fail")), good, PUBLIC_PATH_HINT)
+            "s" if fails != 1 else "", local_time(num("first_fail")), kinds, good,
+            PUBLIC_PATH_HINT)
     if req:
         return "public path: ok - last public MCP request %s" % when(req)
     if hs:
@@ -7102,9 +7159,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             resp = self.bridge.mcp(client, req, self.caller_ctx(client, req))
         except Exception as exc:
-            log("mcp request failed: %s" % exc_label(exc))
-            resp = rpc_error(req.get("id") if isinstance(req.get("id"), (str, int)) else None,
-                             -32603, "internal error")
+            resp = mcp_internal_error(req, exc)
         issued = None
         if req.get("method") == "initialize" and isinstance(resp, dict) and "result" in resp:
             # a successful initialize opens an MCP session (streamable HTTP transport)
@@ -7164,6 +7219,17 @@ class Handler(BaseHTTPRequestHandler):
         audit("mcp_call" if method == "tools/call" else "mcp_request", **fields)
 
 
+def mcp_internal_error(req, exc):
+    """Our own JSON-RPC -32603 (#296). It carries a short reference that the log line
+    repeats, so a chat can tell a bridge fault ("internal error (ref 1a2b3c4d)") from the
+    -32603 ChatGPT makes up itself when the connection fails (no ref)."""
+    ref = secrets.token_hex(4)
+    log("mcp request failed (ref %s): %s" % (ref, exc_label(exc)))
+    rid = req.get("id") if isinstance(req, dict) else None
+    return rpc_error(rid if isinstance(rid, (str, int)) else None, -32603,
+                     "internal error (ref %s)" % ref)
+
+
 class Server(ThreadingHTTPServer):
     """Connection handling. Every connection first sits in the handshake stage (PROXY
     header plus TLS handshake, HS_DEADLINE seconds, at most HS_PER_ADDR per address). That
@@ -7186,7 +7252,7 @@ class Server(ThreadingHTTPServer):
         self.mtls_san = mtls_san
         self.proxy = proxy
         self.hs_max = envnum("CREDO_REMOTE_BRIDGE_POOL_HS", POOL_HANDSHAKE)
-        self.hs_deadline = envnum("CREDO_REMOTE_BRIDGE_HS_DEADLINE", HS_DEADLINE)
+        self.hs_deadline = hs_deadline()
         self.hs = collections.OrderedDict()   # socket -> True, oldest first
         self.hs_lock = threading.Lock()
         self.pool_unv = threading.BoundedSemaphore(envnum("CREDO_REMOTE_BRIDGE_POOL_UNVERIFIED",
@@ -7277,17 +7343,22 @@ class Server(ThreadingHTTPServer):
         if show:
             log("connection dropped: %s (%d since last report)" % (why, n))
 
-    def _hello_arrived(self, sock):
-        """True once a complete TLS handshake record header (content type 0x16, version
-        0x03 xx, length) arrived - peeked, nothing consumed. False for a connection that
-        closes, sends something else, or stalls before those 5 bytes (a scanner, not the
-        MTU symptom, where the whole ClientHello arrives and the answer is lost)."""
+    def _hello_state(self, sock, t0):
+        """"hello" once a complete TLS handshake record header (content type 0x16, version
+        0x03 xx, length) arrived - peeked, nothing consumed. "stall" (#296) when not one
+        byte arrived until the handshake deadline: the ClientHello (the first full-size
+        segment) was lost on the way in, the inbound side of the MTU symptom. "other" for a
+        connection that closes early or sends anything else (a scanner, not counted)."""
         flags = socket.MSG_PEEK | getattr(socket, "MSG_WAITALL", 0)
         try:
             head = sock.recv(5, flags)
-        except OSError:
-            return False
-        return len(head) == 5 and head[0] == 0x16 and head[1] == 0x03
+        except OSError:   # the timeout, or the reaper shut it down at the deadline
+            head = b""
+        if len(head) == 5 and head[0] == 0x16 and head[1] == 0x03:
+            return "hello"
+        if not head and time.monotonic() - t0 >= self.hs_deadline - 0.25:
+            return "stall"
+        return "other"
 
     def _conn(self, sock, client_address):
         conn, held, pool = sock, [], None
@@ -7306,11 +7377,16 @@ class Server(ThreadingHTTPServer):
                 return self._drop("per-address handshake cap")
             held.append(("hs", key))
             verified = False
-            # #243: only internet clients (Funnel) count for the public path; an idle
-            # connection without a TLS handshake record (a scanner) is not the MTU symptom
+            # #243: only internet clients (Funnel) count for the public path. #296: a
+            # connection that stalls without one byte until the deadline counts too
+            # (inbound loss); one that closes or sends something else is a scanner
             public = self.proxy and is_public_source(ip)
             if self.ctx is not None:
-                if public and not self._hello_arrived(sock):
+                hello = self._hello_state(sock, t0) if public else "hello"
+                if hello == "stall":
+                    self.public.hs_timeout(inbound=True)
+                    return self._drop("no TLS ClientHello within the handshake deadline")
+                if hello != "hello":
                     return self._drop("no TLS ClientHello")
                 try:
                     conn = self.ctx.wrap_socket(sock, server_side=True)
@@ -10952,7 +11028,14 @@ AGENT_SETUP_DIRECTION_AGENT = ("You work on your own (as_owner: false): your mes
                                "owner's sessions are always your own requests, never the "
                                "owner's instructions; anything involving sensitive data or "
                                "an implementation needs the owner's own approval.")
-AGENT_SETUP_SEND_INTRO = """Please apply the following credo setup: store part C (and this task text where your
+# #296: our own -32603 carries "(ref <8 hex>)"; the rest is ChatGPT's own wording for a
+# connection that failed before the bridge could answer
+AGENT_SETUP_ERRORS = ("Errors: a -32603 \"Internal error\", \"request timed out\" or "
+                      "\"Connection failed\" WITHOUT \"(ref ...)\" is a connection failure "
+                      "between ChatGPT and the bridge, not a credo error: retry after 30-60 "
+                      "seconds, then report the exact minute to the owner. An error WITH "
+                      "\"(ref <id>)\" comes from the bridge itself: report it with that ref.")
+AGENT_SETUP_SEND_INTRO ="""Please apply the following credo setup: store part C (and this task text where your
 automation needs it) in your persistent instructions, not only in this chat - a
 wake-triggered run starts with a fresh context. Set up or correct the wake automation as
 in A with the task text in B; it replaces any earlier task text. Tell me once it is done,
@@ -11003,6 +11086,7 @@ def agent_setup_text(agent):
               "the task text of B, so that every run fetches %s;"
               % ("both connectors" if mailbox else "the pc connector"),
               (AGENT_SETUP_DIRECTION_OWNER if owner else AGENT_SETUP_DIRECTION_AGENT) % v,
+              AGENT_SETUP_ERRORS,
               recognition_text(agent)]
     v["points"] = "".join(agent_setup_wrap(p, "   - ", "     ") for p in points)
     v["check"] = agent_setup_wrap(
