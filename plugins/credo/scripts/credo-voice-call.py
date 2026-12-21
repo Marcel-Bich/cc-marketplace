@@ -34,7 +34,9 @@ pane typing lock, types the command literally, checks it, presses Enter, then po
 for the command's result line ("Started a call with Claude.", "Ended the call.", "Muted the
 microphone.", "Unmuted the microphone.", or one of Claude Code's error lines) for up to
 CREDO_VOICE_CALL_RESULT_WAIT seconds (default 20). The marker records "done" (with the result line),
-"unconfirmed" (no result line seen) or "failed: ..." (nothing typed, or not submitted).
+"unconfirmed" (no result line seen), "skipped" (the call state changed while the worker
+waited, so the command no longer made sense; nothing typed) or "failed: ..." (nothing typed,
+not submitted, or Claude Code's error line; one ntfy push).
 
 Other writers - while a call runs, the reminder, the "." wake, self-reload, self-compact and
 self-restart hold off (credo_pane_guard.assess block_on_call): the call row in the footer
@@ -111,17 +113,30 @@ def command_of(action):
 
 # --- pure ------------------------------------------------------------------------
 
-def result_of(text, action):
-    """(ok, line) of the result line of `/voice <action>` in a capture: the first non-empty
-    transcript row below the last echo of the command (above the input box). ok True when it
-    is the success line, False for another call / microphone line (an error), (None, None)
-    when no result row is shown yet."""
+def _echo_rows(text, action):
+    """(plain transcript rows above the input box, indices of the echo rows of the command)."""
     cmd = command_of(action)
     lines = (text or "").split("\n")
     box = guard.find_input_box(lines)
     plain = [guard.strip_ansi(l).strip() for l in (lines[:box[0]] if box else lines)]
-    echo = [i for i, l in enumerate(plain) if l.lstrip("❯> ").strip() == cmd]
-    if not echo:
+    return plain, [i for i, l in enumerate(plain) if l.lstrip("❯> ").strip() == cmd]
+
+
+def echo_count(text, action):
+    """How many echo rows of `/voice <action>` a capture shows (the baseline before typing)."""
+    return len(_echo_rows(text, action)[1])
+
+
+def result_of(text, action, before=0):
+    """(ok, line) of the result line of `/voice <action>` in a capture: the first non-empty
+    transcript row below the last echo of the command (above the input box). ok True when it
+    is the success line, False for another call / microphone line (an error), (None, None)
+    when no result row is shown yet. `before` is the echo count seen before typing: only a
+    capture with more echo rows counts, so the result of an earlier identical command still
+    on screen is never taken for the new one (if the old echo scrolled away meanwhile, the
+    run ends unconfirmed, never wrongly done)."""
+    plain, echo = _echo_rows(text, action)
+    if len(echo) <= before:
         return None, None
     for row in plain[echo[-1] + 1:]:
         body = row.lstrip("⎿ ").strip()
@@ -300,12 +315,13 @@ def pending_worker(marker):
 
 # --- worker ------------------------------------------------------------------------
 
-def wait_result(plan, seconds):
+def wait_result(plan, seconds, before=0):
     end = time.time() + max(0.0, seconds)
     while True:
         if marker_cancelled(plan):
             raise wk.Cancelled()
-        ok, line = result_of(guard.capture(plan["pane"], plan.get("socket")), plan["action"])
+        ok, line = result_of(guard.capture(plan["pane"], plan.get("socket")), plan["action"],
+                             before)
         if ok is not None:
             return ok, line
         if time.time() >= end:
@@ -331,12 +347,21 @@ def worker(plan):
                 raise wk.Cancelled()
             time.sleep(min(0.3, max(0.0, end - time.time())))
         with wk.typing_turn(pane, plan["timeout"]):
+            cap = guard.capture(plan["pane"], plan.get("socket"))
+            # the call state can change while the worker waited (the owner hung up with
+            # ctrl+x h, or started a call by hand): check it again right before typing
+            pre = precheck(guard.call_state(cap), plan["action"]) if cap is not None else None
+            if pre:
+                write_marker(plan, "skipped", {"detail": pre[1]})
+                log("skipped: %s" % pre[1])
+                return pre[0]
+            before = echo_count(cap, plan["action"]) if cap is not None else 0
             with csr.MarkerLock(plan["marker"]):
                 if marker_cancelled(plan):
                     raise wk.Cancelled()
                 write_marker(plan, "typing %s" % cmd)
             wk.type_and_enter(pane, cmd)
-        ok, line = wait_result(plan, wk.env_float(PREFIX + "_RESULT_WAIT", 20.0))
+        ok, line = wait_result(plan, wk.env_float(PREFIX + "_RESULT_WAIT", 20.0), before)
         if ok is None:
             write_marker(plan, "unconfirmed", {"detail": "no result line of %s seen" % cmd})
             log("Enter sent, but no result line of %s seen" % cmd)
@@ -344,6 +369,9 @@ def worker(plan):
         status = "done" if ok else "failed: claude code"
         write_marker(plan, status, {"result": line})
         log("%s: %s" % (status, line))
+        if not ok:
+            ntfy("credo voice call failed", "%s for %s: Claude Code answered with an error "
+                 "line." % (cmd, plan["target"]), plan)
         return 0 if ok else 1
     except wk.Cancelled:
         signal.signal(signal.SIGTERM, signal.SIG_IGN)

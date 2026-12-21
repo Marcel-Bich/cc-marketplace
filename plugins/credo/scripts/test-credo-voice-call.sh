@@ -85,6 +85,13 @@ assert m.result_of(cap, "call")[0] is False
 cap = "\n".join(["❯ /voice hangup", "  ⎿  Ended the call.", "❯ /voice hangup"] + idle)
 assert m.result_of(cap, "hangup") == (None, None), "an older result above a newer echo does not count"
 assert m.result_of("\n".join(["● Done.", "", R, "❯ /voice call", R]), "call") == (None, None)
+# an earlier identical command and its result still on screen: not taken for the new one
+old = ["❯ /voice mute", "  ⎿  Muted the microphone.", "❯ /voice unmute", "  ⎿  Unmuted the microphone."]
+before = m.echo_count("\n".join(old + idle), "mute")
+assert before == 1
+assert m.result_of("\n".join(old + idle), "mute", before) == (None, None), "stale result taken"
+new = old + ["❯ /voice mute", "  ⎿  Muted the microphone."]
+assert m.result_of("\n".join(new + idle), "mute", before) == (True, "Muted the microphone.")
 assert m.result_of("\n".join(["❯ /voice unmute", "  ⎿  Unmuted the microphone."] + idle), "unmute")[0] is True
 # precheck
 on = {"active": True, "muted": False, "line": "✔ Call · listening"}
@@ -267,6 +274,15 @@ check "detached call -> rc 0" "0" "$rc"
 case "$out" in *"End your turn now."*) ok "detached: tells the agent to end the turn" 0 ;; *) ok "detached end turn ($out)" 1 ;; esac
 for _ in $(seq 1 50); do grep -q '"status": "done"' "$MARK" 2>/dev/null && break; sleep 0.2; done
 grep -q '"status": "done"' "$MARK"; ok "detached: marker done" "$?"
+
+# --- the call ended while the worker waited: re-checked before typing, nothing typed ----
+reset "$TMP/incall.txt"
+out="$(H hangup --owner-order --delay 1.5)"; rc=$?
+check "detached hangup -> rc 0" "0" "$rc"
+echo "$TMP/idle.txt" > "$FAKE_STATE"
+for _ in $(seq 1 50); do grep -q '"status": "skipped"' "$MARK" 2>/dev/null && break; sleep 0.2; done
+grep -q '"status": "skipped"' "$MARK"; ok "call ended meanwhile: marker skipped" "$?"
+check "call ended meanwhile: no keys" "0" "$(keys)"
 
 # --- unknown --session: refused, nothing typed ------------------------------------------
 reset "$TMP/idle.txt"
