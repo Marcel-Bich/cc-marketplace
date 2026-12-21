@@ -912,6 +912,8 @@ ok("243 line: broken, never a request", "last public MCP request none recorded" 
 # audit 6: the state is written only when a time moved by more than a minute or the count changed
 log_keep, logged = rb.log, []
 rb.log = logged.append   # the first timeout is logged once (stderr would mix into this output)
+ntfy_keep, pushed = rb.ntfy, []
+rb.ntfy = lambda title, body: pushed.append((title, body))
 pp = rb.PublicPath(os.path.join(d, "unit-public-path.json"))
 pp.request()
 ok("243 first request marks the state", pp.dirty)
@@ -931,7 +933,98 @@ ok("243 the reset marks it", pp.dirty and "fails" not in pp.d)
 pp.flush()
 ok("243 written state", rb.read_json(pp.path).get("last_request", 0) > now - 5
    and "fails" not in rb.read_json(pp.path))
-ok("243 the first timeout logged once", len(logged) == 1 and "timed out after the ClientHello" in logged[0])
+ok("243 the first timeout logged once", len([x for x in logged if "timed out after the ClientHello" in x]) == 1)
+# #296: inbound timeouts (no ClientHello arrived) count separately, one ntfy on BROKEN and
+# one on recovery, rate-limited
+del pushed[:]
+del logged[:]
+pp = rb.PublicPath(os.path.join(d, "unit-public-path-296.json"))
+pp.hs_timeout(inbound=True)
+ok("296 inbound counted", pp.d.get("fails") == 1 and pp.d.get("inbound") == 1)
+ok("296 inbound logged as such", len(logged) == 1 and "no TLS ClientHello" in logged[0])
+ok("296 inbound log hedges the cause", "most likely lost between the Funnel relay and this "
+   "host (path MTU or packet loss)" in logged[0] and "on the way in" not in logged[0])
+ok("296 one timeout: no push", pushed == [])
+pp.hs_timeout()
+ok("296 mixed kinds", pp.d.get("fails") == 2 and pp.d.get("inbound") == 1)
+ok("296 the first of the other kind logged too", len(logged) == 2 and "after the ClientHello" in logged[1])
+ok("296 broken: one push", [t for t, _ in pushed] == ["credo bridge: public path broken"]
+   and "1 inbound" in pushed[0][1])
+pp.hs_timeout(inbound=True)
+ok("296 still broken: no second push", len(pushed) == 1 and pp.d.get("inbound") == 2)
+L296 = L(dict(pp.d, last_request=now - 60))
+ok("296 line names the inbound count", L296.startswith("public path: BROKEN - 3 TLS handshakes "
+   "timed out since ") and " (2 inbound: the ClientHello never arrived), last public MCP" in L296)
+ok("296 line without inbound has no inbound part", "inbound" not in L({"fails": 2, "first_fail": now - 9}))
+ok("296 line: inbound never above the count", "(2 inbound" in L({"fails": 2, "inbound": 5, "first_fail": now - 9}))
+pp.hs_ok()
+ok("296 recovery push", [t for t, _ in pushed][-1] == "credo bridge: public path recovered"
+   and "inbound" not in pp.d and "fails" not in pp.d and "alerted" not in pp.d)
+pp.hs_timeout(inbound=True)
+pp.hs_timeout(inbound=True)
+pp.hs_ok()
+ok("296 broken again within the gap: no push, no recovery push", len(pushed) == 2)
+pp.flush()
+pp2 = rb.PublicPath(pp.path)
+ok("296 the last push time survives a restart", pp2.d.get("last_alert", 0) > now - 5)
+pp2.d["last_alert"] = now - rb.PUBLIC_PATH_ALERT_GAP - 1
+pp2.hs_timeout()
+pp2.hs_timeout()
+ok("296 after the gap: a push again", len(pushed) == 3 and pushed[-1][0] == "credo bridge: public path broken")
+# #296 audit: a streak expires when the previous timeout is older than the streak window, so
+# two single stalls hours apart never reach BROKEN; within the window they still do
+del pushed[:]
+ps = rb.PublicPath(os.path.join(d, "unit-public-path-296-window.json"))
+ps.hs_timeout(inbound=True)
+ps.d["first_fail"] = ps.d["last_fail"] = now - 7200
+ps.hs_timeout(inbound=True)
+ok("296 two timeouts 2 h apart: a new streak, no push", pushed == []
+   and ps.d.get("fails") == 1 and ps.d.get("inbound") == 1 and "alerted" not in ps.d
+   and ps.d.get("first_fail", 0) > now - 5)
+ok("296 two timeouts 2 h apart: not BROKEN", L(dict(ps.d)).startswith("public path: WARNING - 1 "))
+ps.flush()
+ps = rb.PublicPath(ps.path)
+ps.d["last_fail"] = now - rb.PUBLIC_PATH_STREAK_WINDOW - 60
+ps.hs_timeout()
+ok("296 the window survives a restart", pushed == [] and ps.d.get("fails") == 1
+   and "inbound" not in ps.d)
+ps.d["last_fail"] = now - rb.PUBLIC_PATH_STREAK_WINDOW + 60
+ps.hs_timeout()
+ok("296 two timeouts within the window: BROKEN and one push", ps.d.get("fails") == 2
+   and [t for t, _ in pushed] == ["credo bridge: public path broken"])
+rb.ntfy = ntfy_keep
+# #296: the handshake deadline: default 10 s, config key, env override, clamped
+env_keep = os.environ.pop("CREDO_REMOTE_BRIDGE_HS_DEADLINE", None)
+cfg({})
+ok("296 deadline default 10 s", rb.hs_deadline() == 10.0)
+cfg({"hs_deadline": 7})
+ok("296 deadline from the config", rb.hs_deadline() == 7.0)
+os.environ["CREDO_REMOTE_BRIDGE_HS_DEADLINE"] = "4"
+ok("296 env overrides the config", rb.hs_deadline() == 4.0)
+os.environ["CREDO_REMOTE_BRIDGE_HS_DEADLINE"] = "nan"
+ok("296 junk env falls back to the config", rb.hs_deadline() == 7.0)
+os.environ["CREDO_REMOTE_BRIDGE_HS_DEADLINE"] = "x"
+ok("296 junk env falls back to the config (not a number)", rb.hs_deadline() == 7.0)
+cfg({})
+ok("296 junk env without a config falls back to 10 s", rb.hs_deadline() == 10.0)
+del os.environ["CREDO_REMOTE_BRIDGE_HS_DEADLINE"]
+cfg({"hs_deadline": 9999})
+ok("296 deadline clamped", rb.hs_deadline() == 60.0)
+cfg({"hs_deadline": "x"})
+ok("296 junk config falls back", rb.hs_deadline() == 10.0)
+if env_keep is not None:
+    os.environ["CREDO_REMOTE_BRIDGE_HS_DEADLINE"] = env_keep
+cfg({})
+# #296: our own -32603 carries a ref that the log line repeats
+del logged[:]
+E = rb.mcp_internal_error({"id": 7, "method": "tools/call"}, ValueError("boom"))
+import re as _re
+m = _re.fullmatch(r"internal error \(ref ([0-9a-f]{8})\)", E.get("error", {}).get("message", ""))
+ok("296 internal error has a ref", E.get("id") == 7 and E["error"]["code"] == -32603 and m is not None)
+ok("296 the log line repeats the ref", m is not None and len(logged) == 1
+   and ("(ref %s)" % m.group(1)) in logged[0] and "mcp request failed" in logged[0])
+ok("296 refs differ", rb.mcp_internal_error({}, ValueError())["error"]["message"] != E["error"]["message"])
+ok("296 junk request id", rb.mcp_internal_error({"id": [1]}, ValueError()).get("id") is None)
 rb.log = log_keep
 # audit 7: resolver addresses, IPv6 too
 R = rb.resolver_addr
@@ -1229,7 +1322,24 @@ elif cmd == "stall":   # secs: send a real ClientHello, then never answer (the M
     s.sendall(outb.read())
     time.sleep(float(sys.argv[5]))
     print("done")
-elif cmd == "idle":    # secs: PROXY header only, no ClientHello (a scanner, not the MTU case)
+elif cmd == "close":   # PROXY header, then close at once (a scanner, #296: not counted)
+    s = socket.create_connection(("127.0.0.1", port), timeout=10)
+    s.sendall(v2(ip))
+    s.close()
+    print("done")
+elif cmd == "http":    # secs: PROXY header, then plain HTTP (a scanner, #296: not counted)
+    s = socket.create_connection(("127.0.0.1", port), timeout=10)
+    s.sendall(v2(ip) + b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+    time.sleep(float(sys.argv[5]))
+    print("done")
+elif cmd == "late":    # secs: PROXY header, ClientHello only after secs, then GET (#296)
+    s = socket.create_connection(("127.0.0.1", port), timeout=30)
+    s.sendall(v2(ip))
+    time.sleep(float(sys.argv[5]))
+    ctx = ssl.create_default_context(cafile=ca)
+    ctx.check_hostname = False
+    safe(lambda: status(ctx.wrap_socket(s), "GET", "/.well-known/oauth-protected-resource"))
+elif cmd == "idle":    # secs: PROXY header only, no ClientHello (#296: inbound loss, counted)
     s = socket.create_connection(("127.0.0.1", port), timeout=10)
     s.sendall(v2(ip))
     time.sleep(float(sys.argv[5]))
@@ -1254,7 +1364,7 @@ mkdir -p "$TMP/state3"
 CREDO_REMOTE_BRIDGE_DIR="$TMP/state3" python3 "$BRIDGE" import-state "$TMP/proto2.json" >/dev/null
 CREDO_REMOTE_BRIDGE_DIR="$TMP/state3" CREDO_REMOTE_BRIDGE_CERT="$C/server.crt" \
 CREDO_REMOTE_BRIDGE_KEY="$C/server.key" CREDO_REMOTE_BRIDGE_CLIENT_CA="$C/test-ca.crt" \
-CREDO_REMOTE_BRIDGE_RATE=5 CREDO_REMOTE_BRIDGE_POOL_UNVERIFIED=4 CREDO_REMOTE_BRIDGE_MAX_PER_ADDR=2 \
+CREDO_REMOTE_BRIDGE_HS_DEADLINE=3 CREDO_REMOTE_BRIDGE_RATE=5 CREDO_REMOTE_BRIDGE_POOL_UNVERIFIED=4 CREDO_REMOTE_BRIDGE_MAX_PER_ADDR=2 \
 CREDO_REMOTE_BRIDGE_REQ_DEADLINE=3 CREDO_REMOTE_BRIDGE_REQ_DEADLINE_VERIFIED=2 \
 CREDO_REMOTE_BRIDGE_CONFIG_JSON='{"mtls_token": true}' \
     python3 "$BRIDGE" serve --port "$PORT3" --base-url "$BASE" 2>"$TMP/server3.log" &
@@ -1286,9 +1396,11 @@ check "slow sender cut off by the deadline" 1 "$([ "$SL" != "not cut off" ] && [
 
 # --- #243: public (Funnel) path health on server 3 ------------------------------------------------
 # the verified ping above was a public MCP request; now two public handshakes stall after the
-# ClientHello (counted), one from a tailnet address and one idle connection do not count
+# ClientHello (counted) and one public connection stalls without a ClientHello (#296: inbound,
+# counted); a tailnet address, one TLS byte, an early close and plain HTTP do not count
 ST243() { CREDO_REMOTE_BRIDGE_DIR="$TMP/state3" python3 "$BRIDGE" status 2>&1 | grep '^public path:'; }
 has "243 status: ok after a public request" "public path: ok - last public MCP request" "$(ST243)"
+: > "$NTFY_LOG"
 python3 "$P" stall "$PORT3" 198.51.100.20 "$CA" 4 >/dev/null &
 S1=$!
 python3 "$P" stall "$PORT3" 198.51.100.21 "$CA" 4 >/dev/null &
@@ -1299,10 +1411,18 @@ python3 "$P" idle "$PORT3" 198.51.100.22 "$CA" 4 >/dev/null &
 S4P=$!
 python3 "$P" onebyte "$PORT3" 198.51.100.23 "$CA" 4 >/dev/null &
 S5P=$!
-wait "$S1" "$S2" "$S3" "$S4P" "$S5P"
+python3 "$P" close "$PORT3" 198.51.100.24 "$CA" >/dev/null &
+S6P=$!
+python3 "$P" http "$PORT3" 198.51.100.25 "$CA" 4 >/dev/null &
+S7P=$!
+wait "$S1" "$S2" "$S3" "$S4P" "$S5P" "$S6P" "$S7P"
 sleep 2.5   # the daemon writes the state at most every 2 s
 L243="$(ST243)"
-has "243 status: broken after public handshake timeouts" "public path: BROKEN - 2 TLS handshakes timed out since " "$L243"
+has "243 status: broken after public handshake timeouts" "public path: BROKEN - 3 TLS handshakes timed out since " "$L243"
+has "296 status: the inbound count separately" " (1 inbound: the ClientHello never arrived), last public MCP request " "$L243"
+has "296 the first inbound timeout is logged" "public path: a connection from the internet sent no TLS ClientHello" "$(cat "$TMP/server3.log" "$TMP/state3/bridge.log" 2>/dev/null)"
+has "296 the inbound drop names the deadline" "connection dropped: no TLS ClientHello within the handshake deadline" "$(cat "$TMP/server3.log" "$TMP/state3/bridge.log" 2>/dev/null)"
+check "296 one push when the public path turns BROKEN" 1 "$(grep -c '^credo bridge: public path broken$' "$NTFY_LOG")"
 has "243 status: names the last public request" ", last public MCP request " "$L243"
 has "243 status: points at the MTU troubleshooting" "see peer-remote.md Troubleshooting (MTU), run funnel-check" "$L243"
 check "243 state file 0600" 600 "$(stat -c %a "$TMP/state3/public-path.json")"
@@ -1311,6 +1431,21 @@ has "243 the first timeout is logged once" "public path: a TLS handshake from th
 check "243 a public handshake that works clears it" 200 "$(python3 "$P" get "$PORT3" 203.0.113.30 "$CA" /.well-known/oauth-protected-resource)"
 sleep 2.5
 has "243 status: ok again" "public path: ok - last public MCP request" "$(ST243)"
+check "296 one push when it recovers" 1 "$(grep -c '^credo bridge: public path recovered$' "$NTFY_LOG")"
+
+# --- #296: the default handshake deadline (10 s) lets a ClientHello that arrives after 4 s in --
+PORT6="$(free_port)"
+mkdir -p "$TMP/state6"
+CREDO_REMOTE_BRIDGE_DIR="$TMP/state6" CREDO_REMOTE_BRIDGE_CERT="$C/server.crt" \
+CREDO_REMOTE_BRIDGE_KEY="$C/server.key" CREDO_REMOTE_BRIDGE_CLIENT_CA="$C/test-ca.crt" \
+CREDO_REMOTE_BRIDGE_CONFIG_JSON='{}' \
+    python3 "$BRIDGE" serve --port "$PORT6" --base-url "$BASE" 2>"$TMP/server6.log" &
+PIDS="$PIDS $!"
+for _ in $(seq 1 50); do [ -f "$TMP/state6/bridge.pid" ] && break; sleep 0.1; done
+sleep 0.3
+check "296 a ClientHello after 4 s still completes (default deadline)" 200 "$(python3 "$P" late "$PORT6" 203.0.113.40 "$CA" 4)"
+sleep 2.5   # the daemon writes the state at most every 2 s
+has "296 the late ClientHello is no timeout" "public path: ok - TLS handshakes from the internet succeed" "$(CREDO_REMOTE_BRIDGE_DIR="$TMP/state6" python3 "$BRIDGE" status 2>&1 | grep '^public path:')"
 
 # --- #243: funnel-check (public path self-test) ---------------------------------------------------
 mkleaf funnel test-ca "DNS:box-1.example.ts.net,IP:127.0.0.1"
@@ -1850,6 +1985,9 @@ has "289 stamp rule pointer" "sign-setup --agent Robin" "$O289"
 has "289 autonomous wording" "always your own requests" "$O289"
 hasnt "289 autonomous: no own-request prefix" "[own request]" "$O289"
 has "289 recognition sentence" 'call rename with "Robin"' "$O289"
+has "296 setup: a -32603 without ref is a connection failure" 'WITHOUT "(ref ...)" is a connection failure between ChatGPT and the bridge' "$O289"
+has "296 setup: retry, then the exact minute" "retry after 30-60 seconds, then report the exact minute" "$O289"
+has "296 setup: a ref comes from the bridge" 'An error WITH "(ref <id>)" comes from the bridge itself' "$O289"
 has "289 acceptance test session to agent" 'post --to Robin "ping <unique>"' "$O289"
 has "289 acceptance test agent to session" "Agent -> session" "$O289"
 has "289 persistent instructions url" "https://chatgpt.com/settings/personalization?instructions=dot" "$O289"

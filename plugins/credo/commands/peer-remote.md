@@ -602,7 +602,8 @@ and aliases").
   connections with a verified OpenAI certificate. What is guaranteed: a verified OpenAI
   connection has its own pool (32) and rate budget that anonymous traffic never uses, and
   after its handshake it never waits behind other traffic. Every connection's handshake
-  (PROXY header plus TLS) is bounded: 3 s, at most 4 per address, at most 256 at once - when
+  (PROXY header plus TLS) is bounded: 10 s (`hs_deadline`; room for TCP to retransmit a
+  lost ClientHello), at most 4 per address, at most 256 at once - when
   full, the oldest handshake is dropped instead of the new one, so a flood has to replace
   all 256 within one handshake time (thousands of new connections per second) to delay the
   agent. Unverified connections: at most 2 per address, 64 in total, an absolute deadline
@@ -651,8 +652,13 @@ steps and the paste text the script prints in English.
 - `status` (default): `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/credo-remote-bridge.py" status`.
   Its `public path:` line says whether the internet path through Funnel works: `ok` with
   the last public MCP request, or `WARNING` / `BROKEN` with the TLS handshakes from the
-  internet that timed out after the ClientHello since the last one that worked (see
-  "Troubleshooting"). `status --probe` also runs `funnel-check`. Only when the MTU check
+  internet that timed out since the last one that worked (see "Troubleshooting"): after
+  the ClientHello, or before it, shown separately as `(N inbound: the ClientHello never
+  arrived)` - a public connection that sends not one byte after the PROXY header until the
+  handshake deadline (`hs_deadline`). A connection that closes early or sends something
+  else than TLS is a scanner and does not count. When the count reaches 2 (`BROKEN`), one
+  ntfy push goes out (at most one per hour), and one more when a public handshake works
+  again. `status --probe` also runs `funnel-check`. Only when the MTU check
   (see `start`) finds a problem, `status` adds an `mtu: WARNING` line with the fix lines.
   Its `modules:` line is `ok`, or `MISSING <files>` when a credo module the bridge imports
   is missing or not importable (an incomplete scripts copy: copy the whole `credo/` folder).
@@ -696,8 +702,10 @@ steps and the paste text the script prints in English.
   comments on that agent's own wake PR; the comment is only a signal), B the exact task text
   of that automation, C the persistent-instruction points (standing instruction of
   `info --agent`, stamp rule of `sign-setup`, own-request prefix or the `as_owner: false`
-  wording, how the conversation is recognised) and D an acceptance test (a fresh unique ping
-  each way, plus the mailbox path when one is linked). The task text fetches with
+  wording, how to read a `-32603` or timeout without `(ref ...)` (a connection failure:
+  retry after 30-60 s, then report the exact minute), how the conversation is recognised)
+  and D an acceptance test (a fresh unique ping each way, plus the mailbox path when one is
+  linked). The task text fetches with
   `wait_replies` without cursor, session or filter, short timeout; with a linked mailbox it
   fetches BOTH connectors on every run (an empty fetch on one says nothing about the other:
   mailbox items for the agent are forwarded to the pc only while the pc syncs, so while it
@@ -1188,6 +1196,29 @@ reached), `bridge.log` shows `connection dropped: TLS handshake failed: TimeoutE
 `status` shows `public path: BROKEN - N TLS handshakes timed out since ...`. Over the
 tailnet the bridge answers at once, and a mailbox reached through DERP is not affected.
 
+Inbound variant:
+`status` adds `(N inbound: the ClientHello never arrived)` and `bridge.log` shows
+`connection dropped: no TLS ClientHello within the handshake deadline`. The PROXY header
+(a small packet) arrived, the ClientHello (the first full-size segment, about 1.8 KB with
+a post-quantum key share) did not. ChatGPT then reports `-32603 Internal error`,
+`request timed out` or `Connection failed`, and no request reaches the audit log. The
+segment was most likely lost between the Funnel relay and this host (path MTU or packet
+loss). Where exactly is not proven: the relay may pick the node by the server name in the
+ClientHello, so the loss can lie on the relay-to-node leg as well as on the local uplink.
+When both the pc bridge and a mailbox behind the same uplink show it in the same minutes,
+a shared network path is the likely cause, not the bridge. The handshake deadline
+(`hs_deadline`, 10 s) gives TCP room to retransmit a lost segment. A path that loses it
+every time needs a network fix; possible remedies are MSS clamping on the router (for
+example a PPPoE uplink with MTU 1492 and no clamping) or the fixes below on this host.
+
+Telling the errors apart:
+The bridge's own JSON-RPC `-32603` always reads `internal error (ref <8 hex>)`, and
+`bridge.log` has the same ref in `mcp request failed (ref ...)`. A `-32603` or timeout in
+ChatGPT WITHOUT a ref never came from the bridge: it is ChatGPT's wording for a connection
+that failed before the bridge could answer. `agent-setup` tells the agent to retry after
+30-60 seconds and then report the exact minute, which can be matched against the drop
+lines in `bridge.log`.
+
 Check:
 Run `funnel-check` (or `status --probe`). It connects through the public Funnel address
 like ChatGPT does; `TIMEOUT - TCP connected, but the TLS handshake got no answer` confirms
@@ -1231,7 +1262,9 @@ the default; or a list of session ids or full names - captions are not accepted,
 not unique), `name_fields` (`[harness, network, device, user, profile]`), `network` (empty
 = the LAN relay's network label), `rate_per_minute` (120, per client address),
 `idle_off_minutes` (0 = never switch off when idle), `proxy_protocol` (true; Funnel sends
-the PROXY v2 header), `probe_resolver` (`1.1.1.1`; the public DNS resolver `funnel-check`
+the PROXY v2 header), `hs_deadline` (10; seconds for the PROXY header plus the TLS
+handshake of a new connection, 0.5..60, env `CREDO_REMOTE_BRIDGE_HS_DEADLINE` wins),
+`probe_resolver` (`1.1.1.1`; the public DNS resolver `funnel-check`
 asks, empty = the system resolver only), `redirect_patterns` (empty = the ChatGPT callbacks), `mtls_token`
 (false; true requires the OpenAI client certificate on `/token`), `sign` (`all` = stamp
 every message once a stamp key exists, the default; `off`), `sign_ttl_hours` (2, 1..24),
