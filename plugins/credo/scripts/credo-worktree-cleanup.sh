@@ -12,7 +12,11 @@
 #     is not the base
 #   - its branch is merged into the base branch. The branch tip is an ancestor of it, or
 #     every commit of the branch is patch-equivalent in it (`git cherry` lists no "+", the
-#     case of a rebased branch)
+#     case of a rebased branch), or it was squash-merged (#298): every file the branch changed
+#     since its merge-base with the base (added, modified or deleted) has the same content or
+#     absence in the base tip, checked offline. Second signal: with `gh` installed and a GitHub
+#     remote, a merged pull request whose head is the branch at its current local tip (one
+#     `gh pr list --state merged` per run, bounded by timeout; any failure is no signal)
 #   - it has no changes, or only lossless .credo changes (see below). Changes are the entries
 #     of `git status --porcelain --untracked-files=all`: uncommitted changes to tracked files
 #     and untracked, non-ignored files. Ignored files (build caches, ...) go with it. An
@@ -59,10 +63,11 @@
 # multi-line reason cannot break parsing; control characters in a reason are shown as spaces.
 #
 # Removal uses `git worktree remove --force <path>` (git unlinks symlinks, it never
-# follows them, so link targets in the main checkout survive), then `git branch -d`
-# (never -D). A rebased branch is not an ancestor of the base, so `git branch -d` refuses
-# it. The branch is kept, and the report prints `owner_command=git branch -D <branch>` for
-# the owner to run; this script never force-deletes. Afterwards `git worktree prune` drops
+# follows them, so link targets in the main checkout survive), then `git branch -d`.
+# A rebased branch is not an ancestor of the base, so `git branch -d` refuses it. The branch
+# is kept, and the report prints `owner_command=git branch -D <branch>` for the owner to run.
+# A squash-merged branch (content or merged-PR proof above, checked again right before the
+# delete) is the only case this script force-deletes with `git branch -D`. Afterwards `git worktree prune` drops
 # admin entries of worktree directories that no longer exist. Nothing else is ever deleted.
 # A lossless worktree gets the same removal; right before it the lossless check and the live-process
 # check run again, so a worktree that changed, or got a process inside, since the first check is kept.
@@ -341,9 +346,46 @@ is_merged() { # branch -> 0 when merged
     fi
     local cherry
     cherry="$(git -C "$MAIN" cherry "refs/heads/$BASE" "refs/heads/$1" 2>/dev/null)" || return 1
-    if grep -q '^+' <<< "$cherry"; then return 1; fi
-    MERGED_HOW="rebased"
-    return 0
+    if ! grep -q '^+' <<< "$cherry"; then MERGED_HOW="rebased"; return 0; fi
+    if squash_merged "$1"; then MERGED_HOW="squash"; return 0; fi
+    if pr_merged "$1"; then MERGED_HOW="pr"; return 0; fi
+    return 1
+}
+
+# Squash merge (#298), offline: the branch changed files since its merge-base with the base, and
+# every one of them (added, modified or deleted; renames split into delete + add) has exactly the
+# same content (or absence) in the base tip. Then nothing the branch did is missing from the base.
+# A branch that changed a file the base does not have in that state is not merged, and a branch
+# whose changes cancel out (no file changed) proves nothing either.
+squash_merged() { # branch -> 0 when all content of the branch is in the base
+    local mb rc
+    mb="$(git -C "$MAIN" merge-base "refs/heads/$BASE" "refs/heads/$1" 2>/dev/null)" || return 1
+    if git -C "$MAIN" diff --quiet --no-renames --ignore-submodules=none --no-ext-diff --no-textconv "$mb" "refs/heads/$1" -- 2>/dev/null; then return 1; fi
+    git -C "$MAIN" diff --no-renames --ignore-submodules=none --no-ext-diff --name-only -z "$mb" "refs/heads/$1" -- 2>/dev/null \
+        | xargs -0 -r git -C "$MAIN" --literal-pathspecs diff --quiet --no-renames --ignore-submodules=none --no-ext-diff --no-textconv "refs/heads/$BASE" "refs/heads/$1" -- 2>/dev/null \
+        && rc=0 || rc=1
+    return "$rc"
+}
+
+# Second signal (#298): a GitHub pull request of the branch was merged INTO THE BASE at exactly the
+# local branch tip (gh pr list, read once per run, bounded by timeout). No gh, no GitHub remote, an error or a
+# timeout gives no signal. A tip that moved on after the merge does not match.
+GH_MERGED_LOADED=0
+GH_MERGED=""
+pr_merged() { # branch -> 0 when a merged PR has this branch at its current tip
+    if [ "$GH_MERGED_LOADED" -eq 0 ]; then
+        GH_MERGED_LOADED=1
+        if command -v gh >/dev/null 2>&1 && git -C "$MAIN" remote -v 2>/dev/null | grep -q 'github\.com[:/]'; then
+            local to=()
+            if command -v timeout >/dev/null 2>&1; then to=(timeout 15); fi
+            GH_MERGED="$(cd "$MAIN" && GH_PROMPT_DISABLED=1 ${to[@]+"${to[@]}"} gh pr list --state merged --limit 500 \
+                --json headRefName,headRefOid,baseRefName --jq '.[] | .headRefName + " " + .headRefOid + " " + .baseRefName' </dev/null 2>/dev/null)" || GH_MERGED=""
+        fi
+    fi
+    [ -n "$GH_MERGED" ] || return 1
+    local tip
+    tip="$(git -C "$MAIN" rev-parse --verify -q "refs/heads/$1" 2>/dev/null)" || return 1
+    grep -qxF -- "$1 $tip $BASE" <<< "$GH_MERGED"
 }
 
 # --- change classification (#141) -------------------------------------------------
@@ -589,11 +631,12 @@ evaluate() { # path branch locked prunable lock-reason
         fi
     fi
     if [ "$(own_commit_entries "$branch")" -gt 0 ]; then
-        if [ "$MERGED_HOW" = "rebased" ]; then
-            add "$cand" "$path" "$branch" "merged into $BASE (patch-equivalent after rebase), $tail"
-        else
-            add "$cand" "$path" "$branch" "merged into $BASE, $tail"
-        fi
+        case "$MERGED_HOW" in
+            rebased) add "$cand" "$path" "$branch" "merged into $BASE (patch-equivalent after rebase), $tail" ;;
+            squash) add "$cand" "$path" "$branch" "merged into $BASE (squash merge: every file the branch changed matches $BASE), $tail" ;;
+            pr) add "$cand" "$path" "$branch" "merged into $BASE (merged pull request on GitHub, same tip), $tail" ;;
+            *) add "$cand" "$path" "$branch" "merged into $BASE, $tail" ;;
+        esac
         return
     fi
     # No commit of its own, so it may be the fresh worktree of an agent that has not committed
@@ -664,7 +707,11 @@ if [ "$DRY" -eq 0 ]; then
                 continue ;;
         esac
         if err="$(git -C "$MAIN" worktree remove --force -- "$path" 2>&1)"; then
-            if git -C "$MAIN" branch -d -- "$branch" >/dev/null 2>&1; then
+            # git branch -d refuses a squash-merged branch (its tip is no ancestor). -D only for a
+            # branch proven merged by content or by a merged PR at its tip, checked again here.
+            del=-d
+            if is_merged "$branch" && { [ "$MERGED_HOW" = "squash" ] || [ "$MERGED_HOW" = "pr" ]; }; then del=-D; fi
+            if git -C "$MAIN" branch "$del" -- "$branch" >/dev/null 2>&1; then
                 RESULTS[$i]="removed$sfx$SEP$path$SEP$branch$SEP$reason${SEP}branch_deleted"
             else
                 RESULTS[$i]="removed$sfx$SEP$path$SEP$branch$SEP$reason${SEP}branch_kept"
