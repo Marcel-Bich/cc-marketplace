@@ -18,6 +18,8 @@
 # setting "clean up merged worktrees automatically" (DOGMA-PERMISSIONS, stable id 36ch) is [x];
 # with [?] or no setting it is listed as a candidate, with [ ] it is kept. --allow-lossless is
 # the one-off approval of an owner answer and does not override [ ].
+# Squash-merged (#298): content in main, or a merged GitHub PR at the same tip (gh stubbed), removes
+# the worktree and force-deletes the branch; an extra unmerged commit, a dirty tree or a moved tip keeps it.
 # Usage: bash test-worktree-cleanup.sh
 
 set -uo pipefail
@@ -808,6 +810,58 @@ contains "control: empty .credo file is lossless" "candidate $W19/nulok branch=w
 contains "NUL byte in the worktree file: owner asked" "kept $W19/nulw branch=wt/nulw reason=uncommitted changes to tracked files (ask owner)" "$out"
 contains "NUL byte in the main file: owner asked" "kept $W19/nulm branch=wt/nulm reason=uncommitted changes to tracked files (ask owner)" "$out"
 contains "NUL byte in the index: owner asked" "kept $W19/nuls branch=wt/nuls reason=uncommitted changes to tracked files (ask owner)" "$out"
+
+# ---------- squash-merged branches (#298) ----------
+# A squash merge puts the branch content on main as one new commit: the tip is no ancestor and,
+# with two commits on the branch, `git cherry` finds no patch-equivalent either. The content
+# check (every file the branch changed matches main) proves it merged; then the worktree and the
+# branch go (git branch -D, only after that proof). A GitHub PR merged at the same tip is a
+# second signal (gh stubbed via PATH, no network).
+RSQ="$TMP/repo-squash"
+WSQ="$TMP/repo-squash-worktrees"
+mkdir -p "$RSQ"
+git -C "$RSQ" init -q -b main
+echo base > "$RSQ/f"; git -C "$RSQ" add f; git -C "$RSQ" commit -q -m init
+git -C "$RSQ" remote add origin https://github.com/acme/demo.git
+squash_branch() { # name -> branch with two commits, squash-merged into main after main moved on
+    git -C "$RSQ" worktree add -q -b "wt/$1" "$WSQ/$1"
+    commit_in "$WSQ/$1" "$1.txt" one
+    commit_in "$WSQ/$1" "$1.txt" two
+    echo "advance $1" > "$RSQ/adv-$1.txt"; git -C "$RSQ" add "adv-$1.txt"; git -C "$RSQ" commit -q -m "advance $1"
+    git -C "$RSQ" merge -q --squash "wt/$1" >/dev/null
+    git -C "$RSQ" commit -q -m "squash $1"
+}
+squash_branch sq
+squash_branch sqx; commit_in "$WSQ/sqx" extra.txt unmerged      # an extra commit main lacks
+squash_branch sqd; echo changed >> "$WSQ/sqd/sqd.txt"           # dirty worktree
+squash_branch prb; echo later > "$RSQ/prb.txt"; git -C "$RSQ" commit -q -am "main edits prb.txt"
+squash_branch prx; echo later > "$RSQ/prx.txt"; git -C "$RSQ" commit -q -am "main edits prx.txt"
+commit_in "$WSQ/prx" more.txt pushed-after-merge                # tip moved on after the PR merged
+git -C "$RSQ" worktree add -q -b wt/reg "$WSQ/reg"
+commit_in "$WSQ/reg" reg.txt r
+git -C "$RSQ" merge -q --no-ff -m "merge reg" wt/reg
+GHSTUB="$TMP/stub-gh"; mkdir -p "$GHSTUB"
+printf '#!/bin/sh\ncat "%s/gh-out" 2>/dev/null\n' "$TMP" > "$GHSTUB/gh"; chmod +x "$GHSTUB/gh"
+GHFAIL="$TMP/stub-ghfail"; mkdir -p "$GHFAIL"
+printf '#!/bin/sh\nexit 1\n' > "$GHFAIL/gh"; chmod +x "$GHFAIL/gh"
+{ echo "wt/prb $(git -C "$RSQ" rev-parse wt/prb)"; echo "wt/prx $(git -C "$RSQ" rev-parse wt/prx~1)"; } > "$TMP/gh-out"
+out="$(env -u BASH_ENV PATH="$GHFAIL:$PATH" "$SUT" --dry-run "$RSQ")"
+contains "squash: candidate by content" "candidate $WSQ/sq branch=wt/sq reason=merged into main (squash merge: every file the branch changed matches main), clean" "$out"
+contains "squash plus an extra commit kept" "kept $WSQ/sqx branch=wt/sqx reason=not merged into main" "$out"
+contains "squash but dirty: owner asked" "kept $WSQ/sqd branch=wt/sqd reason=uncommitted changes to tracked files (ask owner)" "$out"
+contains "gh fails: no signal, prb kept" "kept $WSQ/prb branch=wt/prb reason=not merged into main" "$out"
+contains "regular merge unchanged" "candidate $WSQ/reg branch=wt/reg reason=merged into main, clean" "$out"
+out="$(env -u BASH_ENV PATH="$GHSTUB:$PATH" "$SUT" "$RSQ")"
+contains "squash removed" "removed $WSQ/sq branch=wt/sq reason=merged into main (squash merge" "$out"
+contains "squash branch deleted" "branch_deleted=wt/sq" "$out"
+check "squash dir and branch gone" "no no" "$(exists "$WSQ/sq") $(ref_in "$RSQ" wt/sq)"
+contains "merged PR at the same tip removed" "removed $WSQ/prb branch=wt/prb reason=merged into main (merged pull request on GitHub, same tip), clean" "$out"
+check "PR branch deleted" "no no" "$(exists "$WSQ/prb") $(ref_in "$RSQ" wt/prb)"
+contains "PR merged at an older tip kept" "kept $WSQ/prx branch=wt/prx reason=not merged into main" "$out"
+check "extra commit and dirty kept with branches" "yes yes yes yes" "$(exists "$WSQ/sqx") $(ref_in "$RSQ" wt/sqx) $(exists "$WSQ/sqd") $(ref_in "$RSQ" wt/sqd)"
+contains "regular merge removed" "removed $WSQ/reg branch=wt/reg reason=merged into main, clean" "$out"
+contains "regular merge branch deleted" "branch_deleted=wt/reg" "$out"
+check "main clean after squash run" "" "$(git -C "$RSQ" status --porcelain)"
 
 # ---------- argument errors ----------
 "$SUT" --bogus >/dev/null 2>&1; check "bad arg exit 1" 1 "$?"

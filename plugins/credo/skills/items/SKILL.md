@@ -1104,7 +1104,10 @@ The helper reads the DOGMA-PERMISSIONS checkbox in the `### Hydra` subsection (v
 `credo-worktree-cleanup.sh [--dry-run] [--json]` removes ONLY worktrees whose branch is
 merged into the main branch (the branch checked out in the main worktree). The branch tip is
 an ancestor of it, or every commit of the branch is patch-equivalent in it (a rebased branch,
-found with `git cherry`). The worktree must also be free of changes, meaning no uncommitted changes to
+found with `git cherry`), or it was squash-merged: every file the branch changed since its merge-base
+has the same content (or absence) in the main branch, or (second signal, `gh` with a GitHub remote, one
+time-bounded `gh pr list --state merged` per run) a merged pull request has the branch at its current tip.
+Only such a squash-merged branch is force-deleted (`git branch -D`) after its worktree. The worktree must also be free of changes, meaning no uncommitted changes to
 tracked files, no untracked non-ignored files (`git status --porcelain` is empty, apart from the
 exceptions below), and no live
 process with its working directory inside it. Ignored files (caches, build output) go with it;
