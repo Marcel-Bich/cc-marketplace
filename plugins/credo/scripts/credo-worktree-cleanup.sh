@@ -360,15 +360,15 @@ is_merged() { # branch -> 0 when merged
 squash_merged() { # branch -> 0 when all content of the branch is in the base
     local mb rc
     mb="$(git -C "$MAIN" merge-base "refs/heads/$BASE" "refs/heads/$1" 2>/dev/null)" || return 1
-    if git -C "$MAIN" diff --quiet --no-renames "$mb" "refs/heads/$1" -- 2>/dev/null; then return 1; fi
-    git -C "$MAIN" diff --no-renames --name-only -z "$mb" "refs/heads/$1" -- 2>/dev/null \
-        | xargs -0 -r git -C "$MAIN" --literal-pathspecs diff --quiet --no-renames "refs/heads/$BASE" "refs/heads/$1" -- 2>/dev/null \
+    if git -C "$MAIN" diff --quiet --no-renames --ignore-submodules=none --no-ext-diff --no-textconv "$mb" "refs/heads/$1" -- 2>/dev/null; then return 1; fi
+    git -C "$MAIN" diff --no-renames --ignore-submodules=none --no-ext-diff --name-only -z "$mb" "refs/heads/$1" -- 2>/dev/null \
+        | xargs -0 -r git -C "$MAIN" --literal-pathspecs diff --quiet --no-renames --ignore-submodules=none --no-ext-diff --no-textconv "refs/heads/$BASE" "refs/heads/$1" -- 2>/dev/null \
         && rc=0 || rc=1
     return "$rc"
 }
 
-# Second signal (#298): a GitHub pull request of the branch was merged at exactly the local branch
-# tip (gh pr list, read once per run, bounded by timeout). No gh, no GitHub remote, an error or a
+# Second signal (#298): a GitHub pull request of the branch was merged INTO THE BASE at exactly the
+# local branch tip (gh pr list, read once per run, bounded by timeout). No gh, no GitHub remote, an error or a
 # timeout gives no signal. A tip that moved on after the merge does not match.
 GH_MERGED_LOADED=0
 GH_MERGED=""
@@ -379,13 +379,13 @@ pr_merged() { # branch -> 0 when a merged PR has this branch at its current tip
             local to=()
             if command -v timeout >/dev/null 2>&1; then to=(timeout 15); fi
             GH_MERGED="$(cd "$MAIN" && GH_PROMPT_DISABLED=1 ${to[@]+"${to[@]}"} gh pr list --state merged --limit 500 \
-                --json headRefName,headRefOid --jq '.[] | .headRefName + " " + .headRefOid' </dev/null 2>/dev/null)" || GH_MERGED=""
+                --json headRefName,headRefOid,baseRefName --jq '.[] | .headRefName + " " + .headRefOid + " " + .baseRefName' </dev/null 2>/dev/null)" || GH_MERGED=""
         fi
     fi
     [ -n "$GH_MERGED" ] || return 1
     local tip
     tip="$(git -C "$MAIN" rev-parse --verify -q "refs/heads/$1" 2>/dev/null)" || return 1
-    grep -qxF -- "$1 $tip" <<< "$GH_MERGED"
+    grep -qxF -- "$1 $tip $BASE" <<< "$GH_MERGED"
 }
 
 # --- change classification (#141) -------------------------------------------------
