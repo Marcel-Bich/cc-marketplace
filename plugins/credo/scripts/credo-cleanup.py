@@ -40,7 +40,8 @@ Usage (the session id comes from $CLAUDE_CODE_SESSION_ID):
                    [--project NAME]
   credo-cleanup.py report [--all] [--json]
   credo-cleanup.py purge [--dry-run] [--now] [--except <path>]...  done-gate: own temp entries
-  credo-cleanup.py item-close                                  list $TMPDIR entries (report only)
+  credo-cleanup.py item-close                                  list $TMPDIR and scratchpad entries
+                                                               and print the own-rm command (deletes nothing)
   credo-cleanup.py sweep                                       sessions that no longer run
   credo-cleanup.py worktrees [dir]                             merged removed, unmerged reported
   credo-cleanup.py caches                                      size caps from the local config
@@ -63,6 +64,7 @@ import glob
 import json
 import os
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -240,6 +242,21 @@ def own_worktree_output(p, st, entries, caller=""):
     return True, L.birth_time(top), None
 
 
+def copy_roots():
+    """Where the originals of copied files are looked for: the repository of the working
+    directory (its main checkout and the linked one) and the plugins of the active profile."""
+    roots = []
+    top, _ = L.git_top(os.path.realpath(os.getcwd()))
+    if top:
+        roots.append(top)
+        r = subprocess.run(["git", "-C", top, "worktree", "list", "--porcelain"], capture_output=True,
+                           text=True, errors="surrogateescape", timeout=10)
+        first = r.stdout.split("\n", 1)[0]
+        if first.startswith("worktree ") and first[9:] != top:
+            roots.append(first[9:])
+    return roots + [os.path.join(d, "plugins") for d in L.profile_dirs()]
+
+
 def check_target(raw, sid, entries, cfg, keep_items, caller=""):
     """Every check that decides whether raw may be removed without a prompt. The caller is the
     calling agent ("" = the main agent, an agent id = a subagent, None = unknown; see L.take_ticket)."""
@@ -348,7 +365,13 @@ def check_target(raw, sid, entries, cfg, keep_items, caller=""):
         return t
     t.since = since
     # the whole tree must be this session's work: born after the entry, never older content
-    reason, t.info = L.inspect_tree(p, st, since)
+    reason, t.info = L.inspect_tree(p, st, since, collect_old=session_bound and not L.NT)
+    if not reason and t.info.old:
+        # #306: copies with preserved times in the own temp dir go when each one has its original
+        orphan = L.copies_proven(t.info.old, copy_roots(), sid)
+        if orphan:
+            reason = "%s: %s, and no identical original was found" % (orphan, L.OLD_MTIME)
+        t.allowed, t.mtime_check = t.info.idents, False
     if reason:
         t.reason = reason
         return t
@@ -367,10 +390,13 @@ def check_target(raw, sid, entries, cfg, keep_items, caller=""):
 
 def auto_refusal(t, idle_s):
     """Checks against deleting something still in use, for every delete (explicit own-rm with a
-    2-minute idle time, purge and sweep with 30 minutes): no socket/fifo/device in the tree, no
+    2-minute idle time, purge and sweep with 30 minutes): no socket/fifo/device in the tree
+    (dead sockets in a session's own temp dir are fine, #306), no
     change anywhere in the tree within idle_s, no process with its cwd or an open file inside."""
     if t.info.special:
-        return "holds a socket, fifo or device (%s): may belong to a running process" % t.info.special
+        live = L.live_special(t.info) if L.in_session_area(t.p, session_id()) else t.info.special
+        if live:
+            return "holds a socket, fifo or device (%s): may belong to a running process" % live
     if time.time() - t.info.newest < idle_s:
         return "changed in the last %ds (deepest change counts): may be in use" % idle_s
     pid = L.held_open(t.p)
@@ -605,28 +631,43 @@ def purge(args):
 
 
 def item_close(args):
-    """Report only. Parallel subagents of the session share its TMPDIR, so closing one item may
-    not delete there; this lists the children that would qualify, and the sweep removes them once
-    the session no longer runs. One overall time budget; over it the rest is skipped and logged."""
+    """Deletes nothing: parallel subagents of the session share its TMPDIR and scratchpad, so only
+    the agent knows what is still needed. Lists their children with sizes and prints one ready
+    own-rm command for those that own-rm would take now (#306). One overall time budget; over it
+    the rest is skipped and logged."""
     sid = session_id()
     if not sid:
         return
-    stmp = L.session_tmp(sid)
-    if not L.private_dir(stmp):
-        return
     t_end = time.time() + L.ov("item_close_budget_s", ITEM_CLOSE_BUDGET_S)
-    try:
-        names = sorted(os.listdir(stmp))
-    except OSError:
-        return
-    for i, n in enumerate(names):
+    paths = []
+    for root in L.session_bound_roots(sid):
+        try:
+            paths += [os.path.join(root, n) for n in sorted(os.listdir(root))]
+        except OSError:
+            continue
+    entries, cfg, keep_items = L.load_ledger(sid), L.local_config(), load_keep()
+    ready, total = [], 0
+    for i, q in enumerate(paths):
         if time.time() > t_end:
-            L.log("item-close: time budget used up, %d entries not checked" % (len(names) - i))
-            out("skipped %d entries: time budget used up" % (len(names) - i))
-            return
-        q = os.path.join(stmp, n)
-        out("listed %s: session TMPDIR, removed by the sweep after the session ended (or own-rm it "
-            "by name)" % q)
+            L.log("item-close: time budget used up, %d entries not checked" % (len(paths) - i))
+            out("skipped %d entries: time budget used up" % (len(paths) - i))
+            break
+        t = check_target(q, sid, entries, cfg, keep_items)
+        if t.st is None:
+            continue
+        reason = t.reason or auto_refusal(t, L.ov("explicit_idle_s", EXPLICIT_IDLE_S))
+        size = L.dir_size(q, 5.0) if stat.S_ISDIR(t.st.st_mode) else t.st.st_size
+        if reason:
+            out("listed %s (%s): not removable now: %s" % (q, L.human_size(size), reason))
+            continue
+        ready.append(q)
+        total += size or 0
+        out("listed %s (%s)" % (q, L.human_size(size)))
+    if ready:
+        out("own temp dirs: %d entries, %s. Run this for what is no longer needed (drop the paths a "
+            "running subagent or an open item still uses):" % (len(ready), L.human_size(total)))
+        out("%s %s own-rm %s" % ("python" if L.NT else "python3", shlex.quote(os.path.abspath(__file__)),
+                                 " ".join(shlex.quote(q) for q in ready)))
 
 
 # --------------------------------------------------------------------------- sweep

@@ -1827,10 +1827,21 @@ mkdir -p "$ST/bt/result"; echo r > "$ST/bt/result/model.bin"
 o="$(helper purge --now --except "$ST/bt/result")"
 contains "except: parent of the result listed as excepted" "listed $ST/bt: excepted" "$o"
 
-# --- 11. item-close is report only (M1) ---------------------------------------------------------
+# --- 11. item-close deletes nothing and prints a ready own-rm command (M1, #306) ------------------
 mkdir "$ST/idle1"; echo z > "$ST/idle1/f"
+echo pad > "$PAD/it's pad.txt"
+mkdir "$ST/fifodir"; mkfifo "$ST/fifodir/ff"
 o="$(helper item-close)"
-contains "item-close lists" "listed $ST/idle1: session TMPDIR, removed by the sweep" "$o"
+contains "item-close lists with the size" "listed $ST/idle1 (2B)" "$o"
+contains "item-close: scratchpad entries too" "listed $PAD/it's pad.txt (4B)" "$o"
+contains "item-close: a refused entry with its reason" "listed $ST/fifodir (0B): not removable now: holds a socket, fifo or device" "$o"
+contains "item-close: the total" "own temp dirs: " "$o"
+cmdline="$(printf '%s\n' "$o" | tail -n 1)"
+contains "item-close: the command" "credo-cleanup.py own-rm " "$cmdline"
+contains "item-close: the command names the entry" " $ST/idle1" "$cmdline"
+check "item-close: the command leaves refused entries out" no "$(case "$cmdline" in *fifodir*) echo yes ;; *) echo no ;; esac)"
+check "item-close: the command is valid shell with literal paths" yes \
+    "$(eval "set -- $cmdline"; for a in "$@"; do [ "$a" = "$PAD/it's pad.txt" ] && echo yes; done)"
 check "item-close deletes nothing" yes "$(exists "$ST/idle1/f")"
 o="$(CREDO_TEST_OV_EXTRA='{"item_close_budget_s": -1}' helper item-close)"
 contains "item-close time budget" "time budget used up" "$o"
@@ -1845,10 +1856,67 @@ o="$(helper own-rm "$ST/extracted")"
 contains "mtime older than birth refused" "modification time older than its birth" "$o"
 mkdir -p "$ST/sockdir"
 # bind by a relative name inside the dir: a long TMPDIR would exceed the 108-byte socket path limit
-python3 -c 'import os,socket,sys; os.chdir(sys.argv[1]); s=socket.socket(socket.AF_UNIX); s.bind("daemon.sock")' "$ST/sockdir"
+cat > "$TMP/sock.py" <<'EOF'
+import os, socket, sys, time
+os.chdir(sys.argv[1])
+kind = socket.SOCK_DGRAM if "dgram" in sys.argv else socket.SOCK_STREAM
+s = socket.socket(socket.AF_UNIX, kind)
+s.bind(sys.argv[2])
+if "listen" in sys.argv:
+    s.listen(1)
+if "stay" in sys.argv:
+    os.chdir("/")          # only the socket itself is left as a trace
+    open(sys.argv[3], "w").close()
+    time.sleep(60)
+EOF
+python3 "$TMP/sock.py" "$ST/sockdir" daemon.sock
 check "socket fixture created" yes "$([ -S "$ST/sockdir/daemon.sock" ] && echo yes || echo no)"
+# #306: a live socket (listening, only bound, datagram) stays refused, a dead one is no obstacle
+for kind in listen bound dgram; do
+    python3 "$TMP/sock.py" "$ST/sockdir" "$kind.sock" "$TMP/ready-$kind" stay "$kind" &
+    SP=$!
+    for _ in $(seq 1 50); do [ -e "$TMP/ready-$kind" ] && break; sleep 0.1; done
+    o="$(helper own-rm "$ST/sockdir")"
+    contains "live socket ($kind) refused" "holds a socket, fifo or device ($ST/sockdir/$kind.sock)" "$o"
+    kill "$SP" 2>/dev/null; wait "$SP" 2>/dev/null
+done
+mkfifo "$ST/sockdir/pipe"
 o="$(helper own-rm "$ST/sockdir")"
-contains "explicit own-rm: socket inside refused" "socket, fifo or device" "$o"
+contains "a fifo next to dead sockets refused" "holds a socket, fifo or device ($ST/sockdir/pipe)" "$o"
+command rm -f "$ST/sockdir/pipe"
+o="$(CREDO_TEST_OV_EXTRA='{"explicit_idle_s": 120}' helper own-rm "$ST/sockdir")"
+contains "dead sockets: the idle time still counts" "changed in the last 120s" "$o"
+o="$(helper own-rm "$ST/sockdir")"
+contains "a folder with only dead sockets goes" "removed $ST/sockdir" "$o"
+check "dead socket folder is gone" no "$(exists "$ST/sockdir")"
+mkdir -p "$CTMP/$SB/theirs"
+python3 "$TMP/sock.py" "$CTMP/$SB/theirs" dead.sock
+o="$(helper own-rm "$CTMP/$SB/theirs")"
+contains "another session's dead socket folder refused" "refused $CTMP/$SB/theirs" "$o"
+check "another session's folder stays" yes "$(exists "$CTMP/$SB/theirs/dead.sock")"
+
+# #306: copies with preserved times go only when each one has its identical original
+REPO306="$FH/repo306"
+mkdir -p "$REPO306/sub"; git -C "$REPO306" init -q
+echo one > "$REPO306/a.txt"; echo two > "$REPO306/sub/b.txt"; : > "$REPO306/empty"
+touch -d '3 days ago' "$REPO306/a.txt" "$REPO306/sub/b.txt" "$REPO306/empty" "$REPO306/sub"
+cp -a "$REPO306" "$ST/copy306"
+o="$(cd "$TMP" && helper own-rm "$ST/copy306")"
+contains "copies: no originals known outside the repository" "no identical original was found" "$o"
+echo TWO > "$ST/copy306/sub/b.txt"; touch -d '3 days ago' "$ST/copy306/sub/b.txt"
+o="$(cd "$REPO306" && helper own-rm "$ST/copy306")"
+contains "copies: a changed file refuses the folder" "$ST/copy306/sub/b.txt: modification time older" "$o"
+check "copies: nothing was deleted" yes "$(exists "$ST/copy306/a.txt")"
+echo two > "$ST/copy306/sub/b.txt"; touch -d '3 days ago' "$ST/copy306/sub/b.txt"
+cp -a "$ST/copy306" "$ST/copy306b"
+echo only-here > "$ST/copy306b/c.txt"; touch -d '3 days ago' "$ST/copy306b/c.txt"; cp -a "$ST/copy306b/c.txt" "$ST/copy306/c.txt"
+o="$(cd "$REPO306" && helper own-rm "$ST/copy306b")"
+contains "copies: a twin in the own temp dir proves nothing" "c.txt: modification time older" "$o"
+command rm -f "$ST/copy306/c.txt"
+o="$(cd "$REPO306" && helper own-rm "$ST/copy306")"
+contains "copies: all originals exist, the folder goes" "removed $ST/copy306" "$o"
+check "copies: the originals stay" "one two" "$(echo "$(cat "$REPO306/a.txt")" "$(cat "$REPO306/sub/b.txt")")"
+command rm -rf "$ST/copy306b" "$ST/fifodir"
 mkdir -p "$ST/busy"
 ( cd "$ST/busy" && exec sleep 30 ) &
 BUSY=$!

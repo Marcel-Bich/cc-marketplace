@@ -701,9 +701,9 @@ case "$TARGET" in
 esac
 
 # --- session temp listing at item close (#174) -----------------------------------
-# Closing an item lists the entries of this session's own TMPDIR (credo-cleanup.py item-close,
-# report only: parallel subagents of the session share the dir, so nothing is deleted here; the
-# sweep removes it after the session ended). Never fails the move, never asks.
+# Closing an item lists the entries of this session's own TMPDIR and scratchpad with sizes and
+# prints one ready own-rm command (credo-cleanup.py item-close, #306). Nothing is deleted here:
+# parallel subagents share these dirs, the agent decides. Never fails the move, never asks.
 case "$TARGET" in
     done|verified|3_verified|archived)
         if [ -n "${CLAUDE_CODE_SESSION_ID:-}" ] && [ -f "$SCRIPT_DIR/credo-cleanup.py" ]; then

@@ -117,6 +117,7 @@ DEFAULT_TEXT = ("Check yourself against what we agreed: re-read the credo rules,
                 "drifted, fix it now and continue as agreed.")
 MODE_NAMES = ("active", "passive", "autonomous")
 ARM_TURNS = 10
+TEMP_NOTE_BYTES = 1 << 30   # own temp dirs from this size on are named in the reminder (#306)
 # autonomous mode with the keep-alive paused (owner present): turns only, this default when
 # reminder.paused is not set (reminder.paused.turns: 0 switches the paused reminder off)
 PAUSED_TURNS = 20
@@ -211,6 +212,22 @@ def reminder_prompt(raw_text):
     the configured text is empty)."""
     body = " ".join((raw_text or "").split())
     return "%s %s" % (MARKER, body or DEFAULT_TEXT)
+
+
+def temp_dirs_note(session):
+    """One sentence for the reminder when the session's own TMPDIR and scratchpad hold
+    TEMP_NOTE_BYTES or more (#306), else "". Never fails and never takes long."""
+    try:
+        import credo_cleanup_lib as cl
+        sizes = [(cl.dir_size(d, 5.0) or 0, d) for d in cl.session_bound_roots(session)]
+    except Exception:
+        return ""
+    total = sum(s for s, _ in sizes)
+    if total < TEMP_NOTE_BYTES:
+        return ""
+    return ("Your own temp dirs hold %s (%s): run credo-cleanup.py item-close and remove what is no "
+            "longer needed with the own-rm command it prints."
+            % (cl.human_size(total), ", ".join("%s %s" % (d, cl.human_size(s)) for s, d in sizes if s)))
 
 
 def is_user_turn(prompt):
@@ -536,6 +553,7 @@ def attempt(pane, plan, text, mode, trig):
     holds text is skipped at once: it is neither waited for nor touched. Afterwards the
     reference point (time and turn) moves to now, also for a skipped try."""
     status, sent, notice = "waiting", True, False
+    big_dirs = temp_dirs_note(plan.get("session_id") or "")
     try:
         # the pane typing lock (shared with self-compact, self-reload, self-restart and
         # owner-type) is held from the last empty check through the burst and its Enter
@@ -544,7 +562,7 @@ def attempt(pane, plan, text, mode, trig):
                 return
             # the first reminder that is actually sent in a session also names the switch
             notice = not read_state(plan["state"]).get("notice_sent")
-            wk.send_whole(pane, "%s %s" % (text, NOTICE) if notice else text)
+            wk.send_whole(pane, " ".join(x for x in (text, big_dirs, NOTICE if notice else "") if x))
         log("reminder sent")
     except wk.Woken:
         log("reminder skipped: the input field holds text, left as it is")
