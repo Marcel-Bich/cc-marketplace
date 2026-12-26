@@ -1267,15 +1267,16 @@ restarts, it gets a new namespace, and `bridge` stays in the old one, where only
 left. `tailscale serve` then forwards to a port nobody listens on.
 
 What happens on its own:
-The mailbox notices that it has only `lo` while the sidecar answers on its socket. After
-`netns_exit_seconds` (60) it logs `the network namespace is orphaned` and exits, and docker
+The mailbox notices that it has only `lo` while the sidecar answers on its socket. Once the
+sidecar has run for `netns_exit_seconds` (60) without another restart, it logs `the network namespace is orphaned` and exits, and docker
 (`restart: unless-stopped`) starts it in the current namespace. On the pc one ntfy push
 goes out when no sync worked for `fed_alert_minutes` (30), at most one per hour, and one
 more when the mailbox is back. Time in which the pc was suspended does not count.
 
 By hand (older credo on the mailbox, or `ts` itself keeps restarting):
 Run `docker compose restart bridge` in the mailbox folder on the device. When `ts` restarts
-in a loop, read `docker compose logs ts` first.
+in a loop, read `docker compose logs ts` first; the bridge waits until `ts` stays up. When
+`docker compose ps -a` shows `bridge` as exited, run `docker compose up -d bridge`.
 
 ## Config (`remote.bridge.*`, global or profile config; a project config is ignored)
 

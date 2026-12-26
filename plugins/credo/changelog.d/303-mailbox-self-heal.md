@@ -11,7 +11,8 @@ bump: minor
 
 - Mailbox: after a restart of the Tailscale sidecar the bridge container stayed in the old network
   namespace and answered nothing (HTTP 502, `-32603` in ChatGPT) until somebody restarted it. It now
-  notices this and exits, so docker starts it in the current namespace (`netns_exit_seconds`,
-  default 60).
+  notices this and exits once the sidecar runs stably again, so docker starts it in the current
+  namespace (`netns_exit_seconds`, default 60).
 - Remote bridge: a failed state write (full disk) no longer ends the sync with the mailbox until the
-  daemon is restarted, and a message taken over in that moment is still delivered.
+  daemon is restarted. The sync pauses until the state can be written, and the mailbox keeps the
+  messages until then.

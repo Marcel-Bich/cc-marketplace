@@ -7675,14 +7675,22 @@ def netns_loop(srv):
     Tailscale sidecar. When the sidecar restarts it gets a new one, and this process stays
     behind in the old one, which only has lo: nothing reaches it any more. Then exit, so
     docker (restart: unless-stopped) starts the container in the current namespace. Only
-    after NETNS_EXIT_SECONDS without a break in which the sidecar also answers on its socket:
-    while it is down there is no namespace to join and a restart would fail."""
+    after NETNS_EXIT_SECONDS without a break in which the sidecar also answers on the same
+    socket (a restarted one makes a new file): while it is down there is no namespace to join,
+    the restart would fail, and docker does not try again."""
     limit = cfg_int("netns_exit_seconds", NETNS_EXIT_SECONDS, 0, 86400)
     step = max(0.2, min(10.0, limit / 6.0))
     if limit <= 0 or not ts_socket():
         return
-    since = None
+    since = seen = None
     while not srv.bridge.stop.wait(step):
+        try:
+            st = os.stat(ts_socket())
+            sock = st.st_dev, st.st_ino, st.st_ctime_ns
+        except OSError:
+            sock = None
+        if sock != seen:
+            since, seen = None, sock
         names = net_interfaces()
         orphaned = names is not None and not [n for n in names if n != "lo"] \
             and localapi("/localapi/v0/status", 10)[0] == 200
@@ -8524,19 +8532,20 @@ class PcFed(object):
     def _save(self):
         while len(self.post_meta) > FED_POSTS_KEEP:
             self.post_meta.pop(next(iter(self.post_meta)))
-        # #303: a failed write (disk full) never ends a sync thread or loses a message that
-        # was just taken over; the state in memory stays valid and the next save writes it
+        # #303: a failed write (disk full) never ends a sync thread. True when written; until
+        # then exchange_once starts no sync and apply takes over no message
         try:
             self._write()
         except OSError as exc:
             if not self.save_failed:
-                log("federation: state not written (%s); going on with the state in memory"
+                log("federation: state not written (%s); no sync until it can be written"
                     % exc_label(exc))
             self.save_failed = True
-            return
+            return False
         if self.save_failed:
             log("federation: state written again")
             self.save_failed = False
+        return True
 
     def _write(self):
         write_json(sp("fed-pc.json"), {
@@ -8603,6 +8612,7 @@ class PcFed(object):
             if url != self.url:
                 self.url, self.epoch, self.mailbox_seq = url, None, 0
                 self.peers, self.mb_posts, self.mb_caps = {}, None, []
+                self.down_s, self.last_fail, self.alerted = 0.0, 0.0, False
                 self._save()
 
     def linked(self):
@@ -8641,7 +8651,11 @@ class PcFed(object):
             self.outbox.append(entry)
             if post_fid:
                 self._set_status(post_fid, "queued")
-            self._save()
+            if not self._save() and entry.get("type") in ("peer", "link"):
+                # #303: a chat waits for this answer; it must not hear "queued" for a message
+                # that a restart would lose
+                self.outbox.remove(entry)
+                raise OSError("the federation state cannot be written")
         self.kick_ev.set()
         return entry
 
@@ -8781,6 +8795,10 @@ class PcFed(object):
         if not url or not secret:
             return None
         self.check_link(url)
+        with self.lock:
+            if self.save_failed and not self._save():
+                # #303: what a sync takes over could not be recorded; the mailbox keeps it
+                raise OSError("the federation state cannot be written")
         req, top, relay_ids = self.build()
         req["wait"] = wait
         resp = fed_post(url, secret, req, wait + 15)
@@ -8865,15 +8883,19 @@ class PcFed(object):
             # and the delivery it decides about
             with self.apply_lock:
                 with self.lock:
+                    before = self.mailbox_seq, self.applied
                     self.mailbox_seq = max(self.mailbox_seq, seq)
                     if fid in self.applied:
                         self._save()
                         continue
                     # recorded before delivery: a crash in between loses it rather than
                     # delivering it twice
-                    self.applied.append(fid)
-                    self.applied = self.applied[-FED_SEEN_KEEP:]
-                    self._save()
+                    self.applied = (self.applied + [fid])[-FED_SEEN_KEEP:]
+                    if not self._save():
+                        # #303: not recorded, so not taken over: the mailbox keeps it and
+                        # the rest of the batch, and sends them again
+                        self.mailbox_seq, self.applied = before
+                        raise OSError("the federation state cannot be written")
                 try:
                     if not self.apply_message(m):
                         self.bridge.note_undelivered(m)   # #250: a retraction says before

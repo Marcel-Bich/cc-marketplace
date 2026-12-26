@@ -2840,8 +2840,21 @@ sleep 3.5
 check "303 only lo, sidecar down: keeps running" yes "$(alive)"
 python3 "$TMP/fake_localapi.py" "$TMP/ts303.sock" "$C/server.crt" "$C/server.key" mbx-1.example.ts.net \
     "$TMP/localapi303.log" &
-PIDS="$PIDS $!"
+SC303=$!
+PIDS="$PIDS $SC303"
 wait_for 5 test -S "$TMP/ts303.sock"
+# a sidecar that restarts again and again: never long enough up to be joined safely
+for _ in 1 2 3; do
+    sleep 1.2
+    kill "$SC303"; wait "$SC303" 2>/dev/null
+    rm -f "$TMP/ts303.sock"
+    python3 "$TMP/fake_localapi.py" "$TMP/ts303.sock" "$C/server.crt" "$C/server.key" mbx-1.example.ts.net \
+        "$TMP/localapi303.log" &
+    SC303=$!
+    PIDS="$PIDS $SC303"
+    wait_for 5 test -S "$TMP/ts303.sock"
+done
+check "303 only lo, sidecar restarts in a loop: keeps running" yes "$(alive)"
 sleep 1
 printf 'lo\neth0\n' > "$TMP/ifaces"
 sleep 1
@@ -2899,31 +2912,88 @@ fail(30, 300)
 print("off=%d" % len(pushes))
 fed.apply({"node": "mailbox"}, 0, set())
 
-# a full disk: nothing raises, a message taken over is delivered once, saved again later
-real = b.write_json
+# another mailbox starts without the outage of the old one
+fail(1, 0)
+fail(3, 300)
+fed.alerted = True
+fed.check_link("https://other.example.ts.net")
+print("relinked=%s,%s" % (fed.down_s, fed.alerted))
+
+# a full disk: every state write fails. The mailbox keeps the messages, nothing is delivered
+# twice or lost, with and without a restart
+real, real_got = b.write_json, []
+SID = "aaaaaaaa-1111-2222-3333-cccccccccccc"
+FROM = {"handle": "abcdef12", "name": "Xray", "display_name": "Xray", "kind": "chat",
+        "platform": "chatgpt", "label": "Xray chat abcd"}
+b.exposed_sessions = lambda *a, **k: [{"session": SID, "name": "s", "status": "idle",
+                                       "kind": "local"}]
+b.fed_link, b.fed_secret = (lambda: "https://m.example.ts.net"), (lambda: "x")
 
 
 def full(path, obj):
-    if path.endswith("fed-pc.json"):
-        raise OSError(errno.ENOSPC, "No space left on device")
-    return real(path, obj)
+    raise OSError(errno.ENOSPC, "No space left on device")
 
 
-b.write_json = full
-del logs[:]
-key = br.identities.touch("client-1", "0123456789abcdef", "chat", "chatgpt")
-msg = {"seq": 1, "fid": "1111111111111111", "type": "peer", "to_handle": b.identity_handle(key),
-       "from": {"handle": "abcdef12", "name": "Xray", "display_name": "Xray", "kind": "chat",
-                "platform": "chatgpt", "label": "Xray chat abcd"}, "text": "disk full"}
-fed.apply({"node": "mailbox", "messages": [msg]}, 0, set())
-fed.apply({"node": "mailbox", "messages": [dict(msg, seq=2)]}, 0, set())
-print("delivered=%d" % len([i for i in br.replies.items if i["text"] == "disk full"]))
-print("pause=%s" % (fed.failed(OSError("x")) > 0))
-print("logged=%d" % len([m for m in logs if "state not written" in m]))
-b.write_json = real
-fed.apply({"node": "mailbox"}, 0, set())
-print("saved=%s,%s" % (b.read_json(b.sp("fed-pc.json"))["mailbox_seq"],
-                       any("state written again" in m for m in logs)))
+class Mailbox:
+    """Keeps a message until the pc asks for what comes after it, like the real one."""
+    msgs, calls = [], 0
+
+    def post(self, url, secret, req, t):
+        self.calls += 1
+        self.msgs = [m for m in self.msgs if m["seq"] > req["since"]]
+        return {"node": "mailbox", "epoch": "e" * 16, "peers": [], "dropped": [],
+                "messages": list(self.msgs)}
+
+
+def new_bridge():
+    x = b.Bridge("https://box-1.example.ts.net")
+    x.deliver = lambda row, fid, *a, **k: (real_got.append(fid), True)[1]
+    return x
+
+
+def sync(x, n):
+    err = 0
+    for _ in range(n):
+        try:
+            x.fed.exchange_once(0)
+        except OSError as exc:
+            err += 1
+            x.fed.failed_safe(exc)
+    return err
+
+
+def seen(x):
+    return len(real_got) + len([i for i in x.replies.items if i["text"] == "disk full"])
+
+
+for n, (typ, restart) in enumerate([("session", False), ("session", True), ("peer", False),
+                                    ("peer", True)]):
+    for f in ("fed-pc.json", "replies.json"):
+        if os.path.exists(b.sp(f)):
+            os.unlink(b.sp(f))
+    del real_got[:], logs[:]
+    x, mb = new_bridge(), Mailbox()
+    b.fed_post = mb.post
+    sync(x, 1)
+    key = x.identities.touch("client-1", "0123456789abcdef", "chat", "chatgpt")
+    mb.msgs = [{"seq": q, "fid": ("%d%d" % (n, q)) * 8, "type": typ, "session": SID,
+                "to_handle": b.identity_handle(key), "from": FROM, "text": "disk full"}
+               for q in (1, 2)]
+    b.write_json, mb.calls = full, 0
+    err = sync(x, 4)
+    during = "%d/%d/%d/%d" % (err, seen(x), len(mb.msgs), mb.calls)
+    try:
+        x.fed.queue({"type": "peer", "fid": "f" * 16, "to_handle": "abcdef12", "text": "t"})
+        queued = "queued"
+    except OSError:
+        queued = "error,%d" % len(x.fed.outbox)
+    b.write_json = real
+    if restart:
+        x = new_bridge()
+    err = sync(x, 3)
+    print("full_%s_%s=%s,%s,%d/%d/%d,%s" % (
+        typ, "restart" if restart else "same", during, queued, err, seen(x), len(mb.msgs),
+        len([m for m in logs if "state not written" in m])))
 
 # write_json leaves no half-written copy behind
 dump = b.json.dump
@@ -2975,10 +3045,12 @@ u303 suspended 0
 u303 short_outage 0
 u303 off_value 0
 u303 off 0
-u303 delivered 1
-u303 pause True
-u303 logged 1
-u303 saved "2,True"
+u303 relinked "0.0,False"
+# failed syncs / seen / still on the mailbox / calls to the mailbox while the disk is full,
+# the answer to a new relay, the same after the disk is free again, one log line
+for k in session_same session_restart peer_same peer_restart; do
+    u303 "full_$k" "4/0/2/1,error,0,0/2/0,1"
+done
 u303 tmp_left 0
 u303 threads True
 case "$U303" in *Traceback*) printf '%s\n' "$U303" ;; esac
