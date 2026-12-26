@@ -111,13 +111,15 @@ check "a missing log is no error" "0" "$(limit_cap_debug_log "$TEST_DIR/none.log
 
 echo ">>> sweep of leftovers after SIGKILL"
 SW="$TEST_DIR/sweep-tmp"
+SW2="$TEST_DIR/sweep-tmp2"   # stands for /tmp, the real one is never swept by a test
 ST="$TEST_DIR/sweep-state"
 OLD=202001010000
-mkdir -p "$SW" "$ST" "$SW/claude-mb-limit-scan.OLD001" "$SW/claude-mb-limit-scan.NEW001" "$SW/claude-mb-limit-scan.toolong1"
+mkdir -p "$SW" "$SW2" "$ST" "$SW/claude-mb-limit-scan.OLD001" "$SW/claude-mb-limit-scan.NEW001" "$SW/claude-mb-limit-scan.toolong1"
 : > "$SW/claude-mb-limit-scan.OLD001/state"
 old=("$SW/claude-mb-limit-rows.OLD001" "$SW/claude-mb-limit-exist.OLD001" "$SW/claude-mb-limit-ctx.OLD001"
     "$SW/claude-mb-limit-refresh-cfg_.p.OLD001" "$SW/claude-mb-limit-refresh-status_.p.tmp.4711"
-    "$SW/claude-mb-limit-cache_.p.json.OLD001" "$ST/limit-ledger_.p.json.tmp.OLD001")
+    "$SW/claude-mb-limit-cache_.p.json.OLD001" "$ST/limit-ledger_.p.json.tmp.OLD001"
+    "$ST/backoff-state_.p.json.tmp.OLD001" "$SW2/claude-mb-limit-rows.OLD002")
 keep=("$SW/claude-mb-limit-cache_.p.json" "$SW/claude-mb-limit-debug_.p.log" "$SW/claude-mb-limit-refresh-status_.p"
     "$SW/claude-mb-limit-refresh_.p.lock" "$SW/other.OLD001" "$ST/limit-ledger_.p.json" "$ST/limit-ledger_.p.json.lock")
 fresh=("$SW/claude-mb-limit-rows.NEW001" "$ST/limit-ledger_.p.json.tmp.NEW001" "$SW/claude-mb-limit-scan.NEW001")
@@ -129,15 +131,15 @@ touch -h -t "$OLD" "$SW/claude-mb-limit-scan.LINK01"
 touch -t "$OLD" "${old[@]}" "${keep[@]}"
 keep+=("$SW/claude-mb-limit-scan.LINK01")
 present() { local n=0 f; for f in "$@"; do [[ -e "$f" ]] && n=$((n + 1)); done; echo "$n"; }
-TMPDIR="$SW" limit_sweep_leftovers "$ST"
+TMPDIR="$SW" LIMIT_SWEEP_TMP="$SW2" limit_sweep_leftovers "$ST"
 check "old leftovers are removed" "0" "$(present "${old[@]}")"
 check "state, lock, log, foreign files and links stay" "${#keep[@]}" "$(present "${keep[@]}")"
 check "fresh files of a running scan stay" "${#fresh[@]}" "$(present "${fresh[@]}")"
 touch -t "$OLD" "${fresh[0]}"
-TMPDIR="$SW" limit_sweep_leftovers "$ST"
+TMPDIR="$SW" LIMIT_SWEEP_TMP="$SW2" limit_sweep_leftovers "$ST"
 check "no second sweep on the same day" "1" "$(present "${fresh[0]}")"
 touch -t "$OLD" "$ST/limit-sweep.ts"
-TMPDIR="$SW" limit_sweep_leftovers "$ST"
+TMPDIR="$SW" LIMIT_SWEEP_TMP="$SW2" limit_sweep_leftovers "$ST"
 check "the next day sweeps again" "0" "$(present "${fresh[0]}")"
 
 echo ">>> rejected write"

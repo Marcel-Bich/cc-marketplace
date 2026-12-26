@@ -57,7 +57,8 @@ limit_sweep_leftovers() {
     : > "$stamp" 2>/dev/null || return 0
     uid=$(id -u 2>/dev/null) || return 0
     # Trailing slash: /tmp itself is a symlink on macOS.
-    for dir in "${TMPDIR:-/tmp}" /tmp; do
+    # LIMIT_SWEEP_TMP: the second directory, only changed by tests.
+    for dir in "${TMPDIR:-/tmp}" "${LIMIT_SWEEP_TMP:-/tmp}"; do
         find "${dir%/}/" -mindepth 1 -maxdepth 1 -user "$uid" -mmin +1440 \
             -type d -name "claude-mb-limit-scan.$x" -exec rm -rf {} + 2>/dev/null
         find "${dir%/}/" -mindepth 1 -maxdepth 1 -user "$uid" -mmin +1440 -type f \( \
@@ -70,7 +71,7 @@ limit_sweep_leftovers() {
             \) -exec rm -f {} + 2>/dev/null
     done
     find "${state_dir%/}/" -mindepth 1 -maxdepth 1 -user "$uid" -mmin +1440 -type f \
-        -name "limit-*.tmp.$x" -exec rm -f {} + 2>/dev/null
+        \( -name "limit-*.tmp.$x" -o -name "backoff-state_*.tmp.$x" \) -exec rm -f {} + 2>/dev/null
     return 0
 }
 
