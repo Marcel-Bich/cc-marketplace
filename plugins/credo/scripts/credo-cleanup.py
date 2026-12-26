@@ -55,7 +55,9 @@ Windows temp folder under WSL (#308). Files a Windows program must read cannot l
 TMPDIR. win-tmp creates %TEMP%\\credo-wsl-tmp\\<session id> and prints it as a WSL path ("win_tmp") and as
 a Windows path ("win_tmp_windows"). It is bound to the session by its name like the TMPDIR: own-rm
 takes everything in it, however it was made, when the NTFS creation times show nothing older than
-the folder. The sweep removes it after the session ended.
+the folder. A file with a modification time older than its creation may be the only copy of data moved
+in: as in the TMPDIR it needs a byte-identical original, else it stays. The sweep removes the folder
+a day after its last change, once the session has ended.
 
 Output: one line per path ("removed <p>", "refused <p>: <reason>", "failed <p>: <error>",
 "gone <p>"). Exit 0 also when something was refused (refusals are reports, never blockers);
@@ -86,6 +88,7 @@ import credo_cleanup_lib as L  # noqa: E402
 import credo_platform  # noqa: E402
 
 IDLE_MINUTES_DEFAULT = 30
+WIN_SWEEP_IDLE_S = 86400       # sweep of a Windows temp folder: open Windows files are not visible to it
 EXPLICIT_IDLE_S = 120          # explicit own-rm: nothing changed in the tree for 2 minutes
 ITEM_CLOSE_SHOW = 12           # item-close: entries listed per group, largest first
 ITEM_CLOSE_BUDGET_S = 60       # item-close: overall time budget, then skip and log
@@ -313,6 +316,9 @@ def check_target(raw, sid, entries, cfg, keep_items, caller=""):
         else:
             t.since, t.mtime_check = False, False
             t.reason, t.info, t.allowed = L.win_created_tree_refusal(p, st, None, win_root, entries)
+            orphan = L.copies_proven(t.info.old, copy_roots(), sid) if not t.reason and t.info.old else None
+            if orphan:
+                t.reason = "%s: %s, and no identical original was found" % (orphan, L.OLD_MTIME)
             if not t.reason and L.git_tracked(p):
                 t.reason = "tracked by git (use git rm, not the cleanup helper)"
         return t
@@ -535,7 +541,7 @@ def keep(args):
         except OSError as exc:
             out("failed %s: %s" % (p, exc))
             return
-        errs = L.delete_path(p, st, t.since, mtime_check=t.mtime_check)
+        errs = L.delete_path(p, st, t.since, t.allowed, t.mtime_check)
         if errs:
             out("copied %s -> %s, source not removed: %s" % (p, dest, "; ".join(errs[:3])))
     nst = os.lstat(dest_dir)
@@ -652,14 +658,24 @@ def purge(args):
                               "explicit own-rm of this path removes it"))
             continue
         targets.append(p)
-    stmp, wtmp = L.session_tmp(sid), L.win_session_dir(sid)
-    for d in ([stmp] if L.private_dir(stmp) else []) + ([wtmp] if wtmp else []):
+    def list_dir(d, what):
         for n in sorted(os.listdir(d)):
             q = os.path.join(d, n)
             listed.append((q, "excepted (result)" if excepted(q, excepts) else
-                           "session TMPDIR, shared with parallel subagents: own-rm it by name if it is "
-                           "yours, else the sweep removes it after the session ended"))
+                           "%s, shared with parallel subagents: own-rm it by name if it is "
+                           "yours, else the sweep removes it after the session ended" % what))
+
+    stmp = L.session_tmp(sid)
+    if L.private_dir(stmp):
+        list_dir(stmp, "session TMPDIR")
     own_rm(targets, dry=args.dry_run, idle_s=EXPLICIT_IDLE_S if args.now else idle_seconds(), caller=caller)
+    for p, why in listed:
+        out("listed %s: %s" % (p, why))
+    # last: a Windows drive may be slow or gone, that must not stop the rest
+    del listed[:]
+    wtmp = L.win_session_dir(sid)
+    if wtmp:
+        list_dir(wtmp, "session folder in the Windows temp folder")
     for p, why in listed:
         out("listed %s: %s" % (p, why))
 
@@ -784,11 +800,49 @@ def win_tmp(args):
     out("win_tmp_windows %s" % L.win_path_of(d))
 
 
+def sweep_win_dir(d, sid, keep_paths):
+    """Remove what is provably own in the Windows temp folder d of the ended session sid; True when
+    nothing is left in it."""
+    left = False
+    for n in sorted(os.listdir(d)):
+        c = os.path.join(d, n)
+        info, allowed = L.TreeInfo(), None
+        try:
+            st = os.lstat(c)
+        except OSError:
+            left = True
+            continue
+        reason = L.hard_refusal(c, keep_paths)
+        if not reason and keep_entry_for(c, load_keep()):
+            reason = "kept on owner request"
+        if not reason:
+            reason, info, allowed = L.win_created_tree_refusal(c, st, None, d, {})
+        if not reason and info.old:
+            reason = "%s: %s" % (info.old[0][0], L.OLD_MTIME)
+        if not reason and L.git_tracked(c):
+            reason = "tracked by git"
+        if not reason:
+            reason = auto_refusal(Target(c, st, None, False, info), L.ov("win_sweep_idle_s", WIN_SWEEP_IDLE_S))
+        if not reason and sid in L.running_sessions():
+            reason = "the session runs again"
+        if reason:
+            left = True
+            out("kept %s: %s" % (c, reason))
+            L.log("sweep kept %s: %s" % (c, reason))
+            continue
+        errs = L.delete_path(c, st, False, allowed, False)
+        left = left or bool(errs)
+        out(("removed %s" % c) if not errs else ("failed %s: %s" % (c, "; ".join(errs[:3]))))
+        L.log(("swept %s" % c) if not errs else ("sweep failed %s: %s" % (c, "; ".join(errs[:3]))))
+    return not left
+
+
 def sweep_win():
     """#308: the Windows temp folders of sessions that no longer run. Only folders this machine's
     state dir recorded are looked at (another WSL distribution or native Windows keeps its own);
-    without a record no Windows drive is touched. Stricter than own-rm: a file moved in from
-    another file system stays."""
+    without a record no Windows drive is touched. Stricter than own-rm: any file with a modification
+    time older than its creation stays, and nothing may have changed for a day (which Windows
+    program has a file open is not visible from here)."""
     live, cfg = L.running_sessions(), L.local_config()
     if cfg is None:
         return
@@ -796,38 +850,23 @@ def sweep_win():
         sid = os.path.basename(rec)
         if not UUID_RE.match(sid) or sid in live:
             continue
-        d = L.win_session_dir(sid)
-        if d is None:
-            continue  # gone, or the drive is not there right now
-        left = False
-        for n in sorted(os.listdir(d)):
-            c = os.path.join(d, n)
-            info, allowed = L.TreeInfo(), None
-            try:
-                st = os.lstat(c)
-            except OSError:
-                continue
-            reason = L.hard_refusal(c, cfg.get("keep_paths") or [])
-            if not reason and keep_entry_for(c, load_keep()):
-                reason = "kept on owner request"
-            if not reason:
-                reason, info, allowed = L.win_created_tree_refusal(c, st, None, d, {}, old_mtime=False)
-            if not reason:
-                reason = auto_refusal(Target(c, st, None, False, info), idle_seconds())
-            if reason:
-                left = True
-                out("kept %s: %s" % (c, reason))
-                L.log("sweep kept %s: %s" % (c, reason))
-                continue
-            errs = L.delete_path(c, st, False, allowed, False)
-            left = left or bool(errs)
-            out(("removed %s" % c) if not errs else ("failed %s: %s" % (c, "; ".join(errs[:3]))))
-            L.log(("swept %s" % c) if not errs else ("sweep failed %s: %s" % (c, "; ".join(errs[:3]))))
-        if not left:
-            os.rmdir(d)
-            os.unlink(rec)
-            out("removed %s" % d)
-            L.log("swept Windows session tmp %s" % d)
+        try:
+            d = L.win_session_dir(sid)
+            if d is None:
+                with open(rec, encoding="utf-8") as fh:
+                    gone = fh.read().strip()
+                # the record goes only when the parent is there: a missing drive proves nothing
+                if L.win_session_root_of(gone) == (gone, sid) and os.path.isdir(os.path.dirname(gone)) \
+                        and not os.path.lexists(gone):
+                    os.unlink(rec)
+            elif sweep_win_dir(d, sid, cfg.get("keep_paths") or []):
+                os.rmdir(d)
+                os.unlink(rec)
+                out("removed %s" % d)
+                L.log("swept Windows session tmp %s" % d)
+        except (OSError, UnicodeError) as exc:
+            out("kept the Windows temp folder of session %s: %s" % (sid, exc))
+            L.log("sweep of the Windows session tmp %s failed: %s" % (sid, exc))
 
 
 def sweep(args):
@@ -1358,11 +1397,6 @@ def maintenance(args):
             fn()
         except Exception as exc:  # noqa: BLE001 - background: log and continue
             L.log("maintenance %s failed: %r" % (name, exc))
-    if stamp_due("win-sweep", 3600):
-        try:
-            sweep_win()
-        except Exception as exc:  # noqa: BLE001
-            L.log("maintenance win-sweep failed: %r" % exc)
     repo = project_of(args.cwd) if args.cwd and os.path.isdir(args.cwd) else None
     if repo and stamp_due("worktrees-" + repo, 3600):
         try:
@@ -1381,6 +1415,12 @@ def maintenance(args):
             caches(args)
         except Exception as exc:  # noqa: BLE001
             L.log("maintenance caches failed: %r" % exc)
+    # last: a hanging Windows drive must not hold up the other jobs
+    if stamp_due("win-sweep", 3600):
+        try:
+            sweep_win()
+        except Exception as exc:  # noqa: BLE001
+            L.log("maintenance win-sweep failed: %r" % exc)
 
 
 # --------------------------------------------------------------------------- cli

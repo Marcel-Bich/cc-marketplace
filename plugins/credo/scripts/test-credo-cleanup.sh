@@ -1641,8 +1641,9 @@ done
 check "  (kept)" yes "$(exists "$G7/m7")"
 # #308: the session's own folder in the Windows temp folder
 WT8="$DRV/c/Users/alice/AppData/Local/Temp"; mkdir -p "$WT8" "$DRV/c/Program Files"
-echo pre > "$WT8/older.bin"; echo x > "$WT8/foreign.txt"; sleep 1.1
-wt8() { export CREDO_TEST_OV_EXTRA="{$DRVOV, \"win_temp_dir\": \"${2:-$WT8}\", \"win_times\": $1}"; }
+echo pre > "$WT8/older.bin"; mkdir "$FH/orig308"; git -C "$FH/orig308" init -q
+echo source > "$FH/orig308/src.txt"; touch -d '2020-01-01' "$FH/orig308/src.txt"; echo x > "$WT8/foreign.txt"; sleep 1.1
+wt8() { export CREDO_TEST_OV_EXTRA="{$DRVOV, \"win_sweep_idle_s\": ${3:-0}, \"win_temp_dir\": \"${2:-$WT8}\", \"win_times\": $1}"; }
 wt8 '{"mode": "ok"}'
 check "win-tmp: nothing recorded, report names none" 0 "$(helper report | grep -c '^win_tmp')"
 o="$(helper win-tmp)"
@@ -1659,7 +1660,7 @@ mkdir -p "$W8/fv-J1T/sub"; echo a > "$W8/fv-J1T/sub/a.db"; echo b > "$W8/one.txt
 contains "report shows the folder" "win_tmp $W8 (" "$(helper report)"
 o="$(helper item-close)"
 contains "item-close lists its content" "listed $W8/fv-J1T" "$o"
-contains "purge lists it, deletes nothing" "listed $W8/one.txt: session TMPDIR" "$(helper purge --now)"
+contains "purge lists it, deletes nothing" "listed $W8/one.txt: session folder in the Windows temp folder" "$(helper purge --now)"
 o="$(helper own-rm "$W8/fv-J1T" "$W8/one.txt")"
 contains "own-rm: a folder made by an unknown command removed" "removed $W8/fv-J1T" "$o"
 contains "own-rm: a single file removed" "removed $W8/one.txt" "$o"
@@ -1671,6 +1672,17 @@ contains "own-rm: the shared parent refused" "refused $WT8/credo-wsl-tmp:" "$o"
 mkdir "$W8/m"; mv "$WT8/older.bin" "$W8/m/"
 contains "own-rm: older data moved in refuses the tree" "older than the created directory" "$(helper own-rm "$W8/m")"
 check "  (kept)" yes "$(exists "$W8/m/older.bin")"
+# moved in from another file system: a new creation time, the old modification time, no original
+mkdir "$W8/mv"; echo only-copy > "$W8/mv/world.db"; touch -d '2020-01-01' "$W8/mv/world.db"
+contains "own-rm: data moved in from another file system stays" "$W8/mv/world.db: modification time older than its birth" "$(helper own-rm "$W8/mv")"
+check "  (kept)" yes "$(exists "$W8/mv/world.db")"
+command rm -rf "$W8/mv"
+mkdir "$W8/cp"; cp -p "$FH/orig308/src.txt" "$W8/cp/"
+contains "own-rm: a copy with preserved times goes when its original exists" "removed $W8/cp" "$(cd "$FH/orig308" && helper own-rm "$W8/cp")"
+mkdir "$W8/cl"; git -C "$W8/cl" init -q
+echo only-copy > "$W8/cl/mv.db"; touch -d '2020-01-01' "$W8/cl/mv.db"
+contains "own-rm: a file is never its own original (cwd inside the folder)" "no identical original was found" "$(cd "$W8/cl" && helper own-rm "$W8/cl/mv.db")"
+command rm -rf "$W8/cl"
 mkdir -p "$W8/j/in"
 wt8 "{\"mode\": \"ok\", \"reparse\": [\"$W8/j/in\"]}"
 contains "own-rm: a junction refuses" "is a junction or mount point" "$(helper own-rm "$W8/j")"
@@ -1689,7 +1701,24 @@ mkdir -p "$D8/t"; echo t > "$D8/t/t.bin"; echo old > "$D8/copied.bin"; touch -d 
 helper sweep >/dev/null
 check "sweep: a folder this machine did not record stays" yes "$(exists "$D8/t/t.bin")"
 printf '%s\n' "$D8" > "$TMP/state/win-tmp/$SD"
+# one folder that cannot be read never stops the others; the idle time is a day
+SE="cccccccc-0000-4000-8000-00000000000e"; mkdir -p "$WT8/credo-wsl-tmp/$SE/x"; chmod 000 "$WT8/credo-wsl-tmp/$SE"
+printf '%s\n' "$WT8/credo-wsl-tmp/$SE" > "$TMP/state/win-tmp/$SE"
+wt8 '{"mode": "ok"}' "" 86400
+contains "sweep: content changed within a day stays" "kept $D8/t: report only: changed in the last 86400s" "$(helper sweep | sed 's/: changed in/: report only: changed in/')"
+wt8 '{"mode": "ok"}'
+sleep 300 & P8=$!; printf '{"sessionId":"%s","pid":%s}' "$SD" "$P8" > "$PROF/sessions/$P8.json"
+helper sweep >/dev/null
+check "sweep: a running session keeps its folder" yes "$(exists "$D8/t/t.bin")"
+command rm -f "$PROF/sessions/$P8.json"; kill "$P8"
 o="$(helper sweep)"
+contains "sweep: an unreadable folder is reported" "kept the Windows temp folder of session $SE" "$o"
+chmod 700 "$WT8/credo-wsl-tmp/$SE"; command rm -rf "$WT8/credo-wsl-tmp/$SE"
+helper sweep >/dev/null
+check "sweep: the record of a folder that is gone goes" no "$(exists "$TMP/state/win-tmp/$SE")"
+mkdir -p "$D8/t"; echo t > "$D8/t/t.bin"
+o="$o
+$(helper sweep)"
 contains "sweep: content of an ended session removed" "removed $D8/t" "$o"
 contains "sweep: a file with an older modification time stays" "kept $D8/copied.bin" "$o"
 command rm -f "$D8/copied.bin"

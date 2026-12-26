@@ -1463,8 +1463,9 @@ def inspect_tree_structure(p, st, limit_s=30.0):
 
 def in_session_area(p, sid):
     """True for a path below the session tmp base (any session's own TMPDIR; the callers have
-    proven whose it is) or below this session's scratchpad."""
-    return any(p != r and is_under(p, r) for r in [tmp_base()] + session_bound_roots(sid))
+    proven whose it is), below this session's scratchpad, or in a session folder in the Windows
+    temp folder (#308)."""
+    return win_session_root_of(p)[0] is not None or any(p != r and is_under(p, r) for r in [tmp_base()] + session_bound_roots(sid))
 
 
 def live_special(info):
@@ -2359,7 +2360,7 @@ def make_win_session_dir(sid):
     return d, None
 
 
-def win_created_tree_refusal(p, st, e, anchor, entries, limit_s=30.0, old_mtime=True):
+def win_created_tree_refusal(p, st, e, anchor, entries, limit_s=30.0):
     """(reason, TreeInfo, allowed) for p on a Windows drive (WSL, drvfs) that is, or lies inside,
     the directory anchor of the "created" entry e (#257). drvfs has no birth time, so the NTFS
     creation times are read on the Windows side in one call. All must hold:
@@ -2379,9 +2380,9 @@ def win_created_tree_refusal(p, st, e, anchor, entries, limit_s=30.0, old_mtime=
       after the Windows call.
     allowed: the proven (dev, ino) set the delete re-checks every inode against (drvfs has no
     birth time for the usual re-check). e None (#308): anchor is a session folder in the Windows
-    temp folder, bound by its name, so there is no call window to compare. old_mtime False: a file
-    whose modification time is older than its creation refuses (moved in from another file
-    system). Reasons are report-only; nothing is guessed."""
+    temp folder, bound by its name, so there is no call window to compare; files with a modification
+    time older than their creation (a copy with preserved times, or data moved in from another file
+    system) go into info.old and the caller must prove them (copies_proven) or refuse. Reasons are report-only; nothing is guessed."""
     info = TreeInfo()
     call = e.get("call") if e is not None else None
     if e is not None and not valid_call_window(call):
@@ -2421,13 +2422,13 @@ def win_created_tree_refusal(p, st, e, anchor, entries, limit_s=30.0, old_mtime=
         return "the Windows side listed entries the WSL walk did not see (changed during the check)", info, None
     if idents != before:
         return "the tree changed during the check (dev/inode differ)", info, None
-    for q in births if not old_mtime else ():
+    for q in births if e is None else ():
         try:
             qst = os.lstat(q)
         except OSError as exc:
             return "%s cannot be read (%s)" % (q, exc.strerror or exc), info, None
         if stat.S_ISREG(qst.st_mode) and qst.st_mtime < births[q] - SLACK:
-            return "%s: %s" % (q, OLD_MTIME), info, None
+            info.old.append((q, qst.st_size, qst.st_ctime_ns))
     return None, info, set(idents.values())
 
 
