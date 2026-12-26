@@ -41,6 +41,9 @@
 #                         that flip), or
 #                       - no owner line yet and the item was created as an agent item: a
 #                         "parent: <id>" field or a "created by agent" History line.
+#                     Exception for old items without any provenance line (#297): the unblock
+#                     sweep may return them from 3_blocked to go when all blockers are done,
+#                     unless the History shows human ownership.
 #                     A "clarify_owner ... -> human" line (entry into 1_clarify) as the last
 #                     owner line always means human.
 #                     Slicing guard: an item with "parent: <id>" (and no own flip line) is
@@ -446,6 +449,20 @@ resolve_owner() {
     fi
     if history_lines "$f" | grep -Eqi -- 'created by agent'; then
         OWNER="agent"; return 0
+    fi
+    # Old agent items (#297): created before the provenance lines existed. The unblock
+    # sweep (it moves only when every blocker is delivered) may return such an item from
+    # 3_blocked to go: unblock_to go means it already was in 2_go. Any sign of human
+    # ownership in the History keeps the normal gate.
+    if [ "${CREDO_UNBLOCK_SWEEP_ACTIVE:-}" = "1" ]; then
+        case "$f" in
+            */1_todo/3_blocked/*)
+                if [ "$(fm_get "$f" unblock_to)" != "clarify" ] \
+                    && ! history_lines "$f" | grep -Eqi -- 'created by (the )?(user|owner|human)|clarify_owner:?[[:space:]]+human'; then
+                    OWNER="agent"; return 0
+                fi
+                ;;
+        esac
     fi
     OWNER_WHY="clarify_owner: agent is not backed by a 'clarify_owner human -> agent' line from this helper, a 'parent:' field or a 'created by agent' History line (hand edit?)"
 }

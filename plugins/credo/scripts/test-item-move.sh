@@ -501,5 +501,31 @@ item 96 1_todo/3_blocked 'blocked_by: [95]\nunblock_to: go\n' '- -> go 2026-01-0
 CREDO_DIR="$CREDO_DIR" "$SWEEP" "$CREDO_DIR" >/dev/null 2>&1
 check "P9 dependent into the blocker's subfolder" "parked/future" "$(where 96)"
 
+# O1. old agent item without a provenance line (#297): the sweep returns it to go
+item 100 2_done '' ''
+item 101 1_todo/3_blocked 'clarify_owner: agent\nblocked_by: [100]\nunblock_to: go\n' '- -> blocked 2026-01-02 (needs #100)\n'
+item 102 1_todo/3_blocked 'clarify_owner: agent\nblocked_by: [100]\n' ''
+# still gated: human owner, missing owner, human ownership in the History, open owner decision
+item 103 1_todo/3_blocked 'clarify_owner: human\nblocked_by: [100]\nunblock_to: go\n' ''
+item 104 1_todo/3_blocked 'blocked_by: [100]\nunblock_to: go\n' ''
+item 105 1_todo/3_blocked 'clarify_owner: agent\nblocked_by: [100]\nunblock_to: go\n' '- created by user (clarify) 2026-01-01\n'
+item 106 1_todo/3_blocked 'clarify_owner: agent\nblocked_by: [100]\nunblock_to: go\n' '- -> clarify 2026-01-02 (clarify_owner agent -> human, set on entry into 1_clarify)\n'
+item 107 1_todo/3_blocked 'clarify_owner: agent\nblocked_by: [100]\nunblock_to: clarify\n' ''
+item 108 1_todo/3_blocked 'clarify_owner: agent\nblocked_by: [100, 109]\nunblock_to: go\n' ''
+item 109 1_todo/2_go '' '- -> go 2026-01-02 (GO: "yes", chat)\n'
+# by hand (no sweep) the gate stays closed
+out="$("$SUT" 101 go 2>&1)"; rc=$?
+check "O1 by hand: refused" 1 "$rc"
+CREDO_DIR="$CREDO_DIR" "$SWEEP" "$CREDO_DIR" >/dev/null 2>&1
+check "O1 old agent item returns to go" "1_todo/2_go" "$(where 101)"
+contains "O1 auto-unblock logged" "auto-unblock: #100 done" "$(last_history 101)"
+check "O1 legacy item without unblock_to returns to go" "1_todo/2_go" "$(where 102)"
+check "O1 human owner stays" "1_todo/3_blocked" "$(where 103)"
+check "O1 missing owner stays" "1_todo/3_blocked" "$(where 104)"
+check "O1 created by user stays" "1_todo/3_blocked" "$(where 105)"
+check "O1 reset to human stays" "1_todo/3_blocked" "$(where 106)"
+check "O1 open decision goes to clarify" "1_todo/1_clarify" "$(where 107)"
+check "O1 undelivered blocker stays" "1_todo/3_blocked" "$(where 108)"
+
 printf 'passed: %s, failed: %s\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

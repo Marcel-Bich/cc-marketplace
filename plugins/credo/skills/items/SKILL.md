@@ -1004,7 +1004,9 @@ What the sweep does, for each item in `3_blocked`:
 This is NOT a new GO - the original GO (the user's, or for an agent-owned item the logged
 agent decision) still stands; the block merely paused it. The move helper still applies its
 owner gate on this return, so a human-owned item that never had a user GO stays blocked
-instead of slipping into `2_go`. The sweep is idempotent
+instead of slipping into `2_go`. An old item with `clarify_owner: agent` but without a provenance
+line (created before that convention) does return, unless its History shows human ownership.
+The sweep is idempotent
 (an unblocked item leaves `3_blocked`, so a re-run does not touch it) and never deletes
 anything (it moves via `credo-item-move.sh`).
 
