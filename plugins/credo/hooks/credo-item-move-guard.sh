@@ -148,7 +148,7 @@ operand_in_items() { # segment base
 only_harmless_steps() { # command
     local line seg w word="" python="" names=" " rest last pseen
     local -a words=()
-    local tag_re="^(.*)<<[[:space:]]*'([A-Za-z_][A-Za-z0-9_]*)'[ ]*\$"
+    local tag_re="^(.*)<<[ ]*'([A-Za-z_][A-Za-z0-9_]*)'[ ]*\$"
     local set_re='^([A-Za-z_][A-Za-z0-9_]*)="?DATE"?$'
     local var_re='^([^$]*)[$]([{]([A-Za-z_][A-Za-z0-9_]*)[}]|([A-Za-z_][A-Za-z0-9_]*))(.*)$'
     local cat_re='^cat[[:space:]]*>>?[[:space:]]*[A-Za-z0-9_./-]+$'
