@@ -28,6 +28,7 @@ V=$'\xe2\x9c\x8b'     # U+270B raised hand
 pass=0
 fail=0
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/credo-remote-mirror.XXXXXX")"
+trap 'rm -rf -- "${TMP:?}"' EXIT
 CFG_ROOT="$TMP/cfg"
 
 unset CREDO_SESSION_ID CLAUDE_CODE_SESSION_ID CREDO_PROJECT CREDO_DIR CREDO_PROFILE

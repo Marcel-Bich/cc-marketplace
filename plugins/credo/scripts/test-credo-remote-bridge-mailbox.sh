@@ -20,6 +20,7 @@ PIDS=""
 cleanup() {
     for p in $PIDS; do kill "$p" 2>/dev/null; done
     wait 2>/dev/null
+    rm -rf -- "${TMP:?}"
 }
 trap cleanup EXIT
 

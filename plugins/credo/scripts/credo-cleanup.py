@@ -79,6 +79,7 @@ import credo_platform  # noqa: E402
 
 IDLE_MINUTES_DEFAULT = 30
 EXPLICIT_IDLE_S = 120          # explicit own-rm: nothing changed in the tree for 2 minutes
+ITEM_CLOSE_SHOW = 12           # item-close: entries listed per group, largest first
 ITEM_CLOSE_BUDGET_S = 60       # item-close: overall time budget, then skip and log
 DAY = 86400
 
@@ -635,9 +636,9 @@ def purge(args):
 
 def item_close(args):
     """Deletes nothing: parallel subagents of the session share its TMPDIR and scratchpad, so only
-    the agent knows what is still needed. Lists their children with sizes and prints one ready
-    own-rm command for those that own-rm would take now (#306). One overall time budget; over it
-    the rest is skipped and logged."""
+    the agent knows what is still needed. Lists the largest of their children with sizes, sums up
+    the rest, and prints one ready own-rm command for all that own-rm would take now (#306). One
+    overall time budget; over it the rest is skipped and logged."""
     sid = session_id()
     if not sid:
         return
@@ -649,7 +650,7 @@ def item_close(args):
         except OSError:
             continue
     entries, cfg, keep_items = L.load_ledger(sid), L.local_config(), load_keep()
-    ready, total = [], 0
+    ready, refused = [], []     # (size, path, line)
     for i, q in enumerate(paths):
         if time.time() > t_end:
             L.log("item-close: time budget used up, %d entries not checked" % (len(paths) - i))
@@ -661,12 +662,20 @@ def item_close(args):
         reason = t.reason or auto_refusal(t, L.ov("explicit_idle_s", EXPLICIT_IDLE_S))
         size = L.dir_size(q, 5.0) if stat.S_ISDIR(t.st.st_mode) else t.st.st_size
         if reason:
-            out("listed %s (%s): not removable now: %s" % (q, L.human_size(size), reason))
-            continue
-        ready.append(q)
-        total += size or 0
-        out("listed %s (%s)" % (q, L.human_size(size)))
+            refused.append((size or 0, q, "listed %s (%s): not removable now: %s"
+                            % (q, L.human_size(size), reason)))
+        else:
+            ready.append((size or 0, q, "listed %s (%s)" % (q, L.human_size(size))))
+    show = L.ov("item_close_show", ITEM_CLOSE_SHOW)
+    for rows, what in ((ready, "smaller ones"), (refused, "not removable now")):
+        rows = sorted(rows, key=lambda r: (-r[0], r[1]))
+        for r in rows[:show]:
+            out(r[2])
+        if rows[show:]:
+            out("listed %d more, %s (%s)" % (len(rows) - show, what,
+                                             L.human_size(sum(r[0] for r in rows[show:]))))
     if ready:
+        total, ready = sum(r[0] for r in ready), [r[1] for r in ready]
         out("own temp dirs: %d entries, %s. Run this for what is no longer needed (drop the paths a "
             "running subagent or an open item still uses):" % (len(ready), L.human_size(total)))
         out("%s %s own-rm %s" % ("python" if L.NT else "python3", shlex.quote(os.path.abspath(__file__)),

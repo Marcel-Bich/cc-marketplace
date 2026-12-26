@@ -1845,6 +1845,10 @@ check "item-close: the command leaves refused entries out" no "$(case "$cmdline"
 check "item-close: the command is valid shell with literal paths" yes \
     "$(eval "set -- $cmdline"; for a in "$@"; do [ "$a" = "$PAD/it's pad.txt" ] && echo yes; done)"
 check "item-close deletes nothing" yes "$(exists "$ST/idle1/f")"
+o="$(CREDO_TEST_OV_EXTRA='{"item_close_show": 1}' helper item-close)"
+check "item-close: a long list is cut to the largest per group" "2 2" \
+    "$(printf '%s\n' "$o" | grep -c '^listed /') $(printf '%s\n' "$o" | grep -c '^listed [0-9]* more, ')"
+contains "item-close: the command still names every entry" " $ST/idle1" "$(printf '%s\n' "$o" | tail -n 1)"
 o="$(CREDO_TEST_OV_EXTRA='{"item_close_budget_s": -1}' helper item-close)"
 contains "item-close time budget" "time budget used up" "$o"
 
@@ -1882,6 +1886,22 @@ for kind in listen bound dgram; do
     contains "live socket ($kind) refused" "holds a socket, fifo or device ($ST/sockdir/$kind.sock)" "$o"
     kill "$SP" 2>/dev/null; wait "$SP" 2>/dev/null
 done
+# the same name in use elsewhere is no obstacle, a bind through a symlinked folder is found
+cat > "$TMP/abs.py" <<'EOF'
+import socket, sys, time
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.bind(sys.argv[1])
+open(sys.argv[2], "w").close()
+time.sleep(60)
+EOF
+mkdir -p "$TMP/othersock"; ln -s "$ST/sockdir" "$TMP/viasym"
+python3 "$TMP/abs.py" "$TMP/viasym/sym.sock" "$TMP/ready-sym" & SP=$!
+for _ in $(seq 1 50); do [ -e "$TMP/ready-sym" ] && break; sleep 0.1; done
+o="$(helper own-rm "$ST/sockdir")"
+contains "live socket bound through a symlinked folder refused" "holds a socket, fifo or device ($ST/sockdir/sym.sock)" "$o"
+kill "$SP" 2>/dev/null; wait "$SP" 2>/dev/null
+python3 "$TMP/abs.py" "$TMP/othersock/daemon.sock" "$TMP/ready-other" & SPO=$!
+for _ in $(seq 1 50); do [ -e "$TMP/ready-other" ] && break; sleep 0.1; done
 mkfifo "$ST/sockdir/pipe"
 o="$(helper own-rm "$ST/sockdir")"
 contains "a fifo next to dead sockets refused" "holds a socket, fifo or device ($ST/sockdir/pipe)" "$o"
@@ -1890,6 +1910,7 @@ o="$(CREDO_TEST_OV_EXTRA='{"explicit_idle_s": 120}' helper own-rm "$ST/sockdir")
 contains "dead sockets: the idle time still counts" "changed in the last 120s" "$o"
 o="$(helper own-rm "$ST/sockdir")"
 contains "a folder with only dead sockets goes" "removed $ST/sockdir" "$o"
+kill "$SPO" 2>/dev/null; wait "$SPO" 2>/dev/null
 check "dead socket folder is gone" no "$(exists "$ST/sockdir")"
 mkdir -p "$CTMP/$SB/theirs"
 python3 "$TMP/sock.py" "$CTMP/$SB/theirs" dead.sock
