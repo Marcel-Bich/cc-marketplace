@@ -215,8 +215,9 @@ Model presets
 credo picks the model and effort for every subagent from a preset. Your main
 model is your own choice (set it with /model and /effort); each preset only
 recommends one. The author picks the models and efforts of each preset based
-on benchmark values from slopalytics.com. The overview above shows each preset's models, efforts, escalation
-rungs and rough cost; below you find the author's own experience with each.
+on benchmark values from slopalytics.com. The overview above shows each
+preset's models, efforts, escalation rungs and rough cost; below you find the
+author's own experience with each.
 
 quality - state-of-the-art results
    For every project where quality has the highest priority.
@@ -233,10 +234,10 @@ budget - save tokens, still good results
    otherwise the weekly limit burns too fast."
 
 Every preset has a hard spawn limit (max-allowed): never above
-claude-opus-5-6 / medium, in quality never above claude-opus-5-6 / high. No model is forbidden by default. To ban one, list it in
-forbidden-models under default-spawn-limits in your config ("forbidden-action:
-warn" only notes it, "block" denies it); an entry covers every version of
-that model.
+claude-opus-5-6 / medium, in quality never above claude-opus-5-6 / high.
+No model is forbidden by default. To ban one, list it in forbidden-models
+under default-spawn-limits in your config ("forbidden-action: warn" only notes
+it, "block" denies it); an entry covers every version of that model.
 
 Every preset also carries prompts: a universal-prompt for every agent, a
 mainagent-prompt for the main agent and a subagent-prompt per role or stage.
