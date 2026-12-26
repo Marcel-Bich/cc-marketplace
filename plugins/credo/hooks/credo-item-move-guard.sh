@@ -23,7 +23,11 @@
 #   - shell expansion ($ or a backtick), a command wrapper (command, builtin, exec,
 #     xargs, env, sudo) or a backslash-escaped cd makes the operands unfollowable: then,
 #     and after an unknown working directory, a command that moves something and names
-#     an item path anywhere is blocked.
+#     an item path anywhere is blocked. A move whose own operands are plain words (no
+#     expansion, no glob, known directory or absolute) is followable and does not count
+#     here, unless the command has a wrapper, a shell runner or a brace list;
+#   - heredoc bodies are data and are left out, unless the command runs a shell or a .sh
+#     file, or an unquoted body has a command substitution (then the body can be executed).
 # Anything else is allowed.
 #
 # Known false positives (accepted): a legitimate non-move touch of an item file -
@@ -79,6 +83,44 @@ POPD_RE='^[[:space:]]*popd([[:space:]]|$)'
 # command wrappers, popd and a backslash-escaped cd. For these the whole command decides.
 RISKY_RE='[$`]|(^|[^[:alnum:]_./-])\\?(command|builtin|exec|xargs|env|sudo|popd)([[:space:]]|$)|\\cd([[:space:]]|$)'
 MOVE_WORD_RE='(^|[^[:alnum:]_./-])(mv|cp|rm)([[:space:]]|$)'
+
+# With one of these a plain-looking move segment proves nothing: wrappers, an escaped cd,
+# a shell runner (its quoted script is split into segments too) and brace lists.
+NOFOLLOW_RE='(^|[^[:alnum:]_./-])\\?(command|builtin|exec|xargs|env|sudo|eval)([[:space:]]|$)|\\cd([[:space:]]|$)|\{[^}]*,'
+RUNNER_RE='(^|[^[:alnum:]_-])(bash|sh|zsh|dash|ksh|fish|eval|source|ssh)([[:space:]]|$)|(^|[[:space:];&|])\.[[:space:]]|\.sh([^[:alnum:]_]|$)'
+
+# The command without its heredoc bodies. Prints nothing (= keep the whole command) for a
+# body without its end line or an unquoted body with a command substitution.
+strip_heredocs() {
+    awk '
+        n > 0 {
+            t = $0
+            if (dash[1]) sub(/^\t+/, "", t)
+            if (t == word[1]) {
+                for (i = 1; i < n; i++) { word[i] = word[i + 1]; dash[i] = dash[i + 1]; quoted[i] = quoted[i + 1] }
+                n--
+            } else if (!quoted[1] && $0 ~ /\$\(|`/) bad = 1
+            next
+        }
+        {
+            out = out $0 "\n"
+            s = $0
+            while (match(s, /<<-?[ \t]*(\\?[A-Za-z_][A-Za-z0-9_]*|\047[^\047]+\047|"[^"]+")/)) {
+                m = substr(s, RSTART, RLENGTH)
+                here = (RSTART > 1 && substr(s, RSTART - 1, 1) == "<")
+                s = substr(s, RSTART + RLENGTH)
+                if (here) continue
+                n++
+                dash[n] = (m ~ /^<<-/)
+                sub(/^<<-?[ \t]*/, "", m)
+                quoted[n] = (m ~ /^[\\\047"]/)
+                gsub(/[\\\047"]/, "", m)
+                word[n] = m
+            }
+        }
+        END { if (n == 0 && !bad) printf "%s", out }
+    '
+}
 
 # A path in the credo item STATUS tree: items/ followed by a numbered status folder
 # (1_todo, 2_done, 3_verified, 4_archived, and their subfolders like 1_clarify/2_go).
@@ -136,6 +178,32 @@ operand_in_items() { # segment base
     return 1
 }
 
+# True when every operand of the raw move (segment $1) is a plain word that the lexical
+# check above can judge: no expansion, glob, escape or split quote, and absolute when the
+# working directory is only a guess.
+followable() { # segment
+    local w first=yes dq sq
+    local -a words=()
+    case "$1" in
+        *[\$\`\*\?\[\~\\]*) return 1 ;;
+    esac
+    dq="${1//[^\"]/}"
+    sq="${1//[^\']/}"
+    if [ $((${#dq} % 2)) -ne 0 ] || [ $((${#sq} % 2)) -ne 0 ]; then return 1; fi
+    [ "$CWD_UNKNOWN" = yes ] || [ -z "$BASE" ] || return 0
+    read -r -a words <<< "$1" || true
+    for w in "${words[@]+"${words[@]}"}"; do
+        w="${w//\"/}"
+        w="${w//\'/}"
+        if [ "$first" = yes ]; then
+            [ "$w" = git ] || first=no
+            continue
+        fi
+        case "$w" in -*=*|-t?*) return 1 ;; -*|/*) ;; *) return 1 ;; esac
+    done
+    return 0
+}
+
 # cd/pushd segment: BASE becomes the directory it leads to, or "" when that cannot be
 # known (home, variable or no target).
 step_cd() { # segment
@@ -165,8 +233,18 @@ step_cd() { # segment
 # let the whole command decide as well (see the main loop).
 set_unknown() {
     UNKNOWN=yes
+    CWD_UNKNOWN=yes
     BASE="$cwd"
 }
+
+# Heredoc bodies are data (see the header). The rest of the command decides whether they
+# could be run.
+case "$cmd" in
+    *'<<'*)
+        outer="$(printf '%s\n' "$cmd" | strip_heredocs 2>/dev/null)" || outer=""
+        if [ -n "$outer" ] && ! [[ $outer =~ $RUNNER_RE ]]; then cmd="$outer"; fi
+        ;;
+esac
 
 # Segments: the command split at && ; | & ( ) { } and newlines. A failing sed falls
 # back to the whole command as one segment.
@@ -174,18 +252,23 @@ segments="$(printf '%s\n' "$cmd" | sed -e 's/&&/\n/g' -e 's/[;|&(){}]/\n/g')" ||
 
 BASE="$cwd"
 UNKNOWN=no
+CWD_UNKNOWN=no
 if [[ $cmd =~ $RISKY_RE ]]; then UNKNOWN=yes; fi
+nofollow=no
+if [[ $cmd =~ $NOFOLLOW_RE ]] || [[ $cmd =~ $RUNNER_RE ]]; then nofollow=yes; fi
+rest=""   # everything except the moves that were checked and are clean
 hit=no
 while IFS= read -r seg; do
-    if [[ $seg =~ $CD_RE ]]; then step_cd "$seg"; continue; fi
+    if [[ $seg =~ $CD_RE ]]; then rest+="$seg"$'\n'; step_cd "$seg"; continue; fi
     if [[ $seg =~ $POPD_RE ]]; then set_unknown; continue; fi
-    [[ $seg =~ $MOVE_RE ]] || continue
+    if ! [[ $seg =~ $MOVE_RE ]]; then rest+="$seg"$'\n'; continue; fi
     if touches_item_tree "$seg"; then hit=yes; break; fi
     if [ -n "$BASE" ] && operand_in_items "$seg" "$BASE"; then hit=yes; break; fi
+    if [ "$nofollow" = yes ] || ! followable "$seg"; then rest+="$seg"$'\n'; fi
 done <<< "$segments"
 # Working directory or operands could not be followed: a command that moves something
 # and names an item path anywhere is blocked as well.
-if [ "$UNKNOWN" = yes ] && touches_item_tree "$cmd" && [[ $cmd =~ $MOVE_WORD_RE ]]; then
+if [ "$UNKNOWN" = yes ] && touches_item_tree "$cmd" && [[ $rest =~ $MOVE_WORD_RE ]]; then
     hit=yes
 fi
 

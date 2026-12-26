@@ -128,6 +128,82 @@ allow "quoted relative destination into .credo/process from item cwd" \
 allow "command-wrapped move into .credo/process" \
     'command mv -f /tmp/log-tmp .credo/process/requirements/log.md' "$ROOT"
 
+# --- heredoc bodies and other segments that only name item paths ------------------
+IT=".credo/items/1_todo/2_go"
+allow "copy of another file, heredoc script for python names an item path" \
+    "D=\$(date +%F); cp .credo/process/a.md .credo/process/old/a.md
+python3 - <<'EOF'
+p = '$IT/94-x.md'
+EOF" "$ROOT"
+allow "variable destination, item path only in a heredoc body" \
+    "cp .credo/process/a.md \"\$TMPDIR/a.md\"; cat > /tmp/x.py <<'EOF'
+p = '$IT/94-x.md'
+EOF" "$ROOT"
+allow "heredoc body with a line that looks like an item move (written to a text file)" \
+    "cat > /tmp/note.md <<'EOF'
+mv $IT/94-x.md .credo/items/2_done/
+EOF" "$ROOT"
+allow "tab-stripped heredoc (<<-)" \
+    "$(printf 'cat > /tmp/note.md <<-EOF\n\tmv %s/94-x.md /tmp/\n\tEOF\ncp a b' "$IT")" "$ROOT"
+allow "two heredocs on one line" \
+    "cat <<A - <<'B' > /tmp/n
+mv $IT/1.md /tmp/
+A
+mv $IT/2.md /tmp/
+B
+rm /tmp/z" "$ROOT"
+allow "plain copy, another segment with expansion reads an item file" \
+    "cp /tmp/a /tmp/b; F=\$(ls $IT); echo \$F" "$ROOT"
+allow "plain copy with absolute paths after a cd to a variable path" \
+    "cd \"\$X\" && cp /tmp/a /tmp/b && cat $ROOT/$IT/94-x.md" "$ROOT"
+deny "item move after a heredoc" \
+    "cat > /tmp/n <<'EOF'
+text
+EOF
+mv $IT/94-x.md /tmp/" "$ROOT"
+deny "item move on the heredoc line" \
+    "cat <<'EOF' > /tmp/n && mv $IT/94-x.md /tmp/
+text
+EOF" "$ROOT"
+deny "item move in a heredoc fed to a shell" \
+    "bash <<'EOF'
+mv $IT/94-x.md /tmp/
+EOF" "$ROOT"
+deny "item move in a heredoc piped to a shell" \
+    "cat <<'EOF' | sh
+mv $IT/94-x.md /tmp/
+EOF" "$ROOT"
+deny "item move in a script file written by a heredoc and run" \
+    "cat > /tmp/x.sh <<'EOF'
+mv $IT/94-x.md /tmp/
+EOF
+/tmp/x.sh" "$ROOT"
+deny "item move in a command substitution of an unquoted heredoc" \
+    "cat <<EOF
+\$(mv $IT/94-x.md /tmp/)
+EOF" "$ROOT"
+deny "shift operator is no heredoc" \
+    "echo \$((1 << n))
+mv $IT/94-x.md /tmp/" "$ROOT"
+deny "here-string is no heredoc" \
+    "cat <<< EOF
+mv $IT/94-x.md /tmp/
+EOF" "$ROOT"
+deny "plain copy next to a variable item move" \
+    "D=$IT; cp /tmp/a /tmp/b; mv \$D/94-x.md /tmp/" "$ROOT"
+deny "relative move after a cd to a variable path" \
+    "D=$IT; cd \"\$D\"; mv 94-x.md /tmp/" "$ROOT"
+deny "glob operand next to a named item path" \
+    "ls \$PWD/$IT; mv .credo/*/1_todo/2_go/94-x.md /tmp/" "$ROOT"
+deny "brace list operand next to a named item path" \
+    "ls \$PWD/$IT; mv .credo/{items,x}/1_todo /tmp/" "$ROOT"
+deny "xargs move of listed item files" \
+    "ls $IT/* | xargs mv -t /tmp" "$ROOT"
+deny "bash -c with a cd into the item tree" \
+    "bash -c \"cd $IT; mv 94-x.md /tmp/; echo \$X\"" "$ROOT"
+deny "move in a loop over item files" \
+    "for f in $IT/*; do mv \$f /tmp/; done" "$ROOT"
+
 # --- fail-safe: empty input is allowed silently -----------------------------------
 out="$(printf '' | bash "$SUT" 2>&1)"; rc=$?
 check "empty stdin: exit" 0 "$rc"
