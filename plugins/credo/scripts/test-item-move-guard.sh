@@ -128,7 +128,7 @@ allow "quoted relative destination into .credo/process from item cwd" \
 allow "command-wrapped move into .credo/process" \
     'command mv -f /tmp/log-tmp .credo/process/requirements/log.md' "$ROOT"
 
-# --- #307: heredoc data and other segments that only name item paths ---------------
+# --- #307: only a command made of listed harmless steps may name an item path ---------------
 IT=".credo/items/1_todo/2_go"
 ITEM="$IT/94-x.md"
 PY="python3 - <<'EOF'
@@ -143,9 +143,18 @@ allow "text file written by a heredoc names an item path" \
     "cat > /tmp/note.md <<'EOF'
 see $ITEM
 EOF
-rm -f /tmp/old-\$X" "$ROOT"
-allow "plain copy, another segment with expansion reads the item folder" \
-    "cp /tmp/a /tmp/b; F=\$(ls $IT); echo \$F" "$ROOT"
+rm -f /tmp/old-\$(date +%F)" "$ROOT"
+allow "date variable in the target, another step lists the item folder" \
+    "set -e; D=\$(date +%Y-%m-%d-%H%M)
+mkdir -p .credo/process/old && mv -n .credo/process/a.md \".credo/process/old/a-\$D.md\"
+cp $ROOT/.credo/process/b.md .credo/process/old/b-\${D}.md; ls $IT | head -3" "$ROOT"
+allow "python heredoc that replaces text in an item file" \
+    "cp .credo/process/a.md .credo/process/a-\$(date +%F).md
+python3 - <<'EOF'
+from pathlib import Path
+p = Path('$ITEM')
+p.write_text(p.read_text().replace('open', 'built'))
+EOF" "$ROOT"
 # every one of these moves (or may move) an item file and stays blocked
 n=0
 while IFS= read -r -d '~' c; do
@@ -265,8 +274,78 @@ find $IT -name '*.md' -exec mv {} /tmp/\$X \;
 ~
 f() { mv "\$1" /tmp/; }; f $ITEM
 ~
+cat > /tmp/list <<'EOF'
+$ITEM
+EOF
+xargs mv -t /tmp < /tmp/list
+~
+cat > /tmp/list <<'EOF'
+$ITEM
+EOF
+while read -r f; do mv "\$f" /tmp/; done < /tmp/list
+~
+cat > /tmp/list <<'EOF'
+$ITEM
+EOF
+mv \$(cat /tmp/list) /tmp/
+~
+cat > /tmp/env <<'EOF'
+D=$IT
+EOF
+. /tmp/env
+mv "\$D/94-x.md" /tmp/
+~
+cp .credo/process/h.md .credo/process/h-\$(date +%F).md
+python3 - <<'EOF'
+from pathlib import Path
+Path('$ITEM').replace('/tmp/x')
+EOF
+~
+cp .credo/process/h.md .credo/process/h-\$(date +%F).md
+python3 - <<'EOF'
+from os import remove as r
+r('$ITEM')
+EOF
+~
+cp .credo/process/h.md .credo/process/h-\$(date +%F).md
+cat /tmp/code | python3 - | cat > /tmp/o <<'EOF'
+$ITEM
+EOF
+~
+mv /tmp/new-\$(date +%F).md $IT/
+~
+cp .credo/process/a-\$(date +%F).md $ITEM
+~
+mv /tmp/a-\$(date +%F).md 2>&1 $ITEM
+~
+mv /tmp/a-\$(date +%n).md /tmp/b; ls $IT
+~
+F=$ROOT/$ITEM; mv "\$F" /tmp/x
+~
+D=\$(date +%F); D=/../$ITEM; mv /tmp/\$D /tmp/y
+~
+rm \$(ls $IT/*)
+~
+ls \$X sub/$IT; rm -rf sub
+~
+ls \$X $IT; rm -rf ../project
+~
+ls \$X /tmp/wt/$IT; rm -f /tmp/wt
+~
+cp /tmp/a\$X /tmp/b >(cat) $ITEM
+~
+echo "
+python3 - <<'EOF'
+"; mv $ITEM /tmp/\$X
+EOF
+~
+echo a # && python3 - <<'EOF'
+mv $ITEM /tmp/\$X
+EOF
+~
 EOT
-check "#307 all blocked cases ran" 35 "$n"
+check "#307 all blocked cases ran" 55 "$n"
+deny "#307 a repo below /tmp/ gets no exception" "ls $IT; mv /tmp/wt/a-\$(date +%F) /tmp/x" "/tmp/wt"
 allow_long="cp $(head -c 60000 /dev/zero | tr '\0' a) /tmp/b"
 check "a huge command ends quickly" yes "$(SECONDS=0; verdict Bash "$allow_long; echo \$X $IT" "$ROOT" >/dev/null; [ "$SECONDS" -lt 20 ] && echo yes)"
 

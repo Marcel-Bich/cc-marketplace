@@ -23,10 +23,9 @@
 #   - shell expansion ($ or a backtick), a command wrapper (command, builtin, exec,
 #     xargs, env, sudo) or a backslash-escaped cd makes the operands unfollowable: then,
 #     and after an unknown working directory, a command that moves something and names
-#     an item path anywhere is blocked. One narrow exception (moves_provably_elsewhere):
-#     every move in the command is a plain one whose operands cannot reach the item tree;
-#   - the body of a quoted heredoc for "python3 -" or "cat > file" is data and left out, but
-#     only when it holds no move word and no Python call that moves, deletes or runs something.
+#     an item path anywhere is blocked. One exception (only_harmless_steps): every step of
+#     the command is on a short closed list, such as a copy below .credo/process/ with a
+#     date in its name next to a Python heredoc that only edits text.
 # Anything else is allowed.
 #
 # Known false positives (accepted): a legitimate non-move touch of an item file -
@@ -82,39 +81,6 @@ POPD_RE='^[[:space:]]*popd([[:space:]]|$)'
 # command wrappers, popd and a backslash-escaped cd. For these the whole command decides.
 RISKY_RE='[$`]|(^|[^[:alnum:]_./-])\\?(command|builtin|exec|xargs|env|sudo|popd)([[:space:]]|$)|\\cd([[:space:]]|$)'
 MOVE_WORD_RE='(^|[^[:alnum:]_./-])(mv|cp|rm)([[:space:]]|$)'
-
-# Never provable: wrappers, shells and other runners, loops and conditions, functions,
-# brace lists, line continuations, and any heredoc that was not recognised as data.
-OPAQUE_RE='(^|[^[:alnum:]_./-])\\?(command|builtin|exec|eval|source|xargs|parallel|env|sudo|su|doas|nohup|time|timeout|nice|flock|setsid|watch|find|make|at|batch|ssh|bash|sh|zsh|dash|ksh|fish|busybox|if|then|else|elif|while|until|for|do|case|select|function|alias|trap|ln|mount|mapfile|readarray|read|set|shopt)([^[:alnum:]_./-]|$)|<<|[{}\\]|[(][)]|(^|[[:space:];&|])\.[[:space:]]|SHELL'
-
-# The command without the bodies of heredocs that are plain data (see the header); the whole
-# command when a heredoc does not fit that shape exactly.
-strip_data_heredocs() {
-    awk '
-        function sink(l) {
-            if (l ~ /[#\\`"]/) return 0
-            return l ~ /(^|&&|;)[ \t]*python3?([ \t]+-)?[ \t]*<<[ \t]*\047[A-Za-z_][A-Za-z0-9_]*\047[ \t]*$/ \
-                || l ~ /(^|&&|;)[ \t]*cat[ \t]*>>?[ \t]*[A-Za-z0-9_.\/-]+[ \t]*<<[ \t]*\047[A-Za-z_][A-Za-z0-9_]*\047[ \t]*$/
-        }
-        { all = all $0 "\n" }
-        word != "" {
-            if ($0 == word) { word = ""; next }
-            if ($0 ~ /(^|[^A-Za-z0-9_])(mv|cp|rm)([^A-Za-z0-9_]|$)/ \
-                || $0 ~ /rename|os\.replace|os\.remove|unlink|rmtree|shutil|subprocess|system|popen|spawn|exec/) keep = 1
-            next
-        }
-        {
-            out = out $0 "\n"
-            if (sink($0) && gsub(/<</, "<<") == 1) {
-                word = $0
-                sub(/^.*<<[ \t]*\047/, "", word)
-                sub(/\047[ \t]*$/, "", word)
-                sub(/<<[ \t]*\047[A-Za-z0-9_]*\047[ \t]*\n$/, "\n", out)
-            }
-        }
-        END { printf "%s", (word != "" || keep) ? all : out }
-    '
-}
 
 # A path in the credo item STATUS tree: items/ followed by a numbered status folder
 # (1_todo, 2_done, 3_verified, 4_archived, and their subfolders like 1_clarify/2_go).
@@ -172,62 +138,93 @@ operand_in_items() { # segment base
     return 1
 }
 
-# True when no move in the command $1 can reach the item tree, wherever else the command
-# names it: every move word starts a plain segment, at most one plain cd opens the command,
-# and each operand is a literal path that is neither the item tree nor a folder above it. An
-# operand with an expansion needs a literal start below .credo/process/ or /tmp/ and no "..".
-moves_provably_elsewhere() { # command
-    local seg w dir base="$cwd" n=0 words_total cds first=yes q
+# True when the command $1 consists ONLY of steps known not to move an item file. This is a
+# closed list, not a search for bad shapes: anything not listed here returns 1.
+#   - NAME=$(date +FORMAT), the only expansion a move operand may hold (its value has no slash);
+#   - cd to a literal absolute path, set -e, and commands that only read or print;
+#   - cp, mv, rm (also with "git ") with plain options, every operand starting literally below
+#     .credo/process/ or /tmp/, without ".." and without the word "items";
+#   - cat > file <<'WORD', and python3 - <<'WORD' whose body names no call that moves or runs.
+only_harmless_steps() { # command
+    local line seg w word="" python="" names=" " rest last pseen
     local -a words=()
-    [ "${#1}" -le 20000 ] && [ -n "$cwd" ] || return 1
-    [[ $1 =~ $OPAQUE_RE ]] && return 1
-    words_total="$(printf '%s\n' "$1" | tr -c 'A-Za-z0-9_./\n-' '\n' | grep -cxE 'mv|cp|rm')" || return 1
-    cds="$(printf '%s\n' "$1" | tr -c 'A-Za-z0-9_./\n-' '\n' | grep -cxE 'cd|pushd|popd')" || true
-    while IFS= read -r seg; do
-        [[ $seg =~ [^[:space:]] ]] || continue
-        if [ "$cds" != 0 ]; then
-            # the one cd must be the first segment, with one literal absolute path
-            [ "$cds" = 1 ] && [ "$first" = yes ] || return 1
-            [[ $seg =~ ^[[:space:]]*cd[[:space:]]+(/[A-Za-z0-9_./-]*)[[:space:]]*$ ]] || return 1
-            resolve_path / "${BASH_REMATCH[1]}"
-            base="$RESOLVED"
-            cds=0
-            first=no
+    local tag_re="^(.*)<<[[:space:]]*'([A-Za-z_][A-Za-z0-9_]*)'[[:space:]]*\$"
+    local set_re='^([A-Za-z_][A-Za-z0-9_]*)="?DATE"?$'
+    local var_re='^([^$]*)[$]([{]([A-Za-z_][A-Za-z0-9_]*)[}]|([A-Za-z_][A-Za-z0-9_]*))(.*)$'
+    local cat_re='^cat[[:space:]]*>>?[[:space:]]*[A-Za-z0-9_./-]+$'
+    local read_re='^(echo|ls|cat|head|tail|wc|stat|date|mkdir|true|git[[:space:]]+(status|log|diff))([[:space:]]|$)'
+    local move_re='^((git[[:space:]]+)?(mv|rm)|cp)[[:space:]]+(.*)$'
+    local body_re='(^|[^A-Za-z0-9_])(os|mv|cp|rm)([^A-Za-z0-9_]|$)|rename|remove|unlink|rmtree|rmdir|shutil|subprocess|system|popen|Popen|spawn|exec|eval|import_|importlib|getattr|globals|move|replace'
+    [ "${#1}" -le 20000 ] || return 1
+    # a repo below /tmp/ would make /tmp/ operands reach an item tree
+    case "$cwd/" in /tmp/*) return 1 ;; esac
+    [[ $1 =~ /tmp/[^[:space:]]*\.credo ]] && return 1
+    while IFS= read -r line; do
+        if [ -n "$word" ]; then
+            if [ "$line" = "$word" ]; then word=""; continue; fi
+            [ "$python" = yes ] || continue
+            # text.replace("a", ...) with a first literal and a second argument is a string call
+            [[ $line != *.replace\(* ]] || line="$(printf '%s\n' "$line" | sed -E "s/\\.replace\\((\"[^\"]*\"|'[^']*'),//g")" || return 1
+            [[ $line =~ $body_re ]] && return 1
             continue
         fi
-        first=no
-        [[ $seg =~ $MOVE_RE ]] || continue
-        n=$((n + 1))
-        read -r -a words <<< "$(printf '%s' "$seg" | sed -E 's/^[[:space:]]*((git[[:space:]]+)?(mv|rm)|cp)([[:space:]]|$)//')" || true
-        [ "${#words[@]}" -gt 0 ] || return 1
-        for w in "${words[@]}"; do
-            q="${w//[^\"]/}"
-            [ $((${#q} % 2)) -eq 0 ] || return 1
-            q="${w//[^\']/}"
-            [ $((${#q} % 2)) -eq 0 ] || return 1
-            w="${w//\"/}"
-            w="${w//\'/}"
-            case "$w" in
-                *[\*\?\[\~\!]*|-*[=/]*|-t?*) return 1 ;;
-                -*) continue ;;
-                "") return 1 ;;
-                *[\$\`]*)
-                    case "$w" in *..*) return 1 ;; esac
-                    dir="${w%%[\$\`]*}"
-                    resolve_path "$base" "$dir"
-                    case "$dir" in */) RESOLVED="$RESOLVED/" ;; esac
-                    case "$RESOLVED" in */.credo/process/*|/tmp/*) continue ;; *) return 1 ;; esac
-                    ;;
-            esac
-            resolve_path "$base" "$w"
-            touches_item_tree "$RESOLVED" && return 1
-            case "$RESOLVED" in */.credo|*/.credo/items|*/.credo/items/*) return 1 ;; esac
-            for dir in "$base" "$cwd"; do
-                case "$dir/.credo/items/" in "${RESOLVED%/}/"*) return 1 ;; esac
+        [[ $line != *'$('* ]] || line="$(printf '%s\n' "$line" | sed -E 's/[$][(]date [+](%[FYmdHMSs]|[0-9_-])+[)]/DATE/g')" || return 1
+        if [[ $line =~ $tag_re ]]; then
+            line="${BASH_REMATCH[1]}"
+            word="${BASH_REMATCH[2]}"
+        fi
+        # nothing that quotes, nests, comments, continues or feeds a command in another way
+        case "$line" in *[\'\\\`\(\)\<\#\!]*) return 1 ;; esac
+        rest="${line//[^\"]/}"
+        [ $((${#rest} % 2)) -eq 0 ] || return 1
+        rest="$(printf '%s\n' "$line" | sed -E -e 's/&&|[|][|]/\n/g' -e 's/[;|]/\n/g')" || return 1
+        case "$rest" in *"&"*) return 1 ;; esac
+        python="" pseen="" last=""
+        while IFS= read -r seg; do
+            seg="${seg#"${seg%%[![:space:]]*}"}"
+            seg="${seg%"${seg##*[![:space:]]}"}"
+            python=""
+            [ -n "$seg" ] || continue
+            last="$seg"
+            if [[ $seg =~ $set_re ]]; then
+                [ "${BASH_REMATCH[1]}" != IFS ] || return 1
+                names="$names${BASH_REMATCH[1]} "
+                continue
+            fi
+            if [[ $seg =~ ^cd[[:space:]]+/[A-Za-z0-9_./-]*$ ]] || [ "$seg" = "set -e" ]; then continue; fi
+            if [ "$seg" = "python3 -" ]; then python=yes; pseen=yes; continue; fi
+            if [[ $seg =~ $read_re ]]; then
+                case "$seg" in *[{}]*) return 1 ;; esac
+                continue
+            fi
+            [[ $seg =~ $move_re ]] || return 1
+            rest="${BASH_REMATCH[3]}"
+            read -r -a words <<< "${BASH_REMATCH[4]}" || true
+            for w in "${words[@]}"; do
+                if [[ $w =~ ^-[a-z]+$ ]]; then
+                    if [ "$rest" = rm ]; then [[ $w =~ ^-[fv]+$ ]] || return 1; fi
+                    [[ $w =~ ^-[apfvnu]+$ ]] || return 1
+                    continue
+                fi
+                while [[ $w =~ $var_re ]]; do
+                    case "$names" in *" ${BASH_REMATCH[3]}${BASH_REMATCH[4]} "*) ;; *) return 1 ;; esac
+                    w="${BASH_REMATCH[1]}DATE${BASH_REMATCH[5]}"
+                done
+                [[ $w =~ ^\"([^\"]*)\"$ ]] && w="${BASH_REMATCH[1]}"
+                [[ $w =~ ^(/tmp/|(/[A-Za-z0-9_./-]*/)?\.credo/process/)[A-Za-z0-9_./-]*$ ]] || return 1
+                case "$w" in *..*|*items*) return 1 ;; esac
             done
-        done
-    done <<< "$(printf '%s\n' "$1" | sed -e 's/&&/\n/g' -e 's/[;|&()]/\n/g')"
-    [ "$n" = "$words_total" ]
+        done <<< "$rest"
+        # a heredoc belongs to the last step of its line, which must be a known reader; python3 -
+        # anywhere else would run code from another source
+        [ "$pseen" = "$python" ] || return 1
+        if [ -n "$word" ]; then
+            [ "$python" = yes ] || [[ $last =~ $cat_re ]] || return 1
+        elif [ "$python" = yes ]; then
+            return 1
+        fi
+    done <<< "$1"
+    [ -z "$word" ]
 }
 
 # cd/pushd segment: BASE becomes the directory it leads to, or "" when that cannot be
@@ -262,13 +259,6 @@ set_unknown() {
     BASE="$cwd"
 }
 
-case "$cmd" in
-    *"<<"*)
-        stripped="$(printf '%s\n' "$cmd" | strip_data_heredocs 2>/dev/null)" || stripped=""
-        [ -z "$stripped" ] || cmd="$stripped"
-        ;;
-esac
-
 # Segments: the command split at && ; | & ( ) { } and newlines. A failing sed falls
 # back to the whole command as one segment.
 segments="$(printf '%s\n' "$cmd" | sed -e 's/&&/\n/g' -e 's/[;|&(){}]/\n/g')" || segments="$cmd"
@@ -287,7 +277,7 @@ done <<< "$segments"
 # Working directory or operands could not be followed: a command that moves something
 # and names an item path anywhere is blocked as well.
 if [ "$UNKNOWN" = yes ] && touches_item_tree "$cmd" && [[ $cmd =~ $MOVE_WORD_RE ]] \
-    && ! moves_provably_elsewhere "$cmd"; then
+    && ! only_harmless_steps "$cmd"; then
     hit=yes
 fi
 
