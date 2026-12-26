@@ -29,7 +29,7 @@ export CREDO_PROJECT="$TMP/project/.credo/config"
 export CREDO_AGENT_SPAWN_CHECK=1
 export CREDO_PRESET_GUARD_TODAY=2030-06-15
 export CREDO_PRESET_GUARD_LOG="$TMP/guard.log"
-mkdir -p "$TMP/project/.credo" "$TMP/q/.credo" "$TMP/s/.credo" "$TMP/b/.credo" "$TMP/c/.credo"
+mkdir -p "$TMP/project/.credo" "$TMP/q/.credo" "$TMP/s/.credo" "$TMP/b/.credo" "$TMP/c/.credo" "$TMP/w/.credo"
 printf 'preset: balanced\n' > "$CREDO_PROJECT"
 QUALITY="$TMP/q/.credo/config"
 printf 'preset: quality\n' > "$QUALITY"
@@ -55,17 +55,29 @@ presets:
       model: claude-opus-5-5
       effort: medium
 YAML
-# balanced with the forbidden action overridden to block (the rest of the defaults inherited)
+# balanced with sonnet banned by the user: the built-in action (warn), and block
+WARN="$TMP/w/.credo/config"
+cat > "$WARN" <<'YAML'
+preset: balanced
+default-spawn-limits:
+  forbidden-models:
+    - model: claude-sonnet-5-5
+YAML
 BLOCK="$TMP/b/.credo/config"
 cat > "$BLOCK" <<'YAML'
 preset: balanced
 default-spawn-limits:
+  forbidden-models:
+    - model: claude-sonnet-5-5
   forbidden-action: block
 YAML
 # custom: every format feature and own spawn limits
 CUSTOM="$TMP/c/.credo/config"
 cat > "$CUSTOM" <<'YAML'
 preset: custom
+default-spawn-limits:
+  forbidden-models:
+    - model: claude-sonnet-5-5
 presets:
   custom:
     mainagent:
@@ -147,20 +159,20 @@ spawn() {
     run_hook "$(call Agent "{\"subagent_type\":\"general-purpose\",\"description\":\"$1\",\"model\":\"$2\",\"effort\":\"$3\"}" "${4:-$REPO}")"
 }
 
-LADDER_BAL='explore: 1+ haiku/low..xhigh; build: 1-4 haiku/xhigh, 5-6 opus/medium, 7-10 haiku/xhigh, 11+ opus/medium; review: 1+ haiku/xhigh; hard: 1-2 haiku/xhigh, 3-7 opus/medium, attempt 8 back-to-human'
+LADDER_BAL='explore: 1+ sonnet/low..medium; build: 1-4 sonnet/medium, 5-6 opus/medium, 7-10 sonnet/medium, 11+ opus/medium; review: 1+ sonnet/medium; hard: 1-2 sonnet/medium, 3-7 opus/medium, attempt 8 back-to-human'
 
 # --- a pair of the rung -----------------------------------------------------------------
-out="$(run_hook "$(call Agent '{"subagent_type":"general-purpose","model":"haiku","effort":"xhigh"}')")"
-check "build rung haiku/xhigh: allowed" allow "$(decision "$out")"
+out="$(run_hook "$(call Agent '{"subagent_type":"general-purpose","model":"sonnet","effort":"medium"}')")"
+check "build rung sonnet/medium: allowed" allow "$(decision "$out")"
 has "untagged: warning line" "[credo-preset] warning: untagged spawn - no [credo-role: <role>#<attempt>] tag, so no preset rung was looked up for it" "$(ctx "$out")"
-has "untagged: pair passes" "haiku/xhigh is allowed by a rung of the build/review/hard roles (untagged) (preset balanced)" "$(ctx "$out")"
+has "untagged: pair passes" "sonnet/medium is allowed by a rung of the build/review/hard roles (untagged) (preset balanced)" "$(ctx "$out")"
 has "untagged: names the preset command" "credo-preset.sh stage <role> <attempt>" "$(ctx "$out")"
 has "untagged: warning only" "Warning only; the spawn proceeds." "$(ctx "$out")"
 has "untagged: warning visible" "[credo-preset] warning: untagged spawn" "$(sysmsg "$out")"
-out="$(spawn 'build it [credo-role: build#1]' haiku xhigh)"
+out="$(spawn 'build it [credo-role: build#1]' sonnet medium)"
 lacks "tagged rung pair: no untagged warning" "untagged spawn" "$(ctx "$out")"
 check "tagged rung pair: no visible line" "" "$(sysmsg "$out")"
-out="$(run_hook "$(call Agent '{"subagent_type":"Explore","model":"haiku","effort":"low"}')")"
+out="$(run_hook "$(call Agent '{"subagent_type":"Explore","model":"sonnet","effort":"low"}')")"
 lacks "untagged Explore: no untagged warning" "untagged spawn" "$(ctx "$out")"
 out="$(run_hook "$(call Agent '{"subagent_type":"general-purpose","model":"opus","effort":"medium"}')")"
 has "untagged stronger: untagged warning too" "[credo-preset] warning: untagged spawn" "$(sysmsg "$out")"
@@ -171,32 +183,34 @@ check "full model id maps to the alias: allowed" allow "$(decision "$out")"
 
 # --- cost order: model first, then effort (#216) ------------------------------------------
 out="$(spawn 'review it [credo-role: review#1]' opus medium)"
-check "opus/medium satisfies a haiku/xhigh rung: allowed" allow "$(decision "$out")"
-has "stronger line names rung, role and max" "stronger than preset: opus/medium vs haiku/xhigh (review role, attempt 1 (tagged), preset balanced; within the max-allowed opus/medium) - report it." "$(sysmsg "$out")"
+check "opus/medium satisfies a sonnet/medium rung: allowed" allow "$(decision "$out")"
+has "stronger line names rung, role and max" "stronger than preset: opus/medium vs sonnet/medium (review role, attempt 1 (tagged), preset balanced; within the max-allowed opus/medium) - report it." "$(sysmsg "$out")"
 out="$(run_hook "$(call Agent '{"model":"opus","effort":"low"}')")"
 check "stronger model at a lower effort: allowed" allow "$(decision "$out")"
-has "opus/low vs haiku/xhigh" "stronger than preset: opus/low vs haiku/xhigh (" "$(ctx "$out")"
+has "opus/low vs sonnet/medium" "stronger than preset: opus/low vs sonnet/medium (" "$(ctx "$out")"
 out="$(spawn 'review it [credo-role: review#1]' opus xhigh)"
 check "opus/xhigh above the default max-allowed: denied" deny "$(decision "$out")"
 r="$(reason "$out")"
 has "max deny names the limit" "chosen opus/xhigh is above the max-allowed opus/medium of preset balanced - a hard limit, no preset exception or continue rule lifts it" "$r"
-has "max deny names the cheapest allowed pair" "the cheapest allowed pair here is haiku/xhigh" "$r"
-has "max deny gives the exact fix" "Fix: pass model: haiku, effort: xhigh, tag [credo-role: review#1]" "$r"
+has "max deny names the cheapest allowed pair" "the cheapest allowed pair here is sonnet/medium" "$r"
+has "max deny gives the exact fix" "Fix: pass model: sonnet, effort: medium, tag [credo-role: review#1]" "$r"
 has "deny explains the order" "Cost order of a pair: model first (haiku < sonnet < opus < fable), then effort" "$r"
-has "deny lists the spawn limits" "Spawn limits of preset balanced: max-allowed opus/medium, forbidden-models sonnet/any (warn)" "$r"
+has "deny lists the spawn limits" "Spawn limits of preset balanced: max-allowed opus/medium" "$r"
 out="$(run_hook "$(call Agent '{"model":"fable","effort":"low"}')")"
 check "fable above the max-allowed: denied" deny "$(decision "$out")"
-out="$(run_hook "$(call Agent '{"model":"sonnet","effort":"max"}')")"
+out="$(CREDO_PROJECT="$WARN" spawn 'review it [credo-role: review#1]' opus xhigh)"
+has "deny lists a configured forbidden entry" "max-allowed opus/medium, forbidden-models sonnet/any (warn)" "$(reason "$out")"
+out="$(CREDO_PROJECT="$WARN" run_hook "$(call Agent '{"model":"sonnet","effort":"max"}')")"
 check "sonnet/max (forbidden with warn): allowed" allow "$(decision "$out")"
 has "warn line names the entry" "forbidden model (warn): sonnet/max matches forbidden-models sonnet/any of preset balanced - allowed because the action is warn; report it." "$(sysmsg "$out")"
-has "warn line keeps the stronger note" "stronger than preset: sonnet/max vs haiku/xhigh" "$(ctx "$out")"
+has "warn line keeps the stronger note" "stronger than preset: sonnet/max vs sonnet/medium" "$(ctx "$out")"
 
 # --- below the rung / missing ---------------------------------------------------------
 out="$(run_hook "$(call Agent '{"subagent_type":"general-purpose","model":"haiku","effort":"high"}')")"
 check "haiku/high below every build rung: denied" deny "$(decision "$out")"
 r="$(reason "$out")"
-has "deny names the problem" "haiku/high is not allowed by any rung of the build/review/hard roles (untagged) (the cheapest allowed pair here is haiku/xhigh)" "$r"
-has "deny lists the allowed rungs once" "Allowed for the build/review/hard roles (untagged): haiku/xhigh or opus/medium." "$r"
+has "deny names the problem" "haiku/high is not allowed by any rung of the build/review/hard roles (untagged) (the cheapest allowed pair here is sonnet/medium)" "$r"
+has "deny lists the allowed rungs once" "Allowed for the build/review/hard roles (untagged): sonnet/medium or opus/medium." "$r"
 has "deny names the lookup command with its absolute path" "bash $HERE/credo-preset.sh stage <role> <attempt>" "$r"
 has "deny says how to declare the role" "Declare role and attempt with [credo-role: <role>#<attempt>]" "$r"
 has "deny shows the ladder" "Active ladder: $LADDER_BAL." "$r"
@@ -221,61 +235,63 @@ out="$(run_hook "$(call Agent '{"model":"us.anthropic.claude-opus-4-v1:0","effor
 check "Bedrock id us.anthropic.claude-opus-4-v1:0 -> opus: allowed" allow "$(decision "$out")"
 out="$(run_hook "$(call Agent '{"model":"claude-opus-5-5[1m]","effort":"medium"}')")"
 check "context suffix [1m] stripped: allowed" allow "$(decision "$out")"
+out="$(run_hook "$(call Agent '{"model":"claude-opus-5-6[1m]","effort":"medium"}')")"
+check "context suffix [1m] on a 5.6 id: allowed" allow "$(decision "$out")"
 out="$(run_hook "$(call Agent '{"model":"claude-opus-4@20250514","effort":"medium"}')")"
 check "Vertex id with @date: allowed" allow "$(decision "$out")"
 out="$(run_hook "$(call Agent '{"model":"claude-3-5-sonnet-20241022","effort":"max"}')")"
 has "old-style full id maps to sonnet" "stronger than preset: sonnet/max" "$(ctx "$out")"
 
 # --- role tag, ranges and read-only types ---------------------------------------------
-out="$(spawn 'find X [credo-role: explore]' haiku low)"
+out="$(spawn 'find X [credo-role: explore]' sonnet low)"
 check "general-purpose tagged explore at the bottom of the range: allowed" allow "$(decision "$out")"
-has "range rung named in the advisory" "ok: role explore, attempt not given (single rung), expected rung haiku/low..xhigh, chosen haiku/low (preset balanced)." "$(ctx "$out")"
-out="$(spawn 'find X [credo-role: explore]' haiku high)"
+has "range rung named in the advisory" "ok: role explore, attempt not given (single rung), expected rung sonnet/low..medium, chosen sonnet/low (preset balanced)." "$(ctx "$out")"
+out="$(spawn 'find X [credo-role: explore]' sonnet medium)"
 check "explore inside the effort range: allowed" allow "$(decision "$out")"
-has "inside the range: ok line" "expected rung haiku/low..xhigh, chosen haiku/high" "$(ctx "$out")"
-out="$(run_hook "$(call Agent '{"subagent_type":"general-purpose","prompt":"x\n[credo-role: review]\ny","model":"haiku","effort":"xhigh"}')")"
+has "inside the range: ok line" "expected rung sonnet/low..medium, chosen sonnet/medium" "$(ctx "$out")"
+out="$(run_hook "$(call Agent '{"subagent_type":"general-purpose","prompt":"x\n[credo-role: review]\ny","model":"sonnet","effort":"medium"}')")"
 check "role tag in the prompt: allowed" allow "$(decision "$out")"
 out="$(run_hook "$(call Agent '{"subagent_type":"Explore","description":"[credo-role: hard#3]","model":"haiku","effort":"low"}')")"
 check "Explore tagged hard#3 checks the hard ladder: denied" deny "$(decision "$out")"
 has "tagged deny names the role" "Allowed for the hard role, attempt 3 (tagged): opus/medium." "$(reason "$out")"
 for t in web-fetch claude-code-guide caveman:cavecrew-investigator; do
-    out="$(run_hook "$(call Agent "{\"subagent_type\":\"$t\",\"model\":\"haiku\",\"effort\":\"low\"}")")"
+    out="$(run_hook "$(call Agent "{\"subagent_type\":\"$t\",\"model\":\"sonnet\",\"effort\":\"low\"}")")"
     check "read-only type $t maps to explore: allowed" allow "$(decision "$out")"
 done
 
-# --- attempt in the role tag (balanced hard: 1-2 haiku/xhigh, 3-7 opus/medium, 8 back-to-human)
+# --- attempt in the role tag (balanced hard: 1-2 sonnet/medium, 3-7 opus/medium, 8 back-to-human)
 hard() { # <attempt suffix> <model> <effort> [cwd]
     spawn "fix it [credo-role: hard$1]" "$2" "$3" "${4:-$REPO}"
 }
 out="$(hard '#3' opus medium)"
 check "hard#3 on its rung opus/medium: allowed" allow "$(decision "$out")"
 has "ok names role, attempt, expected rung, chosen pair" "[credo-preset] ok: role hard, attempt 3, expected rung opus/medium, chosen opus/medium (preset balanced)." "$(ctx "$out")"
-out="$(hard '#1' haiku xhigh)"
-check "hard#1 on its rung haiku/xhigh: allowed" allow "$(decision "$out")"
-out="$(hard '#3' haiku xhigh)"
+out="$(hard '#1' sonnet medium)"
+check "hard#1 on its rung sonnet/medium: allowed" allow "$(decision "$out")"
+out="$(hard '#3' sonnet medium)"
 check "hard#3 with the attempt-1 rung: denied" deny "$(decision "$out")"
 r="$(reason "$out")"
-has "cheaper deny names role, attempt, rung, chosen" "Role hard, attempt 3 expects opus/medium; chosen haiku/xhigh is cheaper than the expected rung opus/medium (the cheapest allowed pair here is opus/medium)" "$r"
+has "cheaper deny names role, attempt, rung, chosen" "Role hard, attempt 3 expects opus/medium; chosen sonnet/medium is cheaper than the expected rung opus/medium (the cheapest allowed pair here is opus/medium)" "$r"
 has "cheaper deny gives the exact fix" "Fix: pass model: opus, effort: medium, tag [credo-role: hard#3]" "$r"
 has "cheaper deny says how the attempt grows" "grows by one per failed try" "$r"
 out="$(hard '#3' opus max)"
 check "hard#3 opus/max above the max-allowed: denied" deny "$(decision "$out")"
 out="$(hard '#1' opus low)"
-check "hard#1 opus/low above the haiku/xhigh rung: allowed" allow "$(decision "$out")"
-has "stronger line vs the attempt rung" "stronger than preset: opus/low vs haiku/xhigh (hard role, attempt 1 (tagged), preset balanced; within the max-allowed opus/medium)" "$(sysmsg "$out")"
+check "hard#1 opus/low above the sonnet/medium rung: allowed" allow "$(decision "$out")"
+has "stronger line vs the attempt rung" "stronger than preset: opus/low vs sonnet/medium (hard role, attempt 1 (tagged), preset balanced; within the max-allowed opus/medium)" "$(sysmsg "$out")"
 out="$(hard '' opus medium)"
 check "multi-rung role without attempt: denied" deny "$(decision "$out")"
 r="$(reason "$out")"
 has "missing attempt: names the tag form" "role hard has more than one rung, so the role tag needs the attempt: [credo-role: hard#<attempt>]" "$r"
-has "missing attempt: attempt -> rung map" "Attempt -> rung: hard: 1-2 haiku/xhigh, 3-7 opus/medium, attempt 8 back-to-human." "$r"
-has "missing attempt: example tag" "Example: first try of hard: pass model: haiku, effort: xhigh, tag [credo-role: hard#1]." "$r"
-out="$(spawn '[credo-role: build#5]' haiku xhigh)"
-check "balanced build#5 is the opus/medium stage: haiku/xhigh denied" deny "$(decision "$out")"
-out="$(spawn '[credo-role: build#7]' haiku xhigh)"
-check "balanced build#7 is haiku/xhigh again: allowed" allow "$(decision "$out")"
+has "missing attempt: attempt -> rung map" "Attempt -> rung: hard: 1-2 sonnet/medium, 3-7 opus/medium, attempt 8 back-to-human." "$r"
+has "missing attempt: example tag" "Example: first try of hard: pass model: sonnet, effort: medium, tag [credo-role: hard#1]." "$r"
+out="$(spawn '[credo-role: build#5]' sonnet medium)"
+check "balanced build#5 is the opus/medium stage: sonnet/medium denied" deny "$(decision "$out")"
+out="$(spawn '[credo-role: build#7]' sonnet medium)"
+check "balanced build#7 is sonnet/medium again: allowed" allow "$(decision "$out")"
 out="$(spawn '[credo-role: build#40]' opus medium)"
 check "balanced build until-done opus/medium serves any later attempt: allowed" allow "$(decision "$out")"
-out="$(run_hook "$(call Agent '{"prompt":"go\n[credo-role: review #2]","model":"haiku","effort":"xhigh"}')")"
+out="$(run_hook "$(call Agent '{"prompt":"go\n[credo-role: review #2]","model":"sonnet","effort":"medium"}')")"
 check "attempt tag with a space in the prompt: allowed" allow "$(decision "$out")"
 has "spaced tag parsed" "role review, attempt 2" "$(ctx "$out")"
 for a in '#x' '#0' '#'; do
@@ -294,25 +310,25 @@ out="$(hard '#9' opus medium)"
 check "attempt past back-to-human: denied" deny "$(decision "$out")"
 
 # --- Explore / Plan: explore role only, quality allowed-pairs and min-allowed -----------
-out="$(run_hook "$(call Agent '{"subagent_type":"Explore","model":"haiku","effort":"low"}')")"
+out="$(run_hook "$(call Agent '{"subagent_type":"Explore","model":"sonnet","effort":"low"}')")"
 check "Explore on the explore rung: allowed" allow "$(decision "$out")"
-has "Explore advisory: untagged read-only = explore attempt 1" "ok: role explore, attempt 1, expected rung haiku/low..xhigh, chosen haiku/low" "$(ctx "$out")"
+has "Explore advisory: untagged read-only = explore attempt 1" "ok: role explore, attempt 1, expected rung sonnet/low..medium, chosen sonnet/low" "$(ctx "$out")"
 out="$(run_hook "$(call Agent '{"subagent_type":"Plan","model":"opus","effort":"medium"}')")"
 check "Plan above the explore range: allowed" allow "$(decision "$out")"
-has "Plan stronger line" "stronger than preset: opus/medium vs haiku/low..xhigh" "$(ctx "$out")"
+has "Plan stronger line" "stronger than preset: opus/medium vs sonnet/low..medium" "$(ctx "$out")"
 out="$(run_hook "$(call Agent '{"subagent_type":"Explore"}')")"
 check "Explore without model/effort: denied" deny "$(decision "$out")"
 out="$(CREDO_PROJECT="$QUALITY" run_hook "$(call Agent '{"subagent_type":"Explore","model":"haiku","effort":"low"}')")"
-check "quality: Explore below the min-allowed haiku/xhigh: denied" deny "$(decision "$out")"
-has "min deny names the limit" "chosen haiku/low is below the min-allowed haiku/xhigh of preset quality - a hard limit" "$(reason "$out")"
-has "Explore deny lists only the explore rung" "Allowed for the explore role, attempt 1 (Explore, untagged): haiku/xhigh or opus/medium." "$(reason "$out")"
+check "quality: Explore below the min-allowed sonnet/medium: denied" deny "$(decision "$out")"
+has "min deny names the limit" "chosen haiku/low is below the min-allowed sonnet/medium of preset quality - a hard limit" "$(reason "$out")"
+has "Explore deny lists only the explore rung" "Allowed for the explore role, attempt 1 (Explore, untagged): sonnet/medium or opus/medium." "$(reason "$out")"
 out="$(CREDO_PROJECT="$QUALITY" run_hook "$(call Agent '{"subagent_type":"Explore","model":"opus","effort":"medium"}')")"
 check "quality: Explore opus/medium (second allowed pair): allowed" allow "$(decision "$out")"
-out="$(CREDO_PROJECT="$QUALITY" run_hook "$(call Agent '{"subagent_type":"Explore","model":"haiku","effort":"xhigh"}')")"
-check "quality: Explore haiku/xhigh (first allowed pair): allowed" allow "$(decision "$out")"
-out="$(CREDO_PROJECT="$QUALITY" run_hook "$(call Agent '{"subagent_type":"Explore","model":"haiku","effort":"max"}')")"
-check "quality: Explore haiku/max between the allowed pairs: denied" deny "$(decision "$out")"
-has "between deny: nothing in between" "is not one of the pairs of the expected rung haiku/xhigh or opus/medium - nothing in between is allowed" "$(reason "$out")"
+out="$(CREDO_PROJECT="$QUALITY" run_hook "$(call Agent '{"subagent_type":"Explore","model":"sonnet","effort":"medium"}')")"
+check "quality: Explore sonnet/medium (first allowed pair): allowed" allow "$(decision "$out")"
+out="$(CREDO_PROJECT="$QUALITY" run_hook "$(call Agent '{"subagent_type":"Explore","model":"sonnet","effort":"high"}')")"
+check "quality: Explore sonnet/high between the allowed pairs: denied" deny "$(decision "$out")"
+has "between deny: nothing in between" "is not one of the pairs of the expected rung sonnet/medium or opus/medium - nothing in between is allowed" "$(reason "$out")"
 
 # --- fork: parent model ---------------------------------------------------------------
 TR="$TMP/sess.jsonl"
@@ -323,15 +339,15 @@ out="$(run_hook "$(call Agent '{"subagent_type":"fork","prompt":"x"}' "$REPO" "$
 check "fork with an opus parent (= max-allowed model): allowed" allow "$(decision "$out")"
 has "fork: effort not checkable, visible" "fork ok, fork effort not checkable: the parent model opus is the max-allowed model" "$(sysmsg "$out")"
 TRH="$TMP/sessh.jsonl"
-printf '%s\n' '{"type":"assistant","message":{"model":"claude-haiku-5-5","content":[]}}' > "$TRH"
+printf '%s\n' '{"type":"assistant","message":{"model":"claude-sonnet-5-6","content":[]}}' > "$TRH"
 out="$(run_hook "$(call Agent '{"subagent_type":"fork"}' "$REPO" "$TRH")")"
-check "balanced: fork with a haiku parent: allowed" allow "$(decision "$out")"
-has "fork below the max model: plain ok" "fork ok: parent model haiku is >= a rung model" "$(ctx "$out")"
+check "balanced: fork with a sonnet parent: allowed" allow "$(decision "$out")"
+has "fork below the max model: plain ok" "fork ok: parent model sonnet is >= a rung model" "$(ctx "$out")"
 check "fork below the max model: not visible" "" "$(sysmsg "$out")"
 TR2="$TMP/sess2.jsonl"
 printf '%s\n' '{"type":"assistant","message":{"model":"claude-sonnet-5-5","content":[]}}' > "$TR2"
-out="$(run_hook "$(call Agent '{"subagent_type":"fork"}' "$REPO" "$TR2")")"
-check "balanced: fork with a sonnet parent (forbidden, warn): allowed" allow "$(decision "$out")"
+out="$(CREDO_PROJECT="$WARN" run_hook "$(call Agent '{"subagent_type":"fork"}' "$REPO" "$TR2")")"
+check "ban with warn: fork with a sonnet parent: allowed" allow "$(decision "$out")"
 has "fork sonnet: warn note" "forbidden model (warn): the fork inherits sonnet" "$(sysmsg "$out")"
 out="$(CREDO_PROJECT="$QUALITY" run_hook "$(call Agent '{"subagent_type":"fork","model":"opus","effort":"max"}' "$REPO" "$TR2")")"
 check "quality: fork with a sonnet parent (< opus rungs): denied, call model ignored" deny "$(decision "$out")"
@@ -400,7 +416,7 @@ check "exception above the max-allowed grants nothing: denied" deny "$(decision 
 has "exception above max: hard limit named" "above the max-allowed opus/medium of preset strict - a hard limit, no preset exception or continue rule lifts it" "$(reason "$out")"
 out="$(CREDO_PROJECT="$QUALITY" run_hook "$(call Agent '{"model":"haiku","effort":"high"}' "$RR")")"
 check "exception below the min-allowed grants nothing (quality): denied" deny "$(decision "$out")"
-has "exception below min: hard limit named" "below the min-allowed haiku/xhigh of preset quality" "$(reason "$out")"
+has "exception below min: hard limit named" "below the min-allowed sonnet/medium of preset quality" "$(reason "$out")"
 
 # linked worktree: .credo lives in the main checkout
 git -C "$RR" -c core.hooksPath=/dev/null -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m init
@@ -449,7 +465,7 @@ check "exception outside Rules (temporary): denied" deny "$(decision "$out")"
 # --- exceptions with a tagged attempt, owner rules at back-to-human (balanced) ----------
 out="$(run_hook "$(call Agent '{"description":"[credo-role: review#2]","model":"haiku","effort":"high"}' "$RR")")"
 check "tagged attempt: RULES.md exception still counts: allowed" allow "$(decision "$out")"
-has "exception line names the expected rung" "ok by preset exception (RULES.md): haiku/high for the review role, attempt 2 (tagged) (preset balanced), expected rung without it: haiku/xhigh." "$(ctx "$out")"
+has "exception line names the expected rung" "ok by preset exception (RULES.md): haiku/high for the review role, attempt 2 (tagged) (preset balanced), expected rung without it: sonnet/medium." "$(ctx "$out")"
 out="$(hard '#8' opus medium "$RR")"
 check "back-to-human: exception for other roles does not allow hard: denied" deny "$(decision "$out")"
 
@@ -468,7 +484,7 @@ out="$(hard '#8' opus medium "$CR")"
 check "preset continue: last rung at back-to-human: allowed" allow "$(decision "$out")"
 has "continue: visible owner-rule note" "[credo-preset] attempt 8 is back-to-human in preset balanced, continuing per owner rule RULES.md" "$(sysmsg "$out")"
 has "continue: expects the last rung" "expected rung opus/medium, chosen opus/medium" "$(ctx "$out")"
-out="$(hard '#8' haiku xhigh "$CR")"
+out="$(hard '#8' sonnet medium "$CR")"
 check "preset continue: below the last rung: denied" deny "$(decision "$out")"
 has "continue deny: last rung named" "Role hard, attempt 8 expects opus/medium (attempt is back-to-human, continuing on the last rung)" "$(reason "$out")"
 out="$(hard '#8' opus max "$CR")"
@@ -513,7 +529,7 @@ check "agent-decision continue rule: denied" deny "$(decision "$out")"
 
 # --- other preset ---------------------------------------------------------------------
 out="$(CREDO_PROJECT="$QUALITY" run_hook "$(call Agent '{"model":"haiku","effort":"xhigh"}')")"
-check "quality preset: haiku/xhigh below opus/medium: denied" deny "$(decision "$out")"
+check "quality preset: haiku/xhigh below the min-allowed sonnet/medium: denied" deny "$(decision "$out")"
 has "quality preset named" "(preset quality)" "$(reason "$out")"
 out="$(CREDO_PROJECT="$QUALITY" run_hook "$(call Agent '{"model":"opus","effort":"medium"}')")"
 check "quality preset: opus/medium: allowed" allow "$(decision "$out")"
@@ -526,14 +542,25 @@ check "forbidden-action block in the project config: sonnet denied" deny "$(deci
 has "block deny names the entry" "chosen sonnet/max is forbidden in preset balanced (forbidden-models sonnet/any, action block) - a hard limit, no preset exception lifts it" "$(reason "$out")"
 out="$(CREDO_PROJECT="$BLOCK" run_hook "$(call Agent '{"model":"opus","effort":"xhigh"}')")"
 check "block layer keeps the inherited max-allowed: opus/xhigh denied" deny "$(decision "$out")"
-out="$(CREDO_PROJECT="$BLOCK" run_hook "$(call Agent '{"model":"haiku","effort":"xhigh"}')")"
-check "block layer: haiku/xhigh still allowed" allow "$(decision "$out")"
+out="$(CREDO_PROJECT="$BLOCK" run_hook "$(call Agent '{"model":"opus","effort":"medium"}')")"
+check "block layer: opus/medium still allowed" allow "$(decision "$out")"
 out="$(CREDO_PROJECT="$BLOCK" run_hook "$(call Agent '{"subagent_type":"fork"}' "$REPO" "$TR2")")"
 check "block layer: fork with a sonnet parent denied" deny "$(decision "$out")"
 has "fork block named" "which forbidden-models blocks at every effort (sonnet/any)" "$(reason "$out")"
 printf '%s\n' 'preset exception: build -> sonnet/high' > "$CR/.credo/RULES.md"
 out="$(CREDO_PROJECT="$BLOCK" run_hook "$(call Agent '{"description":"[credo-role: build#1]","model":"sonnet","effort":"high"}' "$CR")")"
 check "block wins over a preset exception: denied" deny "$(decision "$out")"
+
+# --- no built-in ban: sonnet/medium passes without a forbidden warning (#299) ----------
+for f in "$CREDO_PROJECT" "$QUALITY"; do
+    n="$(sed -n 's/^preset: //p' "$f")"
+    out="$(CREDO_PROJECT="$f" spawn 'find X [credo-role: explore#1]' sonnet medium)"
+    check "$n: sonnet/medium allowed" allow "$(decision "$out")"
+    check "$n: sonnet/medium without a visible warning" "" "$(sysmsg "$out")"
+done
+out="$(CREDO_PROJECT="$QUALITY" spawn 'find X [credo-role: explore#1]' haiku xhigh)"
+check "quality: haiku/xhigh denied" deny "$(decision "$out")"
+has "quality: haiku/xhigh is below the min-allowed" "chosen haiku/xhigh is below the min-allowed sonnet/medium" "$(reason "$out")"
 
 # --- custom preset: every format feature and own spawn limits --------------------------
 cu() { CREDO_PROJECT="$CUSTOM" spawn "$1" "$2" "$3"; }
@@ -585,8 +612,8 @@ presets:
           roles: [review]
           action: block
     review:
-      model: claude-haiku-5-5
-      effort: xhigh
+      model: claude-sonnet-5-6
+      effort: medium
   ring-a:
     extends: ring-b
   ring-b:

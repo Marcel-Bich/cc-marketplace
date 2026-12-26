@@ -232,18 +232,15 @@ budget - save tokens, still good results
    Author's experience: "I use it for many parallel sessions (4 or more),
    otherwise the weekly limit burns too fast."
 
-Every preset has hard spawn limits: never above claude-opus-5-5 / medium
-(max-allowed), and claude-sonnet-5-5 is listed in forbidden-models with a
-warning (set "forbidden-action: block" under default-spawn-limits in your
-config to block it instead).
+Every preset has a hard spawn limit: never above claude-opus-5-6 / medium
+(max-allowed). No model is forbidden by default. To ban one, list it in
+forbidden-models under default-spawn-limits in your config ("forbidden-action:
+warn" only notes it, "block" denies it); an entry covers every version of
+that model.
 
 Every preset also carries prompts: a universal-prompt for every agent, a
 mainagent-prompt for the main agent and a subagent-prompt per role or stage.
 Run the preset helper to see them in full.
-
-Why no Sonnet 5.5? In our tests sonnet scored below haiku at xhigh on every
-effort level, including code review, and cost more. Its only advantage was
-speed, so we do not recommend it. You can still use it in a custom preset.
 
 Custom: describe how you want it, or write your own preset under "presets:"
 in the credo config and select it with "preset: <name>". Every stage takes a
@@ -257,32 +254,32 @@ forbidden-models per preset.
 What else you can do (examples)
 -------------------------------
 a) Your own instructions for the main agent and for every agent:
-   mainagent: {model: claude-opus-5-5, effort: medium, mainagent-prompt: "KISS: simplest working solution, effort counts."}
+   mainagent: {model: claude-opus-5-6, effort: medium, mainagent-prompt: "KISS: simplest working solution, effort counts."}
    universal-prompt: "Answer in short sentences."
 
 b) A quick first check, then a thorough one (subagent-prompt per stage):
    review:
-     - {model: claude-haiku-5-5, effort: low, attempts: 1, subagent-prompt: "Check only the surface and report back fast."}
-     - {model: claude-haiku-5-5, effort: xhigh, attempts: 2}
+     - {model: claude-sonnet-5-6, effort: low, attempts: 1, subagent-prompt: "Check only the surface and report back fast."}
+     - {model: claude-sonnet-5-6, effort: medium, attempts: 2}
 
 c) Escalate only the effort, not the model:
    build:
-     - {model: claude-haiku-5-5, effort: low,   attempts: 2}
-     - {model: claude-haiku-5-5, effort: xhigh, attempts: 2}
+     - {model: claude-sonnet-5-6, effort: low,   attempts: 2}
+     - {model: claude-sonnet-5-6, effort: medium, attempts: 2}
      - back-to-human
 
 d) No attempt limit (until-done; budget caps still stop, repeated
    failure without progress goes back to you):
    hard:
-     - {model: claude-opus-5-5, effort: medium, attempts: until-done}
+     - {model: claude-opus-5-6, effort: medium, attempts: until-done}
 
 e) A different preset per project: put "preset: budget" into the
    project's .credo/config, keep "preset: balanced" globally.
 
-f) Your own preset with any model, e.g. sonnet for narrow fixes:
+f) Your own preset with any model, e.g. haiku for narrow fixes:
    presets:
      my-mix:
-       build: {model: claude-sonnet-5-5, effort: low}
+       build: {model: claude-haiku-5-5, effort: xhigh}
        ...
    preset: my-mix
 

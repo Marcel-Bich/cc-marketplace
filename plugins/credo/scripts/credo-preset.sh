@@ -235,16 +235,19 @@ import sys
 ROLES = ("explore", "build", "review", "hard")
 PRESET_KEYS = ("extends", "universal-prompt", "mainagent", "spawn-limits") + ROLES
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
-# known model ids in cost order (haiku < sonnet < opus)
-MODEL_IDS = ("claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5")
-MODELS = {"claude-haiku-5-5": "haiku", "claude-opus-5-5": "opus", "claude-sonnet-5-5": "sonnet"}
+FAMILIES = ("haiku", "sonnet", "opus")  # in cost order
+# known model ids in cost order, older before newer within a family
+MODEL_IDS = ("claude-haiku-5-5", "claude-sonnet-5-5", "claude-sonnet-5-6",
+             "claude-opus-5-5", "claude-opus-5-6")
+MODELS = {m: m.split("-")[1] for m in MODEL_IDS}
+NEWEST = {MODELS[m]: m for m in MODEL_IDS}  # family -> its newest id
 ANY = "any"
 STAGE_KEYS = ("model", "effort", "allowed-pairs", "attempts", "subagent-prompt")
 LIMIT_KEYS = ("min-allowed", "max-allowed", "forbidden-models", "forbidden-action")
 FORBIDDEN_KEYS = ("model", "effort", "roles", "action")
 ACTIONS = ("warn", "block")
 # fallback when no layer sets a valid max-allowed (same as templates/presets.default.yaml)
-DEFAULT_MAX = ("claude-opus-5-5", "medium")
+DEFAULT_MAX = ("claude-opus-5-6", "medium")
 UNTIL = "until-done"
 DEFAULT = "balanced"
 STAGE_FIELDS = ("preset", "role", "attempt", "stage", "model", "alias", "effort", "allowed",
@@ -288,8 +291,22 @@ def join_prompt(*parts):
 
 
 def cost(pair):
-    """Cost order of a pair: model first (haiku < sonnet < opus), then effort."""
-    return (MODEL_IDS.index(pair[0]), EFFORTS.index(pair[1]))
+    """Cost order of a pair: model family first (haiku < sonnet < opus), then effort.
+    Versions of one family cost the same, as in the spawn guard."""
+    return (FAMILIES.index(MODELS[pair[0]]), EFFORTS.index(pair[1]))
+
+
+def cost_newest(pair):
+    """Sort key: cost, then the newer version of a family first."""
+    return cost(pair) + (-MODEL_IDS.index(pair[0]),)
+
+
+def model_span(lo, hi):
+    """Model ids from lo to hi: the named ends, the newest id of each family in between."""
+    if MODELS[lo] == MODELS[hi]:
+        return list(MODEL_IDS[MODEL_IDS.index(lo):MODEL_IDS.index(hi) + 1])
+    between = FAMILIES[FAMILIES.index(MODELS[lo]) + 1:FAMILIES.index(MODELS[hi])]
+    return [lo] + [NEWEST[f] for f in between] + [hi]
 
 
 def check_model(model, where):
@@ -320,7 +337,7 @@ def parse_values(raw, field, where):
     universe = MODEL_IDS if field == "model" else EFFORTS
     check = check_model if field == "model" else check_effort
     if isinstance(raw, str) and raw == ANY:
-        return list(universe), (ANY,)
+        return list(NEWEST.values() if field == "model" else universe), (ANY,)
     if isinstance(raw, dict):
         for key in raw:
             if key not in ("from", "to"):
@@ -334,7 +351,8 @@ def parse_values(raw, field, where):
         if lo > hi:
             raise RoleError("the %s range of %s goes from %s to %s - from must not lie above to"
                             % (field, where, raw["from"], raw["to"]))
-        return list(universe[lo:hi + 1]), ("range", raw["from"], raw["to"])
+        values = model_span(raw["from"], raw["to"]) if field == "model" else list(universe[lo:hi + 1])
+        return values, ("range", raw["from"], raw["to"])
     check(raw, where)
     return [raw], ("fixed", raw)
 
@@ -553,7 +571,9 @@ def within(pair, limits):
 
 
 def forbidden_for(pair, role, limits):
-    return [f for f in limits["forbidden"] if role in f["roles"] and pair in f["pairs"]]
+    """Matching entries; compared by model family, as in the spawn guard."""
+    return [f for f in limits["forbidden"] if role in f["roles"]
+            and any(cost(pair) == cost(p) for p in f["pairs"])]
 
 
 def apply_limits(roles, limits, name):
@@ -570,16 +590,16 @@ def apply_limits(roles, limits, name):
             for entry in stage["entries"]:
                 if not entry["any"]:
                     explicit |= entry["pairs"]
-            above = sorted((p for p in explicit if cost(p) > cost(limits["max"])), key=cost)
+            above = sorted((p for p in explicit if cost(p) > cost(limits["max"])), key=cost_newest)
             below = sorted((p for p in explicit if limits["min"] and cost(p) < cost(limits["min"])),
-                           key=cost)
+                           key=cost_newest)
             if above:
                 warn("%s requests %s above the max-allowed %s/%s"
                      % ((where, ", ".join("%s/%s" % p for p in above)) + limits["max"]))
             if below:
                 warn("%s requests %s below the min-allowed %s/%s"
                      % ((where, ", ".join("%s/%s" % p for p in below)) + limits["min"]))
-            bad = sorted((p for p in explicit if forbidden_for(p, role, limits)), key=cost)
+            bad = sorted((p for p in explicit if forbidden_for(p, role, limits)), key=cost_newest)
             if bad:
                 warn("%s requests forbidden %s (forbidden-models)"
                      % (where, ", ".join("%s/%s" % p for p in bad)))
@@ -742,7 +762,7 @@ def locate(stages, n):
 def pick_pair(stage, role, limits):
     """The cheapest allowed pair of a rung that no forbidden-models entry matches (else the
     cheapest allowed pair)."""
-    ordered = sorted(stage["pairs"], key=cost)
+    ordered = sorted(stage["pairs"], key=cost_newest)
     for pair in ordered:
         if not forbidden_for(pair, role, limits):
             return pair
@@ -880,7 +900,7 @@ def show(name_arg):
 
 # Rough subagent cost of a pair for describe: model weight by price tier, effort weight
 # by thinking tokens. Only the ratio between presets is shown, never an absolute price.
-COST_MODEL = {"claude-haiku-5-5": 1.0, "claude-sonnet-5-5": 3.0, "claude-opus-5-5": 5.0}
+COST_MODEL = {"haiku": 1.0, "sonnet": 3.0, "opus": 5.0}
 COST_EFFORT = {"low": 1.0, "medium": 1.5, "high": 2.0, "xhigh": 2.5, "max": 3.0}
 LAYER_TEXT = {"global": "global config", "profile": "profile config", "project": "project config"}
 
@@ -912,7 +932,7 @@ def subagent_cost(eff):
     total = 0.0
     for role in ROLES:
         model, effort = pick_pair(eff["roles"][role]["stages"][0], role, eff["limits"])
-        total += COST_MODEL[model] * COST_EFFORT[effort]
+        total += COST_MODEL[MODELS[model]] * COST_EFFORT[effort]
     return total
 
 
@@ -961,7 +981,7 @@ def describe(arg):
 
 def alias_pairs(pairs):
     return sorted(([MODELS[m], e] for m, e in pairs), key=lambda p: (
-        ("haiku", "sonnet", "opus").index(p[0]), EFFORTS.index(p[1])))
+        FAMILIES.index(p[0]), EFFORTS.index(p[1])))
 
 
 def dump_json():
