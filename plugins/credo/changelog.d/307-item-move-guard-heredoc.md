@@ -4,7 +4,7 @@ bump: patch
 
 ### Fixed
 
-- Item move guard: a copy, move or delete of other files is no longer blocked only because a
-  Python or text heredoc, or another part of the same command, names an item path. This holds only
-  when every operand is a plain path that cannot reach the item tree. Everything else that may move
-  an item file stays blocked as before.
+- Item move guard: archiving a file below `.credo/process/` or `/tmp/` with a date in its name is no
+  longer blocked only because a heredoc or a listing in the same command names an item path. This
+  holds only when every step of the command is on a short list of harmless steps; everything else
+  stays blocked as before.
