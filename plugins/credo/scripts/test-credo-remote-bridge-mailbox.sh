@@ -2998,6 +2998,8 @@ for n, (typ, restart, only) in enumerate([(t, r, o) for o in ("", "replies.json"
         "nearly" if only else "full", typ, "restart" if restart else "same", during, queued, err, seen(x), len(mb.msgs),
         len([m for m in logs if " not written (" in m])))
 fed.fails, fed.down_s, fed.alerted, fed.last_alert = 0, 0.0, False, 0.0
+os.environ["CREDO_REMOTE_BRIDGE_CONFIG_JSON"] = '{}'
+clock[0] += 3600   # past the config cache
 del pushes[:]
 for _ in range(9):
     clock[0] += 300
