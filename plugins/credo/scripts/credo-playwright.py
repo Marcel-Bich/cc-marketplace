@@ -24,7 +24,10 @@ already open is never held up, and browser_close always passes. Otherwise:
   - playwright-login and the profile is held by another session -> deny, names the holder
   - RAM at resources.max_ram_percent or more (credo-resource-check.sh, on WSL also the
     Windows host) -> deny, names the free RAM and the sessions with an open browser
-Everything unexpected (no process list, own session not found, check failed) allows the call.
+The RAM check needs a Playwright server process of the own session that starts its browser
+itself. Without one (HTTP server, --cdp-endpoint, --endpoint, --extension, --config, unknown
+start command) nobody can tell whether a browser is open, and the call passes. So does
+everything unexpected (no process list, own session not found, check failed).
 
 Env: CREDO_BROWSER_GATE=off switches the hook off. Tests: CREDO_PLAYWRIGHT_PS (file with
 "pid ppid rss_kb elapsed_s args" lines instead of ps), CREDO_PLAYWRIGHT_PID (start pid),
@@ -46,8 +49,10 @@ sys.path.insert(0, HERE)
 
 WANTED = {"PLAYWRIGHT_MCP_ISOLATED": "true", "PLAYWRIGHT_MCP_IDLE_TIMEOUT": "600000"}
 LOGIN = "playwright-login"
-SERVER_RE = re.compile(r"playwright-mcp|@playwright[/\\]mcp")
-NODE_RE = re.compile(r"^\S*node(\.exe)?[\"']?\s", re.I)
+# not ".cache/ms-playwright-mcp/...", which stands in the arguments of a browser
+SERVER_RE = re.compile(r"(?<![\w-])playwright-mcp(?![\w-])|@playwright[/\\]mcp(?![\w-])")
+REMOTE_RE = re.compile(r"\s--(cdp-endpoint|endpoint|extension|config)\b")
+REMOTE_ENV = ("PLAYWRIGHT_MCP_CDP_ENDPOINT", "PLAYWRIGHT_MCP_EXTENSION", "PLAYWRIGHT_MCP_CONFIG")
 BROWSER_RE = re.compile(r"chrom|msedge|firefox|camoufox|webkit|minibrowser|pw_run", re.I)
 
 
@@ -130,8 +135,9 @@ def session_of(pid, procs, sess):
     return 0
 
 
-def open_browsers(procs, sess):
-    """[{session, name, login, rss_mb, minutes}] for every browser a Playwright server runs."""
+def servers(procs, sess):
+    """[{session, name, login, remote, open, rss_mb, minutes}] for every Playwright MCP server.
+    A server started through npx shows up as npm, sh and node: the innermost one counts."""
     kids = {}
     for pid, row in procs.items():
         kids.setdefault(row[0], []).append(pid)
@@ -141,25 +147,16 @@ def open_browsers(procs, sess):
 
     out = []
     for pid, (_, _, _, args) in procs.items():
-        if not (NODE_RE.match(args) and SERVER_RE.search(args)):
+        below = kids.get(pid, [])
+        if not SERVER_RE.search(args) or any(SERVER_RE.search(procs[k][3]) for k in below):
             continue
-        for k in kids.get(pid, []):
-            if BROWSER_RE.search(procs[k][3]):
-                own = session_of(pid, procs, sess)
-                out.append({"session": own, "name": sess.get(own, "unknown session"),
-                            "login": login_dir() in args, "rss_mb": rss(k) // 1024,
-                            "minutes": procs[k][2] // 60})
-                break
+        own = session_of(pid, procs, sess)
+        browser = next((k for k in below if BROWSER_RE.search(procs[k][3])), 0)
+        out.append({"session": own, "name": sess.get(own, "unknown session"),
+                    "login": login_dir() in args, "remote": bool(REMOTE_RE.search(args)),
+                    "open": bool(browser), "rss_mb": rss(browser) // 1024 if browser else 0,
+                    "minutes": procs[browser][2] // 60 if browser else 0})
     return out
-
-
-def login_holder(procs):
-    """Pid that holds the login profile (Chrome's SingletonLock -> "<host>-<pid>"), or 0."""
-    try:
-        pid = int(os.readlink(os.path.join(login_dir(), "SingletonLock")).rpartition("-")[2])
-    except (OSError, ValueError):
-        return 0
-    return pid if pid in procs else 0
 
 
 def describe(b):
@@ -195,25 +192,25 @@ def hook():
     own = session_of(int(os.environ.get("CREDO_PLAYWRIGHT_PID") or os.getpid()), procs, sess)
     if not own:
         return
-    browsers = open_browsers(procs, sess)
-    if any(b["session"] == own and b["login"] == login for b in browsers):
+    all_servers = servers(procs, sess)
+    mine = [s for s in all_servers if s["session"] == own and s["login"] == login]
+    if any(s["open"] for s in mine):
         return
     if login:
-        holder = login_holder(procs)
+        holder = next((s for s in all_servers if s["login"] and s["open"]), None)
         if holder:
-            pid = session_of(holder, procs, sess)
-            if pid != own:
-                deny("The login browser profile is in use by session %s. Only one session at a time can "
-                     "use %s. Ask that session to call browser_close when it is done, or use the normal "
-                     "playwright server when no saved login is needed."
-                     % (sess.get(pid, "unknown (pid %d)" % holder), LOGIN))
-                return
+            deny("The login browser profile is in use by session %s. Only one session at a time can "
+                 "use %s. Ask that session to call browser_close when it is done, or use the normal "
+                 "playwright server when no saved login is needed." % (holder["name"], LOGIN))
+            return
+    if not mine or any(s["remote"] for s in mine) or any(os.environ.get(k) for k in REMOTE_ENV):
+        return
     res = resources()
     limit = float(res.get("max_ram_percent") or 80)
     used = [float(v) for v in (res.get("ram_used_percent"), res.get("host_ram_used_percent")) if v is not None]
     if not used or max(used) < limit:
         return
-    others = [describe(b) for b in browsers]
+    others = [describe(s) for s in all_servers if s["open"]]
     deny("RAM is short: %.0f%% used, %.0f%% free, new browsers start only below %.0f%% used. No new "
          "browser was started. %s Do other work first and try again later; never poll in a loop."
          % (max(used), 100 - max(used), limit,
@@ -245,15 +242,14 @@ def has_login_server():
 def status():
     env = settings_env(os.path.join(profile_dir(), "settings.json"))
     isolated = str(env.get("PLAYWRIGHT_MCP_ISOLATED", "")).lower() == "true"
-    procs, sess = processes(), sessions()
-    holder = login_holder(procs)
+    opened = [s for s in servers(processes(), sessions()) if s["open"]]
     print("isolated=%s" % ("on" if isolated else "off"))
     print("idle_timeout=%s" % env.get("PLAYWRIGHT_MCP_IDLE_TIMEOUT", ""))
     print("restart_needed=%s" % ("yes" if isolated and os.environ.get("PLAYWRIGHT_MCP_ISOLATED") != "true" else "no"))
     print("login_server=%s" % ("on" if has_login_server() else "off"))
     print("login_profile=%s" % login_dir())
-    print("login_holder=%s" % (sess.get(session_of(holder, procs, sess), "pid %d" % holder) if holder else ""))
-    for b in open_browsers(procs, sess):
+    print("login_holder=%s" % next((b["name"] for b in opened if b["login"]), ""))
+    for b in opened:
         print("browser=%s%s" % (describe(b), " login" if b["login"] else ""))
     return 0
 
@@ -302,7 +298,7 @@ def enable():
         if backup:
             shutil.copymode(real, tmp)
         os.replace(tmp, real)
-    except OSError as e:
+    except (OSError, UnicodeError) as e:
         for leftover in (tmp, backup):
             if leftover and os.path.exists(leftover):
                 os.unlink(leftover)
@@ -327,7 +323,10 @@ def login_add():
     cmd = [claude, "mcp", "add", "-s", "user", LOGIN, "-e", "PLAYWRIGHT_MCP_ISOLATED=false",
            "-e", "PLAYWRIGHT_MCP_IDLE_TIMEOUT=0", "--", *npx, "@playwright/mcp@latest",
            "--user-data-dir", login_dir()]
-    r = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError) as e:
+        return fail("claude mcp add did not finish (%s)" % e)
     if r.returncode:
         return fail("claude mcp add failed (%s)" % (r.stderr or r.stdout).strip()[:300])
     print("registered %s with the profile %s" % (LOGIN, login_dir()))
