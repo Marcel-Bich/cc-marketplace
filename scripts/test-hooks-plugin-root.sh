@@ -82,7 +82,7 @@ for plugin in $PLUGINS; do
         mapfile -t paths < <(refs "$cmd")
         for rel in "${paths[@]}"; do
             mkdir -p "$(dirname "$PR/$rel")"
-            printf '#!/bin/bash\nIFS="|"; echo "RAN %s ARGS:$*"\n' "$rel" >"$PR/$rel"
+            printf '#!/bin/bash\nprintf "RAN %s ARGS:"; printf "%%s|" "$@"; echo\n' "$rel" >"$PR/$rel"
             chmod +x "$PR/$rel"
         done
         # expected: the first referenced script runs; later references arrive as whole paths
