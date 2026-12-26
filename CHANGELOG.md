@@ -6,6 +6,21 @@ Consolidated changelog of all plugins in this marketplace. Newest first. Months 
 
 ### v0
 
+#### v0.118
+
+##### v0.118.0
+
+###### Added
+
+- WSL: `credo-cleanup.py win-tmp` gives a session its own folder in the Windows temp folder, for files a
+  Windows program must read. `own-rm` cleans it like the session TMPDIR, no matter what created the
+  content, and the sweep removes it after the session ended. Other files there stay protected.
+
+###### Changed
+
+- `credo-playwright.py status` says `restart_needed=unknown` instead of `no` when it cannot tell whether the
+  running browser server is older than the setting (set by hand, or native Windows).
+
 #### v0.117
 
 ##### v0.117.2
