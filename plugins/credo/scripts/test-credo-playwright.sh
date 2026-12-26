@@ -118,6 +118,11 @@ done
 { base; echo '130 122 9 03:00 /opt/google/chrome/chrome --user-data-dir=/home/myuser/.cache/ms-playwright-mcp/x'; } > "$TMP/ps"
 check "a browser with a profile below ms-playwright-mcp is no server" allow "$(hook "$NAV" "$FULL")"
 
+{ base | grep -v "^12[12] "; echo '121 120 9 1 node ./cli.js'; echo '130 121 9 03:00 /opt/google/chrome/chrome'; } > "$TMP/ps"
+check "own open browser below a wrapper that does not name the package" allow "$(hook "$NAV" "$FULL")"
+{ base | grep -v "^12[012] "; echo '126 100 9 1 /bin/bash -c grep -r @playwright/mcp .'; echo '127 126 9 1 grep -r @playwright/mcp .'; } > "$TMP/ps"
+check "a command that only names the package is no server" allow "$(hook "$NAV" "$FULL")"
+
 echo ">>> fail-safe: the hook allows when something is missing"
 base > "$TMP/ps"
 check "own session unknown" allow "$(CREDO_PLAYWRIGHT_PID=1 hook "$NAV" "$FULL")"

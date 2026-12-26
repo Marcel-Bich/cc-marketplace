@@ -51,6 +51,8 @@ WANTED = {"PLAYWRIGHT_MCP_ISOLATED": "true", "PLAYWRIGHT_MCP_IDLE_TIMEOUT": "600
 LOGIN = "playwright-login"
 # not ".cache/ms-playwright-mcp/...", which stands in the arguments of a browser
 SERVER_RE = re.compile(r"(?<![\w-])playwright-mcp(?![\w-])|@playwright[/\\]mcp(?![\w-])")
+# a shell or search command that only names the package is no server
+NO_SERVER_RE = re.compile(r"^[\"']?(\S*[/\\])?((ba|z|da|k|fi)?sh|cmd|powershell|pwsh|[efu]?grep|rg)(\.exe)?[\"']?\s", re.I)
 REMOTE_RE = re.compile(r"\s--(cdp-endpoint|endpoint|extension|config)\b")
 REMOTE_ENV = ("PLAYWRIGHT_MCP_CDP_ENDPOINT", "PLAYWRIGHT_MCP_EXTENSION", "PLAYWRIGHT_MCP_CONFIG")
 BROWSER_RE = re.compile(r"chrom|msedge|firefox|camoufox|webkit|minibrowser|pw_run", re.I)
@@ -145,10 +147,24 @@ def servers(procs, sess):
     def rss(pid):
         return procs[pid][1] + sum(rss(k) for k in kids.get(pid, []))
 
+    def below_of(pid):
+        found, todo = [], list(kids.get(pid, []))
+        while todo:
+            k = todo.pop(0)
+            if k != pid and k not in found:
+                found.append(k)
+                todo += kids.get(k, [])
+        return found
+
+    def is_server(args):
+        return SERVER_RE.search(args) and not NO_SERVER_RE.match(args)
+
     out = []
     for pid, (_, _, _, args) in procs.items():
-        below = kids.get(pid, [])
-        if not SERVER_RE.search(args) or any(SERVER_RE.search(procs[k][3]) for k in below):
+        if not is_server(args):
+            continue
+        below = below_of(pid)
+        if any(is_server(procs[k][3]) for k in below):
             continue
         own = session_of(pid, procs, sess)
         browser = next((k for k in below if BROWSER_RE.search(procs[k][3])), 0)
