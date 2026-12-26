@@ -121,6 +121,10 @@ check "unknown model adds no cost" "0.004894" "$lt_cost"
 
 echo ">>> price lookup strips date suffix"
 check "dated id resolves" "1 5 0.1 1.25 2" "$(ledger_price_for claude-haiku-4-5-20251001)"
+check "opus 5.6 price" "4 20 0.2 5 8" "$(ledger_price_for claude-opus-5-6)"
+check "sonnet 5.6 price" "2 10 0.1 2.5 4" "$(ledger_price_for claude-sonnet-5-6)"
+check "sonnet 5.5 cache read price" "2 10 0.1 2.5 4" "$(ledger_price_for claude-sonnet-5-5)"
+check "fable 5.2 price" "8 40 0.2 10 16" "$(ledger_price_for claude-fable-5-2)"
 check "unknown id empty" "" "$(ledger_price_for claude-unknown-9)"
 
 echo ">>> global scan picks up files and is idempotent"

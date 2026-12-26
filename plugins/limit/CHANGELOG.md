@@ -6,6 +6,15 @@ Changelog of the limit plugin. Newest first. Months group releases; no day dates
 
 ### v2.37
 
+#### v2.37.7
+
+##### Fixed
+
+- Prices for Claude Opus 5.6, Sonnet 5.6, Fable 5.2 and Mythos 5.2 added. Without them the
+  lifetime cost showed `+n/a` and left out the tokens of these models; tokens already recorded
+  are now priced as well
+- Sonnet 5.5 cache reads are priced at $0.10 per MTok (was $0.20)
+
 #### v2.37.6
 
 ##### Fixed

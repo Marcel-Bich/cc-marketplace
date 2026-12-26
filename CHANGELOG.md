@@ -2,6 +2,29 @@ Consolidated changelog of all plugins in this marketplace. Newest first. Months 
 
 # 2026-12
 
+## limit
+
+### v2
+
+#### v2.37
+
+##### v2.37.7
+
+###### Fixed
+
+- Prices for Claude Opus 5.6, Sonnet 5.6, Fable 5.2 and Mythos 5.2 added. Without them the
+  lifetime cost showed `+n/a` and left out the tokens of these models; tokens already recorded
+  are now priced as well
+- Sonnet 5.5 cache reads are priced at $0.10 per MTok (was $0.20)
+
+##### v2.37.6
+
+###### Fixed
+
+- The statusline shows the credo project pin also when the pinned target is no git repo:
+  instead of no line at all it shows `pin: <parent>/<folder>`. A pinned git repo keeps
+  the `git:` line as before.
+
 ## credo
 
 ### v0
@@ -1293,20 +1316,6 @@ Consolidated changelog of all plugins in this marketplace. Newest first. Months 
 - `worktree-setup.sh` links `CLAUDE.local.md` into a new worktree by default (built-in list
   and dogma's default list), only when it exists in the main checkout and is ignored;
   absent or versioned, nothing is linked
-
-## limit
-
-### v2
-
-#### v2.37
-
-##### v2.37.6
-
-###### Fixed
-
-- The statusline shows the credo project pin also when the pinned target is no git repo:
-  instead of no line at all it shows `pin: <parent>/<folder>`. A pinned git repo keeps
-  the `git:` line as before.
 
 # 2026-11
 

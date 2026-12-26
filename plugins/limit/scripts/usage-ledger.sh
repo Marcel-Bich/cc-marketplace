@@ -116,10 +116,13 @@ ledger_log() {
 # input, 1h = 2x input. A model that is not listed is NOT priced (shown as n/a)
 # instead of being guessed. Long-context or tiered surcharges are not modelled.
 LEDGER_PRICES='{
+  "claude-fable-5-2":  [8, 40, 0.2, 10, 16],
+  "claude-mythos-5-2": [8, 40, 0.2, 10, 16],
   "claude-fable-5-1":  [10, 50, 0.25, 12.5, 20],
   "claude-mythos-5-1": [10, 50, 0.25, 12.5, 20],
   "claude-fable-5":    [10, 50, 1, 12.5, 20],
   "claude-mythos-5":   [10, 50, 1, 12.5, 20],
+  "claude-opus-5-6":   [4, 20, 0.2, 5, 8],
   "claude-opus-5-5":   [4, 20, 0.2, 5, 8],
   "claude-opus-5":     [5, 25, 0.5, 6.25, 10],
   "claude-opus-4-8":   [5, 25, 0.5, 6.25, 10],
@@ -128,7 +131,8 @@ LEDGER_PRICES='{
   "claude-opus-4-5":   [5, 25, 0.5, 6.25, 10],
   "claude-opus-4-1":   [15, 75, 1.5, 18.75, 30],
   "claude-opus-4-0":   [15, 75, 1.5, 18.75, 30],
-  "claude-sonnet-5-5": [2, 10, 0.2, 2.5, 4],
+  "claude-sonnet-5-6": [2, 10, 0.1, 2.5, 4],
+  "claude-sonnet-5-5": [2, 10, 0.1, 2.5, 4],
   "claude-sonnet-5":   [2, 10, 0.2, 2.5, 4],
   "claude-sonnet-4-6": [3, 15, 0.3, 3.75, 6],
   "claude-sonnet-4-5": [3, 15, 0.3, 3.75, 6],
