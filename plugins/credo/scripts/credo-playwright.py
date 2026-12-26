@@ -55,6 +55,7 @@ SERVER_RE = re.compile(r"(?<![\w-])playwright-mcp(?![\w-])|@playwright[/\\]mcp(?
 # a shell or search command that only names the package is no server
 NO_SERVER_RE = re.compile(r"^[\"']?(\S*[/\\])?((ba|z|da|k|fi)?sh|cmd|powershell|pwsh|[efu]?grep|rg)(\.exe)?[\"']?\s", re.I)
 REMOTE_RE = re.compile(r"\s--(cdp-endpoint|endpoint|extension|config)\b")
+OWN_PROFILE_RE = re.compile(r"\s--(isolated|user-data-dir)\b")
 REMOTE_ENV = ("PLAYWRIGHT_MCP_CDP_ENDPOINT", "PLAYWRIGHT_MCP_EXTENSION", "PLAYWRIGHT_MCP_CONFIG")
 # the default profile, one per start folder; an isolated browser uses a temp dir instead
 SHARED_RE = re.compile(r"ms-playwright-mcp[/\\]mcp-")
@@ -145,7 +146,7 @@ def session_of(pid, procs, sess):
 
 
 def servers(procs, sess):
-    """[{session, name, login, remote, open, rss_mb, minutes, shared, age}] for every Playwright MCP server.
+    """[{session, name, login, remote, open, rss_mb, minutes, shared, age, own_profile}] for every Playwright MCP server.
     A server started through npx shows up as npm, sh and node: the innermost one counts."""
     kids = {}
     for pid, row in procs.items():
@@ -179,7 +180,8 @@ def servers(procs, sess):
                     "login": login_dir() in args, "remote": bool(REMOTE_RE.search(args)),
                     "open": bool(browser), "rss_mb": rss(browser) // 1024 if browser else 0,
                     "minutes": procs[browser][2] // 60 if browser else 0,
-                    "shared": bool(browser and SHARED_RE.search(procs[browser][3])), "age": procs[pid][2]})
+                    "shared": bool(browser and SHARED_RE.search(procs[browser][3])), "age": procs[pid][2],
+                    "own_profile": bool(OWN_PROFILE_RE.search(args))})
     return out
 
 
@@ -265,16 +267,20 @@ def has_login_server():
 
 def restart_needed(procs, sess, found):
     """The env of this session is no proof: Claude Code takes over a settings change at once,
-    a server that is already running keeps its old values."""
+    a server that is already running keeps its old values. "unknown" when nobody can tell how old
+    the setting or the server is (set by hand, or no process age on native Windows)."""
     if os.environ.get("PLAYWRIGHT_MCP_ISOLATED") != "true":
-        return True
+        return "yes"
     own = session_of(int(os.environ.get("CREDO_PLAYWRIGHT_PID") or os.getpid()), procs, sess)
-    mine = [s for s in found if own and s["session"] == own and not s["login"] and not s["remote"]]
+    mine = [s for s in found if own and s["session"] == own and not s["login"] and not s["remote"]
+            and not s["own_profile"]]
     try:
         since = time.time() - os.path.getmtime(enabled_marker())
     except OSError:
-        since = float("inf")
-    return any(s["shared"] or s["age"] > since for s in mine)
+        since = None
+    if any(s["shared"] or (since is not None and s["age"] > since) for s in mine):
+        return "yes"
+    return "unknown" if any(since is None or os.name == "nt" for s in mine if not s["open"]) else "no"
 
 
 def status():
@@ -285,7 +291,7 @@ def status():
     opened = [s for s in found if s["open"]]
     print("isolated=%s" % ("on" if isolated else "off"))
     print("idle_timeout=%s" % env.get("PLAYWRIGHT_MCP_IDLE_TIMEOUT", ""))
-    print("restart_needed=%s" % ("yes" if isolated and restart_needed(procs, sess, found) else "no"))
+    print("restart_needed=%s" % (restart_needed(procs, sess, found) if isolated else "no"))
     print("login_server=%s" % ("on" if has_login_server() else "off"))
     print("login_profile=%s" % login_dir())
     print("login_holder=%s" % next((b["name"] for b in opened if b["login"]), ""))
