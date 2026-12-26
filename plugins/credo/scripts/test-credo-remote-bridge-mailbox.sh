@@ -2861,7 +2861,7 @@ b = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(b)
 br = b.Bridge("https://box-1.example.ts.net")
 fed = br.fed
-pushes, logs, clock = [], [], [1000000.0]
+pushes, logs, clock = [], [], [b.time.time()]
 b.ntfy = lambda title, body: pushes.append((title, body))
 b.log = lambda m: logs.append(str(m))
 b.time = type("T", (), dict((k, staticmethod(getattr(b.time, k))) for k in dir(b.time)
