@@ -2,32 +2,28 @@ Consolidated changelog of all plugins in this marketplace. Newest first. Months 
 
 # 2026-12
 
-## limit
-
-### v2
-
-#### v2.37
-
-##### v2.37.7
-
-###### Fixed
-
-- Prices for Claude Opus 5.6, Sonnet 5.6, Fable 5.2 and Mythos 5.2 added. Without them the
-  lifetime cost showed `+n/a` and left out the tokens of these models; tokens already recorded
-  are now priced as well
-- Sonnet 5.5 cache reads are priced at $0.10 per MTok (was $0.20)
-
-##### v2.37.6
-
-###### Fixed
-
-- The statusline shows the credo project pin also when the pinned target is no git repo:
-  instead of no line at all it shows `pin: <parent>/<folder>`. A pinned git repo keeps
-  the `git:` line as before.
-
 ## credo
 
 ### v0
+
+#### v0.116
+
+##### v0.116.0
+
+###### Changed
+
+- Built-in presets `budget`, `balanced` and `quality` use `claude-opus-5-6` and
+  `claude-sonnet-5-6`: Opus 5.5 becomes Opus 5.6 at the same effort, Haiku 5.5 at xhigh
+  becomes Sonnet 5.6 at medium, Haiku at lower efforts becomes Sonnet 5.6 at low. The limits
+  follow (max-allowed Opus 5.6/medium; `quality` min-allowed Sonnet 5.6/medium)
+- No model is forbidden by default any more (the built-in Sonnet entry is gone); your own
+  `forbidden-models` entries work as before and cover every version of the named model
+- `credo-preset.sh` knows the 5.6 ids, the 5.5 ids stay valid in custom presets; versions of
+  one model family cost the same in all limits, as in the spawn guard
+- Check your own config after the update: an entry that forbids Sonnet now also blocks the
+  Sonnet 5.6 stages of the built-in presets, so remove it or define your own stages. A preset
+  that extends `quality` with Haiku stages needs its own `min-allowed`, otherwise those stages
+  are raised to Sonnet 5.6/medium
 
 #### v0.115
 
@@ -1251,6 +1247,29 @@ Consolidated changelog of all plugins in this marketplace. Newest first. Months 
   auto-unblock applies
 - A blocker in `parked/*` now counts as not heading toward done: the SessionStart nudge
   lists the items moved into parked and the ones still waiting there
+
+## limit
+
+### v2
+
+#### v2.37
+
+##### v2.37.7
+
+###### Fixed
+
+- Prices for Claude Opus 5.6, Sonnet 5.6, Fable 5.2 and Mythos 5.2 added. Without them the
+  lifetime cost showed `+n/a` and left out the tokens of these models; tokens already recorded
+  are now priced as well
+- Sonnet 5.5 cache reads are priced at $0.10 per MTok (was $0.20)
+
+##### v2.37.6
+
+###### Fixed
+
+- The statusline shows the credo project pin also when the pinned target is no git repo:
+  instead of no line at all it shows `pin: <parent>/<folder>`. A pinned git repo keeps
+  the `git:` line as before.
 
 ## dogma
 

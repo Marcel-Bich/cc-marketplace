@@ -49,7 +49,7 @@
 # allowed lists everything the rung allows.
 #
 # Spawn limits: default-spawn-limits (top level, every preset) and a preset's own
-# spawn-limits: min-allowed (optional), max-allowed (built-in claude-opus-5-5/medium),
+# spawn-limits: min-allowed (optional), max-allowed (built-in claude-opus-5-6/medium),
 # forbidden-models (entries with model, optional effort, roles and action) and
 # forbidden-action (warn | block, default block). A preset's own min-allowed and
 # max-allowed replace the defaults, its forbidden-models entries are added. Cost

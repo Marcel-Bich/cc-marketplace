@@ -276,10 +276,10 @@ d) No attempt limit (until-done; budget caps still stop, repeated
 e) A different preset per project: put "preset: budget" into the
    project's .credo/config, keep "preset: balanced" globally.
 
-f) Your own preset with any model, e.g. haiku for narrow fixes:
+f) Your own preset with any model, e.g. Sonnet at low for narrow fixes:
    presets:
      my-mix:
-       build: {model: claude-haiku-5-5, effort: xhigh}
+       build: {model: claude-sonnet-5-6, effort: low}
        ...
    preset: my-mix
 
