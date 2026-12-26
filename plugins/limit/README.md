@@ -182,7 +182,7 @@ Caption: <session caption, when CLAUDE_MB_LIMIT_CAPTION is on (default, every pr
 | `CLAUDE_MB_LIMIT_DEFAULT_COLOR` | `\033[90m` | Default color (ANSI escape sequence) |
 | `CLAUDE_MB_LIMIT_SHOW_ERRORS` | false | Show "limit: error" on failures |
 | `CLAUDE_MB_LIMIT_AVERAGE` | preset | Show `[AvgPeak:...]` / `[Avg:...]` averages (off in `casual`) |
-| `CLAUDE_MB_LIMIT_DEBUG` | false | Enable debug logging to `/tmp/claude-mb-limit-debug_${PROFILE_NAME}.log` (`true`, `1`, `yes` or `on`; same flag for every script) |
+| `CLAUDE_MB_LIMIT_DEBUG` | false | Enable debug logging to `/tmp/claude-mb-limit-debug_${PROFILE_NAME}.log` (`true`, `1`, `yes` or `on`; same flag for every script). The log is cut to its newest 5 MB once it exceeds 10 MB |
 | `CLAUDE_MB_LIMIT_HISTORY_ENABLED` | true | Enable history tracking for average display |
 | `CLAUDE_MB_LIMIT_HISTORY_INTERVAL` | 600 | Minimum seconds between history writes (10 min) |
 | `CLAUDE_MB_LIMIT_HISTORY_DAYS` | 28 | History retention in days |

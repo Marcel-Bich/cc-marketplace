@@ -93,7 +93,8 @@ cleanup() {
         rm -f "$cache_tmp" 2>/dev/null || true
     fi
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
 
 # Emit a single sanitized status word and exit with the given code.
 emit() {

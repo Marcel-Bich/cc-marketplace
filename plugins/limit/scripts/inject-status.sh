@@ -214,7 +214,7 @@ if [[ "$do_inject" != "true" ]]; then
     # after a compact even when the fill climbs back before the next status line.
     # Throttle + delta baseline stay as they were. Subagents never write it.
     if [[ "$in_subagent" != "true" && "$reset_changed" == "true" ]]; then
-        tmp=$(mktemp 2>/dev/null) && {
+        tmp=$(mktemp "${TMPDIR:-/tmp}/claude-mb-limit-inject.XXXXXX" 2>/dev/null) && {
             jq -n --argjson last_ts "${last_ts:-0}" --argjson fired "$fired_json" \
                 --arg last_ctx "${last_ctx:-}" --arg last_5h "${last_5h:-}" --arg last_weekly "${last_weekly:-}" \
                 '{last_ts: $last_ts, fired: $fired, last_ctx: $last_ctx, last_5h: $last_5h, last_weekly: $last_weekly}' > "$tmp" 2>/dev/null \
@@ -229,7 +229,7 @@ fi
 # against what the model last actually saw). A subagent writes only its own
 # per-agent file and never a fired list.
 [[ "$in_subagent" == "true" ]] && fired_json='[]'
-tmp=$(mktemp 2>/dev/null) && {
+tmp=$(mktemp "${TMPDIR:-/tmp}/claude-mb-limit-inject.XXXXXX" 2>/dev/null) && {
     jq -n --argjson last_ts "${now:-0}" --argjson fired "$fired_json" \
         --arg last_ctx "${ctx_pct:-}" --arg last_5h "${five_h:-}" --arg last_weekly "${weekly:-}" \
         '{last_ts: $last_ts, fired: $fired, last_ctx: $last_ctx, last_5h: $last_5h, last_weekly: $last_weekly}' > "$tmp" 2>/dev/null \

@@ -81,6 +81,7 @@ CURRENT_PLAN=$("${BASH:-bash}" "${SCRIPT_DIR}/plan-detect.sh" 2>/dev/null || ech
 source "${SCRIPT_DIR}/state-io.sh"
 if limit_debug_enabled; then
     DEBUG=true
+    limit_cap_debug_log "$DEBUG_LOG"
 fi
 
 # Source window tracking / highscore / estimate functions
@@ -1045,7 +1046,7 @@ write_context_cache() {
     fi
 
     local tmp_file
-    tmp_file=$(mktemp 2>/dev/null) || return 0
+    tmp_file=$(mktemp "${TMPDIR:-/tmp}/claude-mb-limit-ctx.XXXXXX" 2>/dev/null) || return 0
     if jq -n \
         --arg sid "$session_id" \
         --arg model "$model" \

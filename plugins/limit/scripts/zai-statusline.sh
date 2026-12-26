@@ -253,7 +253,7 @@ fi
 
 # --- per-session context cache (keeps inject hook / compact trigger alive) --
 if [[ "$CTX_CACHE_ENABLED" == "true" && -n "$session_id" ]]; then
-    tmpf=$(mktemp 2>/dev/null) && {
+    tmpf=$(mktemp "${TMPDIR:-/tmp}/claude-mb-limit-ctx.XXXXXX" 2>/dev/null) && {
         jq -n --arg sid "$session_id" --arg model "$model_name" \
             --argjson ctx_tokens "$ctx_len" --argjson ctx_window "$ctx_window" --argjson ctx_pct "${total_pct:-0}" \
             --arg five "${p5:-}" --arg weekly "${pw:-}" --arg five_reset "$(ms_to_iso "$r5")" --arg weekly_reset "$(ms_to_iso "$rw")" \

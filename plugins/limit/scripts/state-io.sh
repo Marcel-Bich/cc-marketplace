@@ -7,6 +7,8 @@
 #   - limit_atomic_write <file>             write stdin to file via mktemp + mv
 #   - limit_read_json <file>                print file only if it is valid JSON
 #   - limit_debug_enabled                   one debug flag for all scripts
+#   - limit_cap_debug_log <file>            cut an oversized debug log to its newest half
+#   - limit_sweep_leftovers <state dir>     remove temp files of killed runs (once a day)
 #   - limit_si <int>                        1500000 -> 1.5M (no bc needed)
 #   - jq                                    LF-only output on native Windows
 #
@@ -25,6 +27,51 @@ limit_debug_enabled() {
         1|true|TRUE|True|yes|YES|on|ON) return 0 ;;
         *) return 1 ;;
     esac
+}
+
+# Keep a debug log bounded: above LIMIT_DEBUG_LOG_MAX_BYTES (default 10 MB) only
+# its newest half stays. Lines appended by a parallel process during the cut may
+# be lost, which is fine for a debug log.
+limit_cap_debug_log() {
+    local log="$1" max="${LIMIT_DEBUG_LOG_MAX_BYTES:-10485760}" size tmp
+    [[ -f "$log" && ! -L "$log" ]] || return 0
+    size=$(stat -c %s "$log" 2>/dev/null) || size=$(stat -f %z "$log" 2>/dev/null) || return 0
+    [[ "$size" =~ ^[0-9]+$ && "$size" -gt "$max" ]] || return 0
+    tmp=$(mktemp "${log}.tmp.XXXXXX" 2>/dev/null) || return 0
+    # The first line of the cut is most likely incomplete: drop it.
+    if tail -c "$((max / 2))" "$log" 2>/dev/null | tail -n +2 > "$tmp"; then
+        mv -f "$tmp" "$log" 2>/dev/null || true
+    fi
+    rm -f "$tmp" 2>/dev/null
+    return 0
+}
+
+# Remove temp files a killed run (SIGKILL, crash, power loss) could not remove
+# itself. Only exact name patterns of this plugin, only files of this user, only
+# entries older than one day (a running scan lives for seconds). At most once a
+# day per state dir; called from the detached scan, never from a render.
+limit_sweep_leftovers() {
+    local state_dir="$1" stamp="$1/limit-sweep.ts" uid dir x="??????"
+    [[ -d "$state_dir" ]] || return 0
+    [[ -z "$(find "$stamp" -mmin -1440 2>/dev/null)" ]] || return 0
+    : > "$stamp" 2>/dev/null || return 0
+    uid=$(id -u 2>/dev/null) || return 0
+    # Trailing slash: /tmp itself is a symlink on macOS.
+    for dir in "${TMPDIR:-/tmp}" /tmp; do
+        find "${dir%/}/" -mindepth 1 -maxdepth 1 -user "$uid" -mmin +1440 \
+            -type d -name "claude-mb-limit-scan.$x" -exec rm -rf {} + 2>/dev/null
+        find "${dir%/}/" -mindepth 1 -maxdepth 1 -user "$uid" -mmin +1440 -type f \( \
+            -name "claude-mb-limit-rows.$x" -o -name "claude-mb-limit-exist.$x" \
+            -o -name "claude-mb-limit-ledger-empty.$x" -o -name "claude-mb-limit-ctx.$x" \
+            -o -name "claude-mb-limit-inject.$x" \
+            -o -name "claude-mb-limit-refresh-cfg_*.$x" -o -name "claude-mb-limit-refresh-body_*.$x" \
+            -o -name "claude-mb-limit-refresh-status_*.tmp.[0-9]*" \
+            -o -name "claude-mb-limit-cache_*.json.$x" -o -name "claude-mb-limit-*.tmp.$x" \
+            \) -exec rm -f {} + 2>/dev/null
+    done
+    find "${state_dir%/}/" -mindepth 1 -maxdepth 1 -user "$uid" -mmin +1440 -type f \
+        -name "limit-*.tmp.$x" -exec rm -f {} + 2>/dev/null
+    return 0
 }
 
 # Run a command under an exclusive lock on <lockfile>.
@@ -118,32 +165,26 @@ limit_hold_lock() {
 
 # Write stdin to <file> atomically. The content must be non-empty valid JSON
 # (or JSONL when LIMIT_ATOMIC_RAW=1); otherwise the target stays untouched and
-# the function returns 1.
-limit_atomic_write() {
+# the function returns 1. Runs in its own subshell, so the traps that remove the
+# temp file of a cancelled write never replace a trap of the caller.
+limit_atomic_write() (
     local file="$1"
-    local dir tmp
+    local dir tmp=""
+    trap '[[ -z "$tmp" ]] || rm -f "$tmp" 2>/dev/null' EXIT
+    trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
     dir=$(dirname "$file")
     [[ -d "$dir" ]] || mkdir -p "$dir" 2>/dev/null || return 1
     tmp=$(mktemp "${file}.tmp.XXXXXX" 2>/dev/null) || return 1
-    if ! cat > "$tmp" 2>/dev/null; then
-        rm -f "$tmp" 2>/dev/null
-        return 1
-    fi
-    if [[ ! -s "$tmp" ]]; then
-        rm -f "$tmp" 2>/dev/null
-        return 1
-    fi
+    cat > "$tmp" 2>/dev/null || return 1
+    [[ -s "$tmp" ]] || return 1
     if [[ "${LIMIT_ATOMIC_RAW:-0}" != "1" ]] && ! jq -e . "$tmp" >/dev/null 2>&1; then
-        rm -f "$tmp" 2>/dev/null
         return 1
     fi
     chmod 644 "$tmp" 2>/dev/null || true
-    if ! mv -f "$tmp" "$file" 2>/dev/null; then
-        rm -f "$tmp" 2>/dev/null
-        return 1
-    fi
+    mv -f "$tmp" "$file" 2>/dev/null || return 1
+    tmp=""
     return 0
-}
+)
 
 # Print <file> if it exists and holds valid non-empty JSON. Returns 1 when the
 # file is missing, empty or unparsable - callers must treat that as "unknown",

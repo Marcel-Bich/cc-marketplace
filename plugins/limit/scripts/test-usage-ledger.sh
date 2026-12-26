@@ -482,6 +482,37 @@ for seed in 1 2 3; do
     check "seed $seed: lifetime grows by exactly 120 x 2 work tokens" "240" "$((conc_after - conc_before))"
 done
 
+echo ">>> a cancelled scan leaves no temp files"
+KT="$TEST_DIR/killtmp"
+mkdir -p "$KT"
+descendants() { local c; for c in $(pgrep -P "$1" 2>/dev/null); do echo "$c"; descendants "$c"; done; }
+for sig in TERM INT HUP; do
+    # A slow jq keeps the scan busy. Like a cancelled statusline, the scan and
+    # all its children get the signal. python3 resets the ignored SIGINT that a
+    # background job of a non-interactive shell inherits.
+    TMPDIR="$KT" python3 -c 'import os, signal, sys
+signal.signal(signal.SIGINT, signal.SIG_DFL)
+os.execvp("bash", ["bash", "-c", sys.argv[1], "_", sys.argv[2]])' '
+        source "$1/usage-ledger.sh"
+        jq() { sleep 2; command jq "$@"; }
+        _ledger_scan_all_locked; :' "$SCRIPT_DIR" >/dev/null 2>&1 &
+    top=$!
+    for _ in $(seq 1 100); do
+        [[ -n "$(find "$KT" -name 'claude-mb-limit-scan.*')" ]] && break
+        sleep 0.1
+    done
+    check "$sig: scan and list file exist while it runs" "2" "$(find "$KT" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ')"
+    # shellcheck disable=SC2046
+    kill -s "$sig" "$top" $(descendants "$top") 2>/dev/null
+    wait "$top" 2>/dev/null
+    sleep 0.3
+    check "$sig: temp files are gone" "" "$(ls "$KT")"
+done
+
+echo ">>> a missing ledger is summarized as empty, without a temp file"
+check "empty summary" "false" "$(LEDGER_FILE="$TEST_DIR/none/ledger.json" TMPDIR="$KT" ledger_summary | jq -r '.complete')"
+check "no temp file" "" "$(ls "$KT")"
+
 echo ">>> corrupt ledger is reported as unreadable, never as zero"
 echo -n "" > "$LEDGER_FILE"
 if ledger_window_tokens $((NOW - 3600)) >/dev/null 2>&1; then

@@ -331,19 +331,20 @@ END {
 # a fixed number of processes per batch, not per file.
 _ledger_run_batch() {
     local jobs="$1" tails_in="$2" consfile="$3" newtail="$4"
-    local rows inputs=()
+    # Next to the other batch files, so the scan's cleanup covers it.
+    local rows="${consfile}.rows" inputs=()
     : > "$consfile"
     : > "$newtail"
-    rows=$(mktemp "${TMPDIR:-/tmp}/claude-mb-limit-rows.XXXXXX") || return 0
+    : > "$rows"
     local fid input rest
     while IFS=$'\t' read -r fid input rest; do
         [[ -n "$input" ]] && inputs+=("$input")
     done < "$jobs"
-    [[ "${#inputs[@]}" -gt 0 ]] || { rm -f "$rows"; return 0; }
+    [[ "${#inputs[@]}" -gt 0 ]] || return 0
     LC_ALL=C awk -v jobs="$jobs" -v consfile="$consfile" "$_LEDGER_EXTRACT_AWK" "${inputs[@]}" 2>/dev/null \
         | jq -R -r --argjson now "$(date +%s)" --argjson bsize "$LEDGER_BUCKET" "$_LEDGER_ROWS_JQ" 2>/dev/null \
         > "$rows" || true
-    [[ -s "$consfile" ]] || { rm -f "$rows"; return 0; }
+    [[ -s "$consfile" ]] || return 0
     LC_ALL=C awk -F'\t' -v tailfile="$tails_in" -v consfile="$consfile" -v newtail="$newtail" \
         -v keep="$LEDGER_TAIL_KEYS" "$_LEDGER_AGG_AWK" "$tails_in" "$consfile" "$rows" 2>/dev/null \
         | jq -n -c --rawfile jobs "$jobs" --rawfile cons "$consfile" --argjson now "$(date +%s)" '
@@ -423,10 +424,15 @@ _ledger_merge() {
 # LEDGER_SMALL_FILE_BYTES) are read in batches with a fixed number of processes
 # per batch; larger ones in chunks of at most LEDGER_CHUNK_BYTES. Whatever is
 # left over is marked pending and resumed by the next call.
-_ledger_scan_locked() {
+# Runs in its own subshell: its traps remove the work dir on every way out,
+# also when the statusline is cancelled (TERM/INT/HUP), and never replace a trap
+# of the caller. After SIGKILL limit_sweep_leftovers removes it.
+_ledger_scan_locked() (
     local complete="$1" scan_start="$2" existfile="${3:-}"
     shift 3
-    local work
+    local work=""
+    trap '[[ -z "$work" ]] || rm -rf "$work"' EXIT
+    trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
     work=$(mktemp -d "${TMPDIR:-/tmp}/claude-mb-limit-scan.XXXXXX") || return 1
     local state_file="$work/state" results="$work/results" pendfile="$work/pend" vanishfile="$work/vanish"
     local jobs="$work/jobs" tails_in="$work/tails" consfile="$work/cons" newtail="$work/newtail" chunk="$work/chunk"
@@ -686,15 +692,13 @@ _ledger_scan_locked() {
     local rc=0
     if [[ "$complete" != "1" && ! -s "$results" && ! -s "$pendfile" && ! -s "$vanishfile" ]]; then
         # Nothing changed: leave the ledger (and its mtime) alone.
-        rm -rf "$work"
         return 0
     fi
     # jq output is valid JSON by construction: skip the second validation parse.
     _ledger_merge "$results" "$state_file" "$complete" "$scan_start" "$pendfile" "$vanishfile" "$existfile" \
         | LIMIT_ATOMIC_RAW=1 limit_atomic_write "$LEDGER_FILE" || rc=1
-    rm -rf "$work"
     return "$rc"
-}
+)
 
 # Process specific files now (e.g. the current session transcript).
 ledger_scan_files() {
@@ -725,7 +729,8 @@ _ledger_list_transcripts() {
     find "$CLAUDE_PROJECTS_DIR" -mindepth 4 -maxdepth 4 -path '*/subagents/*' -name 'agent-*.jsonl' -type f "$@" 2>/dev/null
 }
 
-_ledger_scan_all_locked() {
+# Subshell with its own traps, like _ledger_scan_locked.
+_ledger_scan_all_locked() (
     local last_scan
     last_scan=$(jq -r '.last_scan // 0' "$LEDGER_FILE" 2>/dev/null) || last_scan=0
     [[ "$last_scan" =~ ^[0-9]+$ ]] || last_scan=0
@@ -736,7 +741,9 @@ _ledger_scan_all_locked() {
     # render-time scan uses.
     _ledger_canon_dir "$CLAUDE_PROJECTS_DIR"
     local CLAUDE_PROJECTS_DIR="$_LEDGER_CANON"
-    local existfile
+    local existfile=""
+    trap '[[ -z "$existfile" ]] || rm -f "$existfile"' EXIT
+    trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
     existfile=$(mktemp "${TMPDIR:-/tmp}/claude-mb-limit-exist.XXXXXX") || return 1
     local -a files=()
     local f
@@ -757,9 +764,8 @@ _ledger_scan_all_locked() {
     else
         _ledger_scan_locked 1 "$scan_start" "" "${files[@]}" || rc=$?
     fi
-    rm -f "$existfile"
     return "$rc"
-}
+)
 
 # Global incremental scan of all projects, at most every LEDGER_SCAN_INTERVAL
 # seconds (LEDGER_FORCE_SCAN=1 bypasses the cadence). Non-blocking: if another
@@ -862,10 +868,12 @@ ledger_summary() {
     [[ "$s7" =~ ^-?[0-9]+$ ]] || s7=0
     # One jq call straight on the file (render path): schema check + summary.
     # Missing file -> empty state; empty, corrupt or wrong schema -> exit 1.
-    local input="$LEDGER_FILE" out
+    # Without a file operand jq reads the empty state from stdin.
+    local -a input=("$LEDGER_FILE")
+    local empty="" out
     if [[ ! -e "$LEDGER_FILE" ]]; then
-        input=$(mktemp "${TMPDIR:-/tmp}/claude-mb-limit-ledger-empty.XXXXXX") || return 1
-        _ledger_empty_state > "$input"
+        input=()
+        empty=$(_ledger_empty_state)
     fi
     out=$(jq -c --arg sid "$sid" --argjson s5 "$s5" --argjson s7 "$s7" \
         --argjson v "$LEDGER_SCHEMA_VERSION" \
@@ -893,8 +901,7 @@ ledger_summary() {
                 main_cost: ([.lifetime.main | to_entries[] | cost(.key; .value) // 0] | add // 0),
                 sub_cost: ([.lifetime.sub | to_entries[] | cost(.key; .value) // 0] | add // 0)
             }
-          }' "$input" 2>/dev/null) || out=""
-    [[ "$input" == "$LEDGER_FILE" ]] || rm -f "$input"
+          }' ${input[@]+"${input[@]}"} <<< "$empty" 2>/dev/null) || out=""
     [[ -n "$out" ]] || return 1
     printf '%s\n' "$out"
 }
@@ -929,6 +936,8 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
         scan)
             LEDGER_FORCE_SCAN=1 ledger_scan_all && echo "scan done"
             rm -f "${LEDGER_FILE}.scan-started" 2>/dev/null || true
+            limit_cap_debug_log "/tmp/claude-mb-limit-debug_${PROFILE_NAME}.log"
+            limit_sweep_leftovers "${LEDGER_FILE%/*}"
             ;;
         lifetime) ledger_lifetime ;;
         session) ledger_session_totals "${2:-}" ;;
