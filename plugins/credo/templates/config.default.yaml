@@ -499,6 +499,12 @@ remote:
     # 1..168) before the sender gets "not delivered"
     queue_max: 200
     queue_ttl_hours: 24
+    # mailbox: exit after the network namespace was orphaned this long (the Tailscale sidecar
+    # restarted), so docker starts the bridge again in the new one; 0 = never
+    netns_exit_seconds: 60
+    # pc: push once when the linked mailbox was unreachable this long, and once when it is
+    # back; 0 = never
+    fed_alert_minutes: 30
     # mailbox: the Tailscale login sync calls must come from (Tailscale-User-Login header
     # set by tailscale serve); empty = only the shared secret and the tailnet policy
     federation_peer_login: ""

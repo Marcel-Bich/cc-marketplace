@@ -355,6 +355,11 @@ FED_AUTH_FAIL_RATE = 10      # failed authentications per minute before 429
 FED_QUEUE_MAX = 200          # mailbox: queued messages for the pc (config queue_max)
 FED_QUEUE_TTL_HOURS = 24     # mailbox: undelivered after this (config queue_ttl_hours)
 FED_BACKOFF = (2, 5, 10, 30, 60, 120, 300)
+FED_ALERT_MINUTES = 30       # pc: push after the mailbox was unreachable this long (#303)
+FED_ALERT_GAP = 3600         # seconds between two such pushes
+FED_ALERT_STEP = 400         # one failed try adds at most this much outage time (the longest
+#                              backoff plus a hanging exchange), so a suspended pc adds little
+NETNS_EXIT_SECONDS = 60      # mailbox: exit after the network namespace was orphaned this long
 FED_POSTS_KEEP = 500         # pc: outcomes of session posts to mailbox chats remembered
 POST_WAIT = 10               # seconds `post` waits for the outcome of a post to a mailbox chat
 # item #238: one name per chat across pc and mailbox, read receipts
@@ -527,11 +532,18 @@ def write_json(path, obj):
     """Atomic, durable 0600 write (fsync before the rename)."""
     tmp = "%s.%d.%d.tmp" % (path, os.getpid(), threading.get_ident())
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as fh:
-        json.dump(obj, fh)
-        fh.flush()
-        os.fsync(fh.fileno())
-    os.replace(tmp, path)
+    try:
+        with os.fdopen(fd, "w") as fh:
+            json.dump(obj, fh)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)     # a full disk must not also keep the half-written copy
+        except OSError:
+            pass
+        raise
 
 
 def read_json(path, default=None):
@@ -7633,16 +7645,61 @@ def renew_loop(srv, host):
     """Renew the tailscale certificate when it expires within CERT_RENEW_DAYS (it lasts
     about 90 days) and swap the TLS context; checked twice a day."""
     while not srv.bridge.stop.wait(43200):
-        crt, _ = tls_paths()
-        na = cert_not_after(crt)
-        if na is not None and na - time.time() > CERT_RENEW_DAYS * 86400:
-            continue
-        if host and fetch_cert(host):
-            try:
+        try:
+            crt, _ = tls_paths()
+            na = cert_not_after(crt)
+            if na is not None and na - time.time() > CERT_RENEW_DAYS * 86400:
+                continue
+            if host and fetch_cert(host):
                 srv.ctx = make_ctx()
                 audit("cert_renewed")
-            except (ssl.SSLError, OSError) as exc:
-                log("reloading TLS context failed: %s" % exc)
+        except Exception as exc:   # e.g. a full disk: the next round tries again
+            log("renewing the certificate failed: %s" % exc_label(exc))
+
+
+def net_interfaces():
+    """Names of the network interfaces in this process's namespace; None when unreadable.
+    CREDO_REMOTE_BRIDGE_IFACES (a file with one name per line) replaces them in tests."""
+    fake = os.environ.get("CREDO_REMOTE_BRIDGE_IFACES")
+    try:
+        if fake:
+            with open(fake) as fh:
+                return fh.read().split()
+        return [n for _, n in socket.if_nameindex()]
+    except OSError:
+        return None
+
+
+def netns_loop(srv):
+    """Mailbox role (#303): the bridge container shares the network namespace of the
+    Tailscale sidecar. When the sidecar restarts it gets a new one, and this process stays
+    behind in the old one, which only has lo: nothing reaches it any more. Then exit, so
+    docker (restart: unless-stopped) starts the container in the current namespace. Only
+    after NETNS_EXIT_SECONDS without a break in which the sidecar also answers on its socket:
+    while it is down there is no namespace to join and a restart would fail."""
+    limit = cfg_int("netns_exit_seconds", NETNS_EXIT_SECONDS, 0, 86400)
+    step = max(0.2, min(10.0, limit / 6.0))
+    if limit <= 0 or not ts_socket():
+        return
+    since = None
+    while not srv.bridge.stop.wait(step):
+        names = net_interfaces()
+        orphaned = names is not None and not [n for n in names if n != "lo"] \
+            and localapi("/localapi/v0/status", 10)[0] == 200
+        if not orphaned:
+            since = None
+            continue
+        now = time.monotonic()
+        since = now if since is None else since
+        if now - since < limit:
+            continue
+        log("the network namespace is orphaned (only lo for %d s while the Tailscale sidecar "
+            "is up): exiting, so the container restarts in the sidecar's current namespace"
+            % int(now - since))
+        audit("netns_orphaned")
+        srv.bridge.stop.set()
+        threading.Thread(target=srv.shutdown, daemon=True).start()
+        return
 
 
 def idle_loop(srv):
@@ -8455,12 +8512,33 @@ class PcFed(object):
         # (only that session may retract it)
         pm = d.get("post_meta")
         self.post_meta = pm if isinstance(pm, dict) else {}
+        # #303: outage time counted so far, the last failed try, the push state
+        self.down_s = float(d.get("down_s") or 0)
+        self.last_fail = 0.0
+        self.alerted = d.get("alerted") is True
+        self.last_alert = float(d.get("last_alert") or 0)
+        self.save_failed = False
         if not d:
             self._save()   # fixes the start of what is pushed (nothing older)
 
     def _save(self):
         while len(self.post_meta) > FED_POSTS_KEEP:
             self.post_meta.pop(next(iter(self.post_meta)))
+        # #303: a failed write (disk full) never ends a sync thread or loses a message that
+        # was just taken over; the state in memory stays valid and the next save writes it
+        try:
+            self._write()
+        except OSError as exc:
+            if not self.save_failed:
+                log("federation: state not written (%s); going on with the state in memory"
+                    % exc_label(exc))
+            self.save_failed = True
+            return
+        if self.save_failed:
+            log("federation: state written again")
+            self.save_failed = False
+
+    def _write(self):
         write_json(sp("fed-pc.json"), {
             "mailbox_seq": self.mailbox_seq, "pushed_seq": self.pushed_seq,
             "epoch": self.epoch, "outbox": self.outbox,
@@ -8468,7 +8546,8 @@ class PcFed(object):
             "last_ok": self.last_ok, "last_error": self.last_error, "fails": self.fails,
             "url": self.url, "posts": self.posts, "mailbox_posts": self.mb_posts,
             "mailbox_caps": self.mb_caps, "post_wakes": self.post_wakes,
-            "post_meta": self.post_meta})
+            "post_meta": self.post_meta, "down_s": self.down_s, "alerted": self.alerted,
+            "last_alert": self.last_alert})
 
     def withdraw(self, fid, only_unsent=False):
         """#250: take a queued entry back. "unsent": it never left (removed, a post is
@@ -8759,7 +8838,11 @@ class PcFed(object):
             if self.fails:
                 log("federation: mailbox reachable again")
             self.last_ok, self.fails, self.last_error = now, 0, ""
+            recovered, self.alerted = self.alerted, False
+            self.down_s = self.last_fail = 0.0
             self._save()
+        if recovered:
+            ntfy("credo bridge: mailbox reachable again", "The pc syncs with the mailbox again.")
         # #238: names the mailbox changed on linked chats, names both sides claim, links
         # whose mailbox chat is gone there
         if isinstance(resp.get("links"), list):
@@ -8896,10 +8979,24 @@ class PcFed(object):
             self.fails += 1
             first = self.fails == 1
             self.last_error = why[:120]
+            now = time.time()
+            if self.last_fail:
+                self.down_s += max(0.0, min(now - self.last_fail, FED_ALERT_STEP))
+            self.last_fail = now
+            limit = cfg_int("fed_alert_minutes", FED_ALERT_MINUTES, 0, 100000) * 60
+            alert = limit > 0 and self.down_s >= limit and not self.alerted \
+                and now - self.last_alert >= FED_ALERT_GAP
+            if alert:
+                self.alerted, self.last_alert = True, now
+            mins = int(self.down_s // 60)
             self._save()
             n = self.fails
         if first:
             log("federation: mailbox not reachable (%s); retrying with backoff" % why[:120])
+        if alert:
+            ntfy("credo bridge: mailbox unreachable",
+                 "No sync with the mailbox for about %d min (%s). Messages wait in the queue. "
+                 "See peer-remote.md Troubleshooting (mailbox unreachable)." % (mins, why[:80]))
         scale = envnum("CREDO_REMOTE_BRIDGE_FED_BACKOFF_SCALE", 1.0)
         return FED_BACKOFF[min(n, len(FED_BACKOFF)) - 1] * scale
 
@@ -8909,12 +9006,20 @@ class PcFed(object):
             if not self.kick_ev.wait(5):
                 continue
             self.kick_ev.clear()
-            if self.fails or not self.linked():
-                continue
             try:
+                if self.fails or not self.linked():
+                    continue
                 self.exchange_once(0)
             except Exception as exc:
-                self.failed(exc)
+                self.failed_safe(exc)
+
+    def failed_safe(self, exc):
+        """failed() for the sync threads: whatever goes wrong in it, the thread goes on."""
+        try:
+            return self.failed(exc)
+        except Exception as exc2:
+            log("federation: recording a failed sync failed: %s" % exc_label(exc2))
+            return FED_BACKOFF[4]
 
     @staticmethod
     def status_line():
@@ -8943,14 +9048,14 @@ def federation_loop(srv):
     fed, stop = srv.bridge.fed, srv.bridge.stop
     threading.Thread(target=fed.kick_loop, args=(stop,), daemon=True).start()
     while not stop.is_set():
-        if not fed.linked():
-            stop.wait(envnum("CREDO_REMOTE_BRIDGE_FED_IDLE", 10.0))
-            continue
         try:
-            fed.exchange_once(fed_wait())
-            pause = 0.2
+            if fed.linked():
+                fed.exchange_once(fed_wait())
+                pause = 0.2
+            else:
+                pause = envnum("CREDO_REMOTE_BRIDGE_FED_IDLE", 10.0)
         except Exception as exc:
-            pause = fed.failed(exc)
+            pause = fed.failed_safe(exc)
         stop.wait(pause)
 
 
@@ -9182,6 +9287,7 @@ def run_serve(args):
     sync = None
     if is_mailbox():
         sync = serve_sync(bridge)
+        threading.Thread(target=netns_loop, args=(srv,), daemon=True).start()
     else:
         threading.Thread(target=federation_loop, args=(srv,), daemon=True).start()
     log("listening on 127.0.0.1:%d (%s%s), resource %s, version %s, role %s"

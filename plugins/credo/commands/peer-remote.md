@@ -1255,6 +1255,28 @@ Fixes (one is enough):
 Afterwards `funnel-check` should print `ok`, and `status` turns back to `public path: ok`
 with the next successful public handshake.
 
+### Mailbox unreachable (HTTP 502) after a sidecar restart
+
+Symptom:
+Every call on the mailbox connector fails with `-32603 Internal error` without a ref, and
+`status` on the pc shows `unreachable (HTTP 502, N failed tries)`. The mailbox containers run.
+
+Cause:
+The `bridge` container shares the network namespace of the `ts` container. When `ts`
+restarts, it gets a new namespace, and `bridge` stays in the old one, where only `lo` is
+left. `tailscale serve` then forwards to a port nobody listens on.
+
+What happens on its own:
+The mailbox notices that it has only `lo` while the sidecar answers on its socket. After
+`netns_exit_seconds` (60) it logs `the network namespace is orphaned` and exits, and docker
+(`restart: unless-stopped`) starts it in the current namespace. On the pc one ntfy push
+goes out when no sync worked for `fed_alert_minutes` (30), at most one per hour, and one
+more when the mailbox is back. Time in which the pc was suspended does not count.
+
+By hand (older credo on the mailbox, or `ts` itself keeps restarting):
+Run `docker compose restart bridge` in the mailbox folder on the device. When `ts` restarts
+in a loop, read `docker compose logs ts` first.
+
 ## Config (`remote.bridge.*`, global or profile config; a project config is ignored)
 
 `port` (48620), `host` (empty = the Tailscale name), `sessions` (`all` = every session,
@@ -1271,8 +1293,9 @@ every message once a stamp key exists, the default; `off`), `sign_ttl_hours` (2,
 `agent_messages_as_owner` (true), `own_request_prefixes` (`["[eigene Anfrage", "[own
 request"]`), `sign_chats` (false; true also stamps replies to chats not bound to an agent),
 `unread_max_per_recipient` (200), `unread_max_total` (1000) and `unread_stale_days` (90)
-(unread retention, see "Chats only see a message when they poll"), `role` (`pc`, the default, or `mailbox`; env `CREDO_REMOTE_BRIDGE_ROLE`), and for the
-mailbox `sync_port` (48621), `queue_max` (200), `queue_ttl_hours` (24, 1..168),
+(unread retention, see "Chats only see a message when they poll"), `fed_alert_minutes`
+(30, 0 = off; push when the linked mailbox is unreachable that long), `role` (`pc`, the default, or `mailbox`; env `CREDO_REMOTE_BRIDGE_ROLE`), and for the
+mailbox `sync_port` (48621), `queue_max` (200), `queue_ttl_hours` (24, 1..168), `netns_exit_seconds` (60, 0 = off; see "Troubleshooting"),
 `federation_peer_login` (empty = no login check), `federation_secret_file` (empty =
 `fed-secret` in the state dir), `wake_token_file` (empty = `wake-token` in the state dir)
 and `ts_socket` (empty = the Tailscale CLI). These are

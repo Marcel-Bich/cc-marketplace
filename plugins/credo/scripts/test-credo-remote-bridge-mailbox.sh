@@ -2819,5 +2819,168 @@ check "296 mailbox: one push" 1 "$(grep -c '^credo bridge: public path broken$' 
 has "296 mailbox: the inbound drop is logged" "connection dropped: no TLS ClientHello within the handshake deadline" "$(cat "$TMP/mailbox3.log" "$M3ST/bridge.log" 2>/dev/null)"
 check "296 mailbox: still serves TLS after the drops" 200 \
     "$(curl -s -o /dev/null -w '%{http_code}' --haproxy-protocol --cacert "$C/test-ca.crt" "https://127.0.0.1:$M3PORT/.well-known/oauth-protected-resource")"
+# --- #303: orphaned network namespace, push on a long outage, failed state writes ------------
+M4ST="$TMP/mbx4"
+M4PORT="$(free_port)"
+mkdir -p "$M4ST"
+cp "$MBST/fed-secret" "$M4ST/fed-secret"
+M4CFG="{\"sessions\": \"all\", \"role\": \"mailbox\", \"sync_port\": $(free_port), \"netns_exit_seconds\": 2}"
+printf 'lo\neth0\n' > "$TMP/ifaces"
+CREDO_REMOTE_BRIDGE_DIR="$M4ST" CREDO_REMOTE_BRIDGE_CONFIG_JSON="$M4CFG" \
+CREDO_REMOTE_BRIDGE_IFACES="$TMP/ifaces" CREDO_REMOTE_BRIDGE_TS_SOCKET="$TMP/ts303.sock" \
+    python3 "$BRIDGE" serve --no-tls --port "$M4PORT" 2>"$TMP/mailbox4.log" &
+M4=$!
+PIDS="$PIDS $M4"
+wait_for 10 grep -q "listening on" "$TMP/mailbox4.log"
+alive() { kill -0 "$M4" 2>/dev/null && echo yes || echo no; }
+sleep 3
+check "303 a normal namespace: keeps running" yes "$(alive)"
+printf 'lo\n' > "$TMP/ifaces"
+sleep 3.5
+check "303 only lo, sidecar down: keeps running" yes "$(alive)"
+python3 "$TMP/fake_localapi.py" "$TMP/ts303.sock" "$C/server.crt" "$C/server.key" mbx-1.example.ts.net \
+    "$TMP/localapi303.log" &
+PIDS="$PIDS $!"
+wait_for 5 test -S "$TMP/ts303.sock"
+sleep 1
+printf 'lo\neth0\n' > "$TMP/ifaces"
+sleep 1
+printf 'lo\n' > "$TMP/ifaces"
+sleep 1
+check "303 a short loss starts the time anew: keeps running" yes "$(alive)"
+gone303() { ! kill -0 "$M4" 2>/dev/null; }
+wait_for 8 gone303
+check "303 only lo while the sidecar is up: exits" no "$(alive)"
+has "303 the reason is logged" "the network namespace is orphaned (only lo for" "$(cat "$TMP/mailbox4.log")"
+check "303 the pid file is gone" no "$([ -e "$M4ST/bridge.pid" ] && echo yes || echo no)"
+
+cat > "$TMP/unit303.py" <<'EOF'
+import errno, importlib.util, os, sys, threading
+spec = importlib.util.spec_from_file_location("bridge_mod", sys.argv[1])
+b = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(b)
+br = b.Bridge("https://box-1.example.ts.net")
+fed = br.fed
+pushes, logs, clock = [], [], [1000000.0]
+b.ntfy = lambda title, body: pushes.append((title, body))
+b.log = lambda m: logs.append(str(m))
+b.time = type("T", (), dict((k, staticmethod(getattr(b.time, k))) for k in dir(b.time)
+                            if callable(getattr(b.time, k)) and not k.startswith("_")))
+b.time.time = staticmethod(lambda: clock[0])
+
+
+def fail(times, step):
+    for _ in range(times):
+        clock[0] += step
+        fed.failed(OSError("down"))
+
+
+fail(1, 0)
+fail(5, 300)
+print("before=%d" % len(pushes))                     # 25 min
+fail(2, 300)
+print("after=%d,%s" % (len(pushes), pushes[-1][0]))   # 35 min
+fail(20, 300)
+print("once=%d" % len(pushes))
+fed.apply({"node": "mailbox"}, 0, set())
+print("back=%d,%s" % (len(pushes), pushes[-1][0]))
+fed.apply({"node": "mailbox"}, 0, set())
+print("back_once=%d" % len(pushes))
+del pushes[:]
+fail(1, 0)
+fail(3, 8 * 3600)                                    # the pc slept in between
+print("suspended=%d" % len(pushes))
+fed.apply({"node": "mailbox"}, 0, set())
+print("short_outage=%d" % len(pushes))
+os.environ["CREDO_REMOTE_BRIDGE_CONFIG_JSON"] = '{"fed_alert_minutes": 0}'
+clock[0] += 3600   # past the config cache
+print("off_value=%d" % b.cfg_int("fed_alert_minutes", 30, 0, 100000))
+fail(30, 300)
+print("off=%d" % len(pushes))
+fed.apply({"node": "mailbox"}, 0, set())
+
+# a full disk: nothing raises, a message taken over is delivered once, saved again later
+real = b.write_json
+
+
+def full(path, obj):
+    if path.endswith("fed-pc.json"):
+        raise OSError(errno.ENOSPC, "No space left on device")
+    return real(path, obj)
+
+
+b.write_json = full
+del logs[:]
+key = br.identities.touch("client-1", "0123456789abcdef", "chat", "chatgpt")
+msg = {"seq": 1, "fid": "1111111111111111", "type": "peer", "to_handle": b.identity_handle(key),
+       "from": {"handle": "abcdef12", "name": "Xray", "display_name": "Xray", "kind": "chat",
+                "platform": "chatgpt", "label": "Xray chat abcd"}, "text": "disk full"}
+fed.apply({"node": "mailbox", "messages": [msg]}, 0, set())
+fed.apply({"node": "mailbox", "messages": [dict(msg, seq=2)]}, 0, set())
+print("delivered=%d" % len([i for i in br.replies.items if i["text"] == "disk full"]))
+print("pause=%s" % (fed.failed(OSError("x")) > 0))
+print("logged=%d" % len([m for m in logs if "state not written" in m]))
+b.write_json = real
+fed.apply({"node": "mailbox"}, 0, set())
+print("saved=%s,%s" % (b.read_json(b.sp("fed-pc.json"))["mailbox_seq"],
+                       any("state written again" in m for m in logs)))
+
+# write_json leaves no half-written copy behind
+dump = b.json.dump
+b.json.dump = lambda *a, **k: (_ for _ in ()).throw(OSError(errno.ENOSPC, "full"))
+try:
+    b.write_json(b.sp("x.json"), {})
+except OSError:
+    pass
+b.json.dump = dump
+print("tmp_left=%d" % len([n for n in os.listdir(os.path.dirname(b.sp("x"))) if n.endswith(".tmp")]))
+
+# both sync threads go on when an exchange and even failed() raise
+runs = {"fed": 0, "kick": 0}
+stop = br.stop
+fed.linked = lambda: True
+fed.fails = 0
+
+
+def exchange(wait):
+    who = "kick" if wait == 0 else "fed"
+    runs[who] += 1
+    fed.kick_ev.set()
+    if min(runs.values()) >= 3:
+        stop.set()
+    raise OSError(errno.ENOSPC, "full")
+
+
+def broken(exc):
+    raise RuntimeError("no")
+
+
+fed.exchange_once, fed.failed = exchange, broken
+b.FED_BACKOFF = (0.01,) * 7
+fed.kick_ev.set()
+t = threading.Thread(target=b.federation_loop, args=(type("S", (), {"bridge": br}),), daemon=True)
+t.start()
+t.join(20)
+print("threads=%s" % (not t.is_alive() and min(runs.values()) >= 3))
+EOF
+mkdir -p "$TMP/u303"
+U303="$(CREDO_REMOTE_BRIDGE_DIR="$TMP/u303" CREDO_REMOTE_BRIDGE_CONFIG_JSON='{}' python3 "$TMP/unit303.py" "$BRIDGE" 2>&1)"
+u303() { check "303 $1" "$2" "$(printf '%s\n' "$U303" | sed -n "s/^$1=//p")"; }
+u303 before 0
+u303 after "1,credo bridge: mailbox unreachable"
+u303 once 1
+u303 back "2,credo bridge: mailbox reachable again"
+u303 back_once 2
+u303 suspended 0
+u303 short_outage 0
+u303 off_value 0
+u303 off 0
+u303 delivered 1
+u303 pause True
+u303 logged 1
+u303 saved "2,True"
+u303 tmp_left 0
+u303 threads True
+case "$U303" in *Traceback*) printf '%s\n' "$U303" ;; esac
 echo "test-credo-remote-bridge-mailbox: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
