@@ -252,8 +252,8 @@ parents, `~/.claude*/**` and `$CLAUDE_CONFIG_DIR`, mount points (bind mounts inc
 worktrees, repositories outside the temp roots, git-tracked files, `cleanup.keep_paths` of the
 LOCAL config, any tree with an entry owned by another user, any tree with content born before
 the entry or with a modification time older than its birth (moved in, extracted, copied with
-preserved times; on the Windows side, without birth time, any file whose NTFS file id changed),
-a socket or fifo, a process with its cwd or an open file inside, and a change within the last
+preserved times; in the own TMPDIR and scratchpad copies with an identical original pass; on the Windows side, without birth time, any file whose NTFS file id changed),
+a socket or fifo (except a dead socket in the own TMPDIR or scratchpad), a process with its cwd or an open file inside, and a change within the last
 2 minutes. Symlinks are unlinked, never followed. A refusal or failure is a report line, never a blocker: note the path for the
 owner and carry on. `credo-cleanup.py report` lists what the ledger recorded. The ledger guard
 (tool calls that write the ledger or the keep list are denied) protects against mistakes, not

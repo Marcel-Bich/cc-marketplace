@@ -128,81 +128,245 @@ allow "quoted relative destination into .credo/process from item cwd" \
 allow "command-wrapped move into .credo/process" \
     'command mv -f /tmp/log-tmp .credo/process/requirements/log.md' "$ROOT"
 
-# --- heredoc bodies and other segments that only name item paths ------------------
+# --- #307: only a command made of listed harmless steps may name an item path ---------------
 IT=".credo/items/1_todo/2_go"
-allow "copy of another file, heredoc script for python names an item path" \
-    "D=\$(date +%F); cp .credo/process/a.md .credo/process/old/a.md
-python3 - <<'EOF'
-p = '$IT/94-x.md'
-EOF" "$ROOT"
-allow "variable destination, item path only in a heredoc body" \
-    "cp .credo/process/a.md \"\$TMPDIR/a.md\"; cat > /tmp/x.py <<'EOF'
-p = '$IT/94-x.md'
-EOF" "$ROOT"
-allow "heredoc body with a line that looks like an item move (written to a text file)" \
+ITEM="$IT/94-x.md"
+PY="python3 - <<'EOF'
+p = '$ITEM'
+EOF"
+allow "copy with a date in the target, python heredoc names an item path" \
+    "cp .credo/process/a.md .credo/process/old/a-\$(date +%F).md
+$PY" "$ROOT"
+allow "the same after a cd to the repo, on one line with the heredoc start" \
+    "cd $ROOT && cp .credo/process/a.md .credo/process/old/a-\$(date +%F).md && $PY" "$ROOT"
+allow "text file written by a heredoc names an item path" \
     "cat > /tmp/note.md <<'EOF'
-mv $IT/94-x.md .credo/items/2_done/
+see $ITEM
+EOF
+rm -f /tmp/old-\$(date +%F)" "$ROOT"
+allow "date variable in the target, another step lists the item folder" \
+    "set -e; D=\$(date +%Y-%m-%d-%H%M)
+mkdir -p .credo/process/old && mv -n .credo/process/a.md \".credo/process/old/a-\$D.md\"
+cp $ROOT/.credo/process/b.md .credo/process/old/b-\${D}.md; ls $IT | head -3" "$ROOT"
+allow "python heredoc that replaces text in an item file" \
+    "cp .credo/process/a.md .credo/process/a-\$(date +%F).md
+python3 - <<'EOF'
+from pathlib import Path
+p = Path('$ITEM')
+p.write_text(p.read_text().replace('open', 'built'))
 EOF" "$ROOT"
-allow "tab-stripped heredoc (<<-)" \
-    "$(printf 'cat > /tmp/note.md <<-EOF\n\tmv %s/94-x.md /tmp/\n\tEOF\ncp a b' "$IT")" "$ROOT"
-allow "two heredocs on one line" \
-    "cat <<A - <<'B' > /tmp/n
-mv $IT/1.md /tmp/
-A
-mv $IT/2.md /tmp/
-B
-rm /tmp/z" "$ROOT"
-allow "plain copy, another segment with expansion reads an item file" \
-    "cp /tmp/a /tmp/b; F=\$(ls $IT); echo \$F" "$ROOT"
-allow "plain copy with absolute paths after a cd to a variable path" \
-    "cd \"\$X\" && cp /tmp/a /tmp/b && cat $ROOT/$IT/94-x.md" "$ROOT"
-deny "item move after a heredoc" \
-    "cat > /tmp/n <<'EOF'
+# every one of these moves (or may move) an item file and stays blocked
+n=0
+while IFS= read -r -d '~' c; do
+    n=$((n + 1))
+    c="${c#$'\n'}"
+    deny "#307 stays blocked ($n): ${c%%$'\n'*}" "$c" "$ROOT"
+done <<EOT
+while read -r f; do mv "\$f" /tmp/; done <<'EOF'
+$ITEM
+EOF
+~
+xargs mv -t /tmp/\$X <<'EOF'
+$ITEM
+EOF
+~
+F=\$(cat <<'EOF'
+$ITEM
+EOF
+)
+mv "\$F" /tmp/
+~
+F=\$(python3 - <<'EOF'
+print("$ITEM")
+EOF
+)
+mv "\$F" /tmp/
+~
+bash<<'EOF'
+mv $ITEM /tmp/
+EOF
+~
+cat <<'EOF' | bash; echo ok
+mv $ITEM /tmp/
+EOF
+~
+(cat <<'EOF' | bash)
+mv $ITEM /tmp/
+EOF
+~
+\$SHELL <<'EOF'
+mv $ITEM /tmp/
+EOF
+~
+cat > /tmp/run <<'EOF'
+mv $ITEM /tmp/
+EOF
+chmod +x /tmp/run; /tmp/run
+~
+make -f - <<'EOF'
+all:
+	mv $ITEM /tmp/
+EOF
+~
+python3 - <<'EOF'
+import os; os.system("mv $ITEM /tmp/\$X")
+EOF
+~
+cat > /tmp/n <<'EOF' \\
+  && mv $ITEM /tmp/
 text
 EOF
-mv $IT/94-x.md /tmp/" "$ROOT"
-deny "item move on the heredoc line" \
-    "cat <<'EOF' > /tmp/n && mv $IT/94-x.md /tmp/
-text
-EOF" "$ROOT"
-deny "item move in a heredoc fed to a shell" \
-    "bash <<'EOF'
-mv $IT/94-x.md /tmp/
-EOF" "$ROOT"
-deny "item move in a heredoc piped to a shell" \
-    "cat <<'EOF' | sh
-mv $IT/94-x.md /tmp/
-EOF" "$ROOT"
-deny "item move in a script file written by a heredoc and run" \
-    "cat > /tmp/x.sh <<'EOF'
-mv $IT/94-x.md /tmp/
+~
+echo "python3 - <<'EOF'"
+mv $ITEM /tmp/
 EOF
-/tmp/x.sh" "$ROOT"
-deny "item move in a command substitution of an unquoted heredoc" \
-    "cat <<EOF
-\$(mv $IT/94-x.md /tmp/)
-EOF" "$ROOT"
-deny "shift operator is no heredoc" \
-    "echo \$((1 << n))
-mv $IT/94-x.md /tmp/" "$ROOT"
-deny "here-string is no heredoc" \
-    "cat <<< EOF
-mv $IT/94-x.md /tmp/
-EOF" "$ROOT"
-deny "plain copy next to a variable item move" \
-    "D=$IT; cp /tmp/a /tmp/b; mv \$D/94-x.md /tmp/" "$ROOT"
-deny "relative move after a cd to a variable path" \
-    "D=$IT; cd \"\$D\"; mv 94-x.md /tmp/" "$ROOT"
-deny "glob operand next to a named item path" \
-    "ls \$PWD/$IT; mv .credo/*/1_todo/2_go/94-x.md /tmp/" "$ROOT"
-deny "brace list operand next to a named item path" \
-    "ls \$PWD/$IT; mv .credo/{items,x}/1_todo /tmp/" "$ROOT"
-deny "xargs move of listed item files" \
-    "ls $IT/* | xargs mv -t /tmp" "$ROOT"
-deny "bash -c with a cd into the item tree" \
-    "bash -c \"cd $IT; mv 94-x.md /tmp/; echo \$X\"" "$ROOT"
-deny "move in a loop over item files" \
-    "for f in $IT/*; do mv \$f /tmp/; done" "$ROOT"
+~
+# python3 - <<'EOF'
+mv $ITEM /tmp/
+EOF
+~
+python3 - <<'EOF'
+print(1)
+EOF
+mv $ITEM /tmp/
+~
+cd $IT
+H=\$(cd $ROOT && git rev-parse HEAD)
+mv 94-x.md ../../2_done/
+~
+if cd $IT; then
+mv 94-x.md /tmp/\$X
+fi
+~
+flock -c "cd $IT; mv 94-x.md /tmp/; echo \$X" /tmp/l
+~
+X=\$(ls $IT); rm -rf .credo
+~
+X=\$(ls $IT); rm -rf .credo/items
+~
+X=\$(ls $IT); cd .. && rm -rf project
+~
+X=\$(ls $IT); rm -rf $ROOT
+~
+X=\$(ls $IT); rm -rf .
+~
+D=$IT; cp /tmp/a /tmp/b; mv \$D/94-x.md /tmp/
+~
+D=$IT; cd "\$D"; mv 94-x.md /tmp/
+~
+D=../../.credo/items; rm -rf .credo/process/\$D/../../items; ls $IT
+~
+ls \$PWD/$IT; mv .credo/*/1_todo/2_go/94-x.md /tmp/
+~
+ls \$PWD/$IT; mv .credo/{items,x}/1_todo /tmp/
+~
+ls \$PWD/$IT; mv .credo/item{r..t}/1_todo /tmp/
+~
+ln -s $IT /tmp/l; mv /tmp/l/94-x.md /tmp/\$X
+~
+ls $IT/* | xargs mv -t /tmp
+~
+bash -c "cd $IT; mv 94-x.md /tmp/; echo \$X"
+~
+for f in $IT/*; do mv \$f /tmp/; done
+~
+find $IT -name '*.md' -exec mv {} /tmp/\$X \;
+~
+f() { mv "\$1" /tmp/; }; f $ITEM
+~
+cat > /tmp/list <<'EOF'
+$ITEM
+EOF
+xargs mv -t /tmp < /tmp/list
+~
+cat > /tmp/list <<'EOF'
+$ITEM
+EOF
+while read -r f; do mv "\$f" /tmp/; done < /tmp/list
+~
+cat > /tmp/list <<'EOF'
+$ITEM
+EOF
+mv \$(cat /tmp/list) /tmp/
+~
+cat > /tmp/env <<'EOF'
+D=$IT
+EOF
+. /tmp/env
+mv "\$D/94-x.md" /tmp/
+~
+cp .credo/process/h.md .credo/process/h-\$(date +%F).md
+python3 - <<'EOF'
+from pathlib import Path
+Path('$ITEM').replace('/tmp/x')
+EOF
+~
+cp .credo/process/h.md .credo/process/h-\$(date +%F).md
+python3 - <<'EOF'
+from os import remove as r
+r('$ITEM')
+EOF
+~
+cp .credo/process/h.md .credo/process/h-\$(date +%F).md
+cat /tmp/code | python3 - | cat > /tmp/o <<'EOF'
+$ITEM
+EOF
+~
+mv /tmp/new-\$(date +%F).md $IT/
+~
+cp .credo/process/a-\$(date +%F).md $ITEM
+~
+mv /tmp/a-\$(date +%F).md 2>&1 $ITEM
+~
+mv /tmp/a-\$(date +%n).md /tmp/b; ls $IT
+~
+F=$ROOT/$ITEM; mv "\$F" /tmp/x
+~
+D=\$(date +%F); D=/../$ITEM; mv /tmp/\$D /tmp/y
+~
+rm \$(ls $IT/*)
+~
+ls \$X sub/$IT; rm -rf sub
+~
+ls \$X $IT; rm -rf ../project
+~
+ls \$X /tmp/wt/$IT; rm -f /tmp/wt
+~
+cp /tmp/a\$X /tmp/b >(cat) $ITEM
+~
+echo "
+python3 - <<'EOF'
+"; mv $ITEM /tmp/\$X
+EOF
+~
+echo a # && python3 - <<'EOF'
+mv $ITEM /tmp/\$X
+EOF
+~
+D=$IT; mv "\$D/94-x.md" /tmp/; cat > /tmp/o <<'EOF'$(printf '\r')
+EOF
+mv "\$D/94-x.md" /tmp/
+~
+cat > /tmp/o <<'EOF'$(printf '\r')
+text
+EOF$(printf '\r')
+D=$IT; mv "\$D/94-x.md" /tmp/
+EOF
+~
+cat > /tmp/o <<$(printf '\r')'EOF'
+$(printf '\r')EOF
+D=$IT; mv "\$D/94-x.md" /tmp/
+EOF
+~
+echo $IT; _=\$(date +%F); mv /tmp/\$_ /tmp/x
+~
+D=\$(date +%F) | true; mv /tmp/\$D /tmp/x; ls $IT
+~
+EOT
+check "#307 all blocked cases ran" 60 "$n"
+deny "#307 a repo below /tmp/ gets no exception" "ls $IT; mv /tmp/wt/a-\$(date +%F) /tmp/x" "/tmp/wt"
+allow_long="cp $(head -c 60000 /dev/zero | tr '\0' a) /tmp/b"
+check "a huge command ends quickly" yes "$(SECONDS=0; verdict Bash "$allow_long; echo \$X $IT" "$ROOT" >/dev/null; [ "$SECONDS" -lt 20 ] && echo yes)"
 
 # --- fail-safe: empty input is allowed silently -----------------------------------
 out="$(printf '' | bash "$SUT" 2>&1)"; rc=$?

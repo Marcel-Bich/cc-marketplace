@@ -70,7 +70,9 @@ contains "RAM short: names the session with an open browser" "bob (open for 65 m
 check "enough RAM: the browser of another session does not matter" allow "$(hook "$NAV" "$FREE")"
 { base; echo "$OWN_BROWSER"; } > "$TMP/ps"
 check "the own open browser is never held up" allow "$(hook "$NAV" "$FULL")"
-contains "the own normal browser does not open the login one" "RAM is short" "$(hook "$LOGIN_NAV" "$FULL")"
+LOGIN_SERVER="125 100 60000 50:00 node /x/node_modules/.bin/playwright-mcp --user-data-dir $CREDO_PLAYWRIGHT_LOGIN_DIR"
+echo "$LOGIN_SERVER" >> "$TMP/ps"
+contains "the own normal browser does not cover the login one" "RAM is short" "$(hook "$LOGIN_NAV" "$FULL")"
 base > "$TMP/ps"
 check "browser_close always passes" allow "$(hook mcp__plugin_playwright_playwright__browser_close "$FULL")"
 check "other tools are ignored" allow "$(hook Bash "$FULL")"
@@ -78,18 +80,48 @@ check "other MCP servers are ignored" allow "$(hook mcp__other__browser_navigate
 check "switched off" allow "$(CREDO_BROWSER_GATE=off hook "$NAV" "$FULL")"
 
 echo ">>> login profile"
-ln -s "box-1-230" "$CREDO_PLAYWRIGHT_LOGIN_DIR/SingletonLock"
 sed "s|^222 .*|222 200 60000 50:00 node /x/node_modules/.bin/playwright-mcp --user-data-dir $CREDO_PLAYWRIGHT_LOGIN_DIR|" <(base) > "$TMP/ps"
+check "the other login server without a browser holds nothing" allow "$(hook "$LOGIN_NAV" "$FREE")"
 echo "$OTHER_BROWSER" >> "$TMP/ps"
 r="$(hook "$LOGIN_NAV" "$FREE")"
 contains "held by another session: denied with its name" "in use by session bob" "$r"
 check "the normal server is not affected by the login lock" allow "$(hook "$NAV" "$FREE")"
+contains "status names the holder" "login_holder=bob" "$(python3 "$TOOL" status)"
 base > "$TMP/ps"
-check "a stale lock (process gone) does not block" allow "$(hook "$LOGIN_NAV" "$FREE")"
-sed "s|^122 .*|122 121 60000 50:00 node /x/node_modules/.bin/playwright-mcp --user-data-dir $CREDO_PLAYWRIGHT_LOGIN_DIR|" <(base) > "$TMP/ps"
-echo '230 122 204800 03:00 /opt/google/chrome/chrome' >> "$TMP/ps"
+ln -s "box-1-1" "$CREDO_PLAYWRIGHT_LOGIN_DIR/SingletonLock"
+check "a stale lock file with a reused pid does not block" allow "$(hook "$LOGIN_NAV" "$FREE")"
+{ base; echo "$LOGIN_SERVER"; echo '230 125 204800 03:00 /opt/google/chrome/chrome'; } > "$TMP/ps"
 check "the own login browser is never held up" allow "$(hook "$LOGIN_NAV" "$FULL")"
 contains "the own login browser does not cover the normal one" "RAM is short" "$(hook "$NAV" "$FULL")"
+
+echo ">>> servers whose browser cannot be seen: no RAM check"
+server() { # the own server line becomes $1
+    base | grep -v "^12[012] " > "$TMP/ps"
+    printf '122 100 60000 50:00 %s\n' "$1" >> "$TMP/ps"
+}
+base | grep -v "^12[012] " > "$TMP/ps"
+check "no local server process (HTTP server)" allow "$(hook "$NAV" "$FULL")"
+for opt in "--cdp-endpoint http://127.0.0.1:9222" "--endpoint x" --extension "--config /tmp/c.json"; do
+    server "node /x/node_modules/@playwright/mcp/cli.js $opt"
+    check "server with $opt" allow "$(hook "$NAV" "$FULL")"
+done
+server "node /x/node_modules/@playwright/mcp/cli.js"
+check "attached through the env" allow "$(PLAYWRIGHT_MCP_CDP_ENDPOINT=http://x hook "$NAV" "$FULL")"
+contains "the same server without it is checked" "RAM is short" "$(hook "$NAV" "$FULL")"
+for cmd in "bun /x/node_modules/@playwright/mcp/cli.js" "/opt/my tools/node /x/node_modules/.bin/playwright-mcp" \
+'"C:\Program Files\nodejs\node.exe" C:\x\@playwright\mcp\cli.js'; do
+    server "$cmd"
+    contains "recognised without a browser: ${cmd%% *}" "RAM is short" "$(hook "$NAV" "$FULL")"
+    echo "$OWN_BROWSER" >> "$TMP/ps"
+    check "own open browser: ${cmd%% *}" allow "$(hook "$NAV" "$FULL")"
+done
+{ base; echo '130 122 9 03:00 /opt/google/chrome/chrome --user-data-dir=/home/myuser/.cache/ms-playwright-mcp/x'; } > "$TMP/ps"
+check "a browser with a profile below ms-playwright-mcp is no server" allow "$(hook "$NAV" "$FULL")"
+
+{ base | grep -v "^12[12] "; echo '121 120 9 1 node ./cli.js'; echo '130 121 9 03:00 /opt/google/chrome/chrome'; } > "$TMP/ps"
+check "own open browser below a wrapper that does not name the package" allow "$(hook "$NAV" "$FULL")"
+{ base | grep -v "^12[012] "; echo '126 100 9 1 /bin/bash -c grep -r @playwright/mcp .'; echo '127 126 9 1 grep -r @playwright/mcp .'; } > "$TMP/ps"
+check "a command that only names the package is no server" allow "$(hook "$NAV" "$FULL")"
 
 echo ">>> fail-safe: the hook allows when something is missing"
 base > "$TMP/ps"

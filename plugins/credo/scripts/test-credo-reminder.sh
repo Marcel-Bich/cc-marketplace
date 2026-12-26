@@ -173,6 +173,19 @@ assert m.effective_trigger({}, "autonomous", True) is None
 assert m.effective_trigger(t_all, None, False) is None
 assert m.parse_triggers({"active": None, "autonomous": {"minutes": 60}}) == {
     "autonomous": {"turns": None, "minutes": 60.0}}
+import credo_cleanup_lib as cl  # #306: large own temp dirs are named in the reminder
+cl.session_bound_roots = lambda sid: ["/t/a", "/t/b"]
+import os
+isdir, os.path.isdir = os.path.isdir, lambda p: True
+cl.dir_size = lambda d, limit_s=0: {"/t/a": 900 << 20, "/t/b": 0}[d]
+assert m.temp_dirs_note("x") == ""
+cl.dir_size = lambda d, limit_s=0: {"/t/a": 1536 << 20, "/t/b": 0}[d]
+assert m.temp_dirs_note("x").startswith("Your own temp dirs hold 1.5G (/t/a 1.5G): run credo-cleanup.py item-close")
+cl.dir_size = lambda d, limit_s=0: {"/t/a": None, "/t/b": 0}[d]
+assert m.temp_dirs_note("x").startswith("Your own temp dirs hold many files (not measured in 5 s) (/t/a ?):")
+cl.dir_size = lambda d, limit_s=0: 1 / 0
+assert m.temp_dirs_note("x") == ""
+os.path.isdir = isdir
 assert m.NOTICE.startswith("Note (first reminder of this session): the periodic reminder is on by default.")
 assert "reminder.enabled: false" in m.NOTICE and "reminder.<mode>.turns: 0" in m.NOTICE
 assert "reminder.<mode>.minutes: 0" in m.NOTICE

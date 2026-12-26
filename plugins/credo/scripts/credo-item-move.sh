@@ -81,8 +81,9 @@
 # follow it into parked (parked_behind set, blocked_by kept) and return to 3_blocked when
 # it leaves parked. Every move out of parked/* drops the parked_behind marker.
 #
-# After a successful move to done, verified or archived, the entries of the session TMPDIR are
-# listed (credo-cleanup.py item-close, #174, report only), and merged+clean worktrees are
+# After a successful move to done, verified or archived, the entries of the session TMPDIR and
+# scratchpad are listed with one ready own-rm command (credo-cleanup.py item-close, #174, #306;
+# it deletes nothing itself), and merged+clean worktrees are
 # cleaned up per the DOGMA-PERMISSIONS checkbox "clean up merged worktrees
 # automatically" ([x] remove, [?] or missing: list candidates and ask, [ ] nothing) via
 # credo-worktree-cleanup.sh - also defensive, never failing the move.
@@ -701,9 +702,9 @@ case "$TARGET" in
 esac
 
 # --- session temp listing at item close (#174) -----------------------------------
-# Closing an item lists the entries of this session's own TMPDIR (credo-cleanup.py item-close,
-# report only: parallel subagents of the session share the dir, so nothing is deleted here; the
-# sweep removes it after the session ended). Never fails the move, never asks.
+# Closing an item lists the entries of this session's own TMPDIR and scratchpad with sizes and
+# prints one ready own-rm command (credo-cleanup.py item-close, #306). Nothing is deleted here:
+# parallel subagents share these dirs, the agent decides. Never fails the move, never asks.
 case "$TARGET" in
     done|verified|3_verified|archived)
         if [ -n "${CLAUDE_CODE_SESSION_ID:-}" ] && [ -f "$SCRIPT_DIR/credo-cleanup.py" ]; then

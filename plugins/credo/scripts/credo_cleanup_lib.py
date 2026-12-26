@@ -49,12 +49,14 @@ for deletion.
 """
 import ctypes
 import ctypes.util
+import filecmp
 import glob
 import hashlib
 import json
 import ntpath
 import os
 import re
+import socket
 import stat
 import subprocess
 import sys
@@ -1316,7 +1318,14 @@ class TreeInfo:
     def __init__(self):
         self.newest = 0.0      # newest mtime/ctime of any inode
         self.special = None    # first socket / fifo / device found
+        self.specials = []     # all of them (#306)
         self.count = 0
+        self.idents = set()    # (dev, ino) of every inode seen by inspect_tree
+        self.old = []          # regular files whose modification time is older than their birth
+
+    def note_special(self, path):
+        self.special = self.special or path
+        self.specials.append(path)
 
 
 SLACK = 2.0  # seconds of clock/rounding slack between a parent's and a child's birth
@@ -1338,16 +1347,21 @@ def foreign_inode(st, bt, since, mtime_check=True):
     if bt < since - (SLACK if mtime_check else CREATED_SLACK):
         return "older than the session's entry (pre-existing data moved in)"
     if mtime_check and st.st_mtime < bt - SLACK and not stat.S_ISLNK(st.st_mode):
-        return "modification time older than its birth (moved across file systems or extracted)"
+        return OLD_MTIME
     return None
 
 
-def inspect_tree(p, st, since, limit_s=30.0):
+OLD_MTIME = "modification time older than its birth (moved across file systems or extracted)"
+
+
+def inspect_tree(p, st, since, limit_s=30.0, collect_old=False):
     """Walk p (no symlink follow) and return (reason, TreeInfo). reason is set when p or anything
     below it is foreign (see foreign_inode; on POSIX also when owned by another uid), a mount point, a
     linked worktree, a repository outside
     the temp roots or with linked worktrees, or when the walk did not finish in time (an
-    incomplete walk proves nothing: refuse)."""
+    incomplete walk proves nothing: refuse). collect_old: files that fail only the
+    modification-time rule go into info.old instead of refusing (the caller must prove them,
+    see copies_proven); a directory holds no content of its own and passes."""
     info = TreeInfo()
     t_end = now() + limit_s
     m = mount_at_or_below(p) if stat.S_ISDIR(st.st_mode) else None
@@ -1365,12 +1379,17 @@ def inspect_tree(p, st, since, limit_s=30.0):
             if why:
                 return why, info
             if attrs(pst) & _NT_SPECIAL:
-                info.special = info.special or path
+                info.note_special(path)
         if not (stat.S_ISDIR(pst.st_mode) or stat.S_ISREG(pst.st_mode) or stat.S_ISLNK(pst.st_mode)):
-            info.special = info.special or path
+            info.note_special(path)
         if not NT and pst.st_uid != os.getuid():
             return "%s is owned by another user (uid %d)" % (path, pst.st_uid), info
+        info.idents.add((pst.st_dev, pst.st_ino))
         why = foreign_inode(pst, birth_time(path), since)
+        if why == OLD_MTIME and collect_old:
+            why = None
+            if not stat.S_ISDIR(pst.st_mode):
+                info.old.append((path, pst.st_size, pst.st_ctime_ns))
         if why:
             return "%s: %s" % (path, why), info
         if not stat.S_ISDIR(pst.st_mode):
@@ -1428,7 +1447,7 @@ def inspect_tree_structure(p, st, limit_s=30.0):
                 if why:
                     return why, info
                 if attrs(cst) & _NT_SPECIAL:
-                    info.special = info.special or de.path
+                    info.note_special(de.path)
             info.newest = max(info.newest, cst.st_mtime, cst.st_ctime)
             if stat.S_ISDIR(cst.st_mode):
                 if cst.st_dev != st.st_dev:
@@ -1436,8 +1455,101 @@ def inspect_tree_structure(p, st, limit_s=30.0):
                 if de.name != ".git":
                     stack.append(de.path)
             elif not (stat.S_ISREG(cst.st_mode) or stat.S_ISLNK(cst.st_mode)):
-                info.special = info.special or de.path
+                info.note_special(de.path)
     return None, info
+
+
+def in_session_area(p, sid):
+    """True for a path below the session tmp base (any session's own TMPDIR; the callers have
+    proven whose it is) or below this session's scratchpad."""
+    return any(p != r and is_under(p, r) for r in [tmp_base()] + session_bound_roots(sid))
+
+
+def live_special(info):
+    """The first socket, fifo or device in the tree that may still be in use, None when every one
+    is a dead unix socket (#306). Dead means that no process of this network namespace has it
+    a socket of that name bound (/proc/net/unix) and a connect is refused, which also finds a
+    listener in another namespace. Anything unclear counts as live."""
+    if NT:
+        return info.special
+    bound = None
+    for path in info.specials:
+        try:
+            if not stat.S_ISSOCK(os.lstat(path).st_mode):
+                return path
+            if bound is None:
+                with open("/proc/net/unix", encoding="utf-8", errors="surrogateescape") as fh:
+                    rows = [ln.rstrip("\n").split(None, 7) for ln in fh][1:]
+                bound = set(os.path.basename(r[7]) for r in rows if len(r) == 8)
+        except OSError:
+            return path
+        name = os.path.basename(path)
+        if name in bound:
+            return path
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        fd = -1
+        try:
+            s.settimeout(1)
+            # through the open directory: a deep path would exceed the 108-byte limit
+            fd = os.open(os.path.dirname(path), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            s.connect("/proc/self/fd/%d/%s" % (fd, name))
+            return path
+        except ConnectionRefusedError:
+            continue
+        except OSError:
+            return path
+        finally:
+            s.close()
+            if fd >= 0:
+                os.close(fd)
+    return None
+
+
+def copies_proven(old, roots, sid, limit_s=20.0):
+    """#306: files in a session's own temp dir whose modification time is older than their birth are
+    either copies with preserved times or data moved in from another file system. Only a copy
+    may go: every file with content must have a byte-identical file of the same name below one of
+    roots, outside every temp and session dir. Returns the first path without one, None when all
+    are proven, and the first one that changed since it was listed. Over the time limit nothing
+    is proven."""
+    want = {}
+    for path, size, _ in old:
+        if size:
+            want.setdefault((os.path.basename(path), size), []).append(path)
+    names = set(n for n, _ in want)
+    t_end = now() + limit_s
+    for root in roots:
+        if not want:
+            return None
+        root = os.path.realpath(root)
+        if in_temp_root(root) or in_session_area(root, sid):
+            continue
+        for d, dirs, files in os.walk(root):
+            if now() > t_end or not want:
+                break
+            dirs[:] = [x for x in dirs if not in_temp_root(os.path.join(d, x))
+                       and not in_session_area(os.path.join(d, x), sid)]
+            for n in names.intersection(files):
+                q = os.path.join(d, n)
+                try:
+                    qst = os.lstat(q)
+                    left = want.get((n, qst.st_size))
+                    if not left or not stat.S_ISREG(qst.st_mode):
+                        continue
+                    left[:] = [p for p in left if not filecmp.cmp(p, q, shallow=False)]
+                except OSError:
+                    continue
+                if not left:
+                    del want[(n, qst.st_size)]
+    if want:
+        return next(iter(want.values()))[0]
+    for path, _, ctime in old:   # the compare takes a while: what changed meanwhile is new content
+        try:
+            if os.lstat(path).st_ctime_ns != ctime:
+                return path
+        except OSError:
+            return path
+    return None
 
 
 def held_open(p, limit_s=5.0):
@@ -1842,7 +1954,7 @@ def created_tree_refusal(p, st, since, entries, limit_s=30.0, births=None, ident
         info.count += 1
         info.newest = max(info.newest, pst.st_mtime, pst.st_ctime)
         if not (stat.S_ISDIR(pst.st_mode) or stat.S_ISREG(pst.st_mode) or stat.S_ISLNK(pst.st_mode)):
-            info.special = info.special or path
+            info.note_special(path)
         if not NT and pst.st_uid != os.getuid():
             return "%s is owned by another user (uid %d)" % (path, pst.st_uid), info
         if idents is not None:
