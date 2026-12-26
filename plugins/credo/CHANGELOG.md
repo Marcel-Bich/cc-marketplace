@@ -6,6 +6,15 @@ Changelog of the credo plugin. Newest first. Months group releases; no day dates
 
 ### v0.117
 
+#### v0.117.1
+
+##### Fixed
+
+- The temp dir listing at item close shows only the 12 largest entries per group and sums up the
+  rest. With many entries it filled the output on every closed item.
+- Temp dir cleanup: a dead socket no longer keeps its folder only because another program uses a
+  socket of the same name in a different place.
+
 #### v0.117.0
 
 ##### Added

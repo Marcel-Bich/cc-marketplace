@@ -1468,8 +1468,9 @@ def in_session_area(p, sid):
 def live_special(info):
     """The first socket, fifo or device in the tree that may still be in use, None when every one
     is a dead unix socket (#306). Dead means that no process of this network namespace has it
-    it bound (/proc/net/unix, by full path, or by name when the bind was relative) and a connect
-    is refused, which also finds a listener that was bound under another path. Anything unclear counts as live."""
+    bound (/proc/net/unix, by full path, or by name when the bind was relative) and a connect
+    is refused, which also finds a listener that was bound under another path. Anything
+    unclear counts as live."""
     if NT:
         return info.special
     bound = None
