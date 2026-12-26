@@ -437,8 +437,13 @@ check "hook shows the sent reply with the sender of the envelope" 1 "$(printf '%
 has "hook sent echo names the msg id" "ID:    $MID" "$SM"
 has "hook sent echo shows the masked text" "$(printf '\npong password=***\n')" "$SM"
 hasnt "hook sent echo never the secret" "hunter2xyz" "$OUT"
-INBOX="$(cat "$CREDO_REMOTE_BRIDGE_DIR"/inbox/*.json 2>/dev/null)"
-has "reply in inbox" "pong" "$INBOX"
+# the daemon's housekeeping (every 2 s) may already have moved it from the inbox into the queue
+for _ in $(seq 1 60); do
+    INBOX="$(cat "$CREDO_REMOTE_BRIDGE_DIR"/inbox/*.json "$CREDO_REMOTE_BRIDGE_DIR/replies.json" 2>/dev/null)"
+    case "$INBOX" in *pong*) break ;; esac
+    sleep 0.1
+done
+has "reply in inbox or queue" "pong" "$INBOX"
 hasnt "reply masked" "hunter2xyz" "$INBOX"
 hasnt "pending cleared" "$MID" "$(cat "$CREDO_REMOTE_BRIDGE_DIR/pending/$SID")"
 hook_stop "pong again" >/dev/null

@@ -6,6 +6,14 @@ Changelog of the credo plugin. Newest first. Months group releases; no day dates
 
 ### v0.117
 
+#### v0.117.2
+
+##### Fixed
+
+- `credo-playwright.py status` said no restart is needed although the browser server of the session was
+  older than the setting and still used the shared profile. It now checks the running server, and
+  marks an open browser on the shared profile with `shared-profile`.
+
 #### v0.117.1
 
 ##### Fixed
