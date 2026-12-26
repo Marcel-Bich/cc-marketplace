@@ -151,7 +151,7 @@ prose (same skill, "When the task-list tools are missing").
 Compare the main model with the active preset's recommendation, once per session start:
 
 1. Run `"${CLAUDE_PLUGIN_ROOT}/scripts/credo-preset.sh" active` (the preset name) and `"${CLAUDE_PLUGIN_ROOT}/scripts/credo-preset.sh" mainagent --field model` and `... --field effort` (the recommendation).
-2. Your own model id is in your system prompt (for example `claude-opus-5-5`). If it is not the recommended model, add one short hint line to your start-up report: the active preset `<name>` recommends `<model>` / `<effort>` for the main agent; the user sets it with `/model` and `/effort`, and credo never changes it.
+2. Your own model id is in your system prompt (for example `claude-opus-5-6`). If it is not the recommended model, add one short hint line to your start-up report: the active preset `<name>` recommends `<model>` / `<effort>` for the main agent; the user sets it with `/model` and `/effort`, and credo never changes it.
 3. If the ids match, say nothing about it. Never change the model or effort yourself and never ask the user about it here; the hint is information only.
 4. Run `"${CLAUDE_PLUGIN_ROOT}/scripts/credo-preset.sh" mainagent --field prompt` once and follow its output for the rest of this session. It is the main-agent instruction of the active preset; empty output means there is none.
 

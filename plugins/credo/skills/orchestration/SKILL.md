@@ -602,7 +602,7 @@ Per spawn:
 3. Tag role and attempt in the Agent `description` (or the prompt):
    `[credo-role: <role>#<attempt>]`, the same attempt you passed to `stage`, e.g.
    `description: "find the config loader [credo-role: explore#1]"` with
-   `subagent_type: general-purpose, model: haiku, effort: low`, or
+   `subagent_type: general-purpose, model: sonnet, effort: low`, or
    `description: "review #42 [credo-role: review#3]"` for the third review try. The spawn
    guard then checks exactly the rung of that attempt. The attempt may be left out only for a
    role with a single rung (`[credo-role: build]`).
@@ -624,7 +624,7 @@ report. A rung allows a set of pairs (fixed, `any`, a from-to range or `allowed-
 stage helper prints the cheapest as `model`/`effort` and the whole set as `allowed` - any
 allowed pair is fine, pick by the task). Pairs are ordered model first, then effort (haiku <
 sonnet < opus < fable, then low < medium < high < xhigh < max), so Opus/medium is above a
-Haiku/xhigh rung. A pair above every pair of the rung passes with a visible line
+Sonnet/medium rung. A pair above every pair of the rung passes with a visible line
 `stronger than preset: <model>/<effort> vs <rung>` - report it to the owner; a pair between
 `allowed-pairs` entries is denied. The spawn limits are hard and win over every exception:
 never above `max-allowed` (default Opus/medium), never below `min-allowed`, never a

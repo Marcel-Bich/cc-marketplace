@@ -60,7 +60,7 @@ reset_cfg
 check "list builtins" "balanced budget quality" "$("$SUT" list 2>/dev/null | tr '\n' ' ' | sed 's/ $//')"
 check "active default is balanced" "balanced" "$("$SUT" active 2>/dev/null)"
 check "config get preset: unset in the shipped template" "" "$("$CFG" get preset 2>/dev/null)"
-check "config get builtin preset model" "claude-opus-5-5" "$("$CFG" get presets.quality.hard.model 2>/dev/null)"
+check "config get builtin preset model" "claude-opus-5-6" "$("$CFG" get presets.quality.hard.model 2>/dev/null)"
 contains "config paths lists presets builtin" "presets" "$("$CFG" paths 2>/dev/null)"
 
 # unset preset = balanced: a copy of the plugin without the preset key
@@ -72,18 +72,18 @@ grep -v '^preset:' "$PLUGIN_DIR/templates/config.default.yaml" > "$PLUG/template
 check "unset preset falls back to balanced" "balanced" "$("$PLUG/scripts/credo-preset.sh" active 2>/dev/null)"
 
 # --- 2. balanced stage chain (hard) -------------------------------------------
-check "balanced hard 1 model" "claude-haiku-5-5" "$(sf model hard 1)"
-check "balanced hard 1 alias" "haiku" "$(sf alias hard 1)"
-check "balanced hard 1 effort" "xhigh" "$(sf effort hard 1)"
+check "balanced hard 1 model" "claude-sonnet-5-6" "$(sf model hard 1)"
+check "balanced hard 1 alias" "sonnet" "$(sf alias hard 1)"
+check "balanced hard 1 effort" "medium" "$(sf effort hard 1)"
 check "balanced hard 1 stage" "1 of 2" "$(sf stage hard 1)"
 check "balanced hard 1 attempts" "2" "$(sf attempts hard 1)"
 check "balanced hard 1 action" "spawn" "$(sf action hard 1)"
 check "balanced hard 1 next" "retry" "$(sf next hard 1)"
 check "balanced hard 1 prompt is universal only" "$U" "$(sf prompt hard 1)"
 check "balanced hard 2 next is next-stage" "next-stage" "$(sf next hard 2)"
-check "balanced hard 2 next model" "claude-opus-5-5" "$(sf next-model hard 2)"
+check "balanced hard 2 next model" "claude-opus-5-6" "$(sf next-model hard 2)"
 check "balanced hard 2 next effort" "medium" "$(sf next-effort hard 2)"
-check "balanced hard 3 model" "claude-opus-5-5" "$(sf model hard 3)"
+check "balanced hard 3 model" "claude-opus-5-6" "$(sf model hard 3)"
 check "balanced hard 3 effort" "medium" "$(sf effort hard 3)"
 check "balanced hard 3 stage" "2 of 2" "$(sf stage hard 3)"
 check "balanced hard 3 prompt" "$U$NL$ESC" "$(sf prompt hard 3)"
@@ -92,15 +92,15 @@ check "balanced hard 7 is last opus attempt" "back-to-human" "$(sf next hard 7)"
 check "balanced hard 8 chain exhausted" "back-to-human" "$(sf action hard 8)"
 
 # --- 3. balanced build, explore, review, mainagent ----------------------------
-check "balanced build model" "claude-haiku-5-5" "$(sf model build 1)"
-check "balanced build effort" "xhigh" "$(sf effort build 1)"
+check "balanced build model" "claude-sonnet-5-6" "$(sf model build 1)"
+check "balanced build effort" "medium" "$(sf effort build 1)"
 check "balanced build prompt" "$U$NL$B" "$(sf prompt build 1)"
 check "balanced build next is retry (until-done default)" "retry" "$(sf next build 1)"
 check "balanced build stage 1 has 4 attempts" "4" "$(sf attempts build 1)"
 check "balanced explore effort" "low" "$(sf effort explore 1)"
 check "balanced explore prompt" "$U$NL$E" "$(sf prompt explore 1)"
 check "balanced review prompt" "$U$NL$R_BAL" "$(sf prompt review 1)"
-check "balanced mainagent model" "claude-opus-5-5" "$(mf model)"
+check "balanced mainagent model" "claude-opus-5-6" "$(mf model)"
 check "balanced mainagent alias" "opus" "$(mf alias)"
 check "balanced mainagent effort" "medium" "$(mf effort)"
 check "balanced mainagent prompt" "$U$NL$M" "$(mf prompt)"
@@ -112,14 +112,14 @@ preset: budget
 EOF
 check "budget active" "budget" "$("$SUT" active 2>/dev/null)"
 check "budget hard 3 next-stage" "next-stage" "$(sf next hard 3)"
-check "budget hard 4 opus" "claude-opus-5-5" "$(sf model hard 4)"
+check "budget hard 4 opus" "claude-opus-5-6" "$(sf model hard 4)"
 check "budget hard 4 next back-to-human" "back-to-human" "$(sf next hard 4)"
 check "budget hard 5 exhausted" "back-to-human" "$(sf action hard 5)"
 check "budget build prompt" "$U$UB$NL$B" "$(sf prompt build 1)"
 check "budget review prompt" "$U$UB$NL$R_BUD" "$(sf prompt review 1)"
 check "budget explore effort" "low" "$(sf effort explore 1)"
-check "budget mainagent model" "claude-haiku-5-5" "$(mf model)"
-check "budget mainagent effort" "xhigh" "$(mf effort)"
+check "budget mainagent model" "claude-sonnet-5-6" "$(mf model)"
+check "budget mainagent effort" "medium" "$(mf effort)"
 check "budget mainagent prompt" "$U$UB$NL$M$MB" "$(mf prompt)"
 check "budget hard 4 prompt" "$U$UB$NL$ESC" "$(sf prompt hard 4)"
 
@@ -127,16 +127,16 @@ check "budget hard 4 prompt" "$U$UB$NL$ESC" "$(sf prompt hard 4)"
 write_global <<'EOF'
 preset: quality
 EOF
-check "quality hard model" "claude-opus-5-5" "$(sf model hard 1)"
+check "quality hard model" "claude-opus-5-6" "$(sf model hard 1)"
 check "quality hard effort" "medium" "$(sf effort hard 1)"
 check "quality hard attempts until-done" "until-done" "$(sf attempts hard 1)"
 check "quality hard next retry" "retry" "$(sf next hard 1)"
 check "quality hard attempt 40 still spawns" "spawn" "$(sf action hard 40)"
 check "quality hard prompt universal only" "$U" "$(sf prompt hard 1)"
 check "quality review prompt" "$U$NL$R_QUAL" "$(sf prompt review 1)"
-check "quality explore model" "claude-haiku-5-5" "$(sf model explore 1)"
-check "quality explore effort" "xhigh" "$(sf effort explore 1)"
-check "quality build model" "claude-opus-5-5" "$(sf model build 1)"
+check "quality explore model" "claude-sonnet-5-6" "$(sf model explore 1)"
+check "quality explore effort" "medium" "$(sf effort explore 1)"
+check "quality build model" "claude-opus-5-6" "$(sf model build 1)"
 check "quality mainagent prompt" "$U$NL$M" "$(mf prompt)"
 
 # --- 6. config cascade: project overrides global ------------------------------
@@ -151,6 +151,9 @@ reset_cfg
 # --- 7. custom presets (any model, flow-map syntax, missing keys add nothing) -
 write_global <<'EOF'
 preset: my-mix
+default-spawn-limits:
+  forbidden-models:
+    - model: claude-sonnet-5-5
 presets:
   my-mix:
     universal-prompt: "Answer in short sentences."
@@ -172,7 +175,7 @@ check "custom review next back-to-human (1 attempt)" "back-to-human" "$(sf next 
 check "custom hard 2 next back-to-human" "back-to-human" "$(sf next hard 2)"
 check "custom hard 3 exhausted" "back-to-human" "$(sf action hard 3)"
 check "custom mainagent prompt" "Answer in short sentences.$NL""KISS: simplest working solution, effort counts." "$(mf prompt)"
-check "custom: only the forbidden-models warning (default sonnet entry)" "credo-preset: warning: role build stage 1 of preset 'my-mix' (claude-sonnet-5-5 / low) requests forbidden claude-sonnet-5-5/low (forbidden-models)" "$(err)"
+check "custom: only the forbidden-models warning (sonnet banned in the config)" "credo-preset: warning: role build stage 1 of preset 'my-mix' (claude-sonnet-5-5 / low) requests forbidden claude-sonnet-5-5/low (forbidden-models)" "$(err)"
 sed 's/effort: low, subagent-prompt: "Sonnet/effort: max, subagent-prompt: "Sonnet/' "$CREDO_GLOBAL" > "$TMP/g2"
 check "custom max effort accepted" "max" "$(CREDO_GLOBAL="$TMP/g2" "$SUT" stage build 1 --field effort 2>/dev/null)"
 check "custom max effort: only the forbidden warning" "credo-preset: warning: role build stage 1 of preset 'my-mix' (claude-sonnet-5-5 / max) requests forbidden claude-sonnet-5-5/max (forbidden-models)" "$(CREDO_GLOBAL="$TMP/g2" "$SUT" stage build 1 --field effort 2>&1 >/dev/null)"
@@ -181,6 +184,9 @@ reset_cfg
 # stdlib YAML parser (no PyYAML) must read the same flow syntax
 write_global <<'EOF'
 preset: my-mix
+default-spawn-limits:
+  forbidden-models:
+    - model: claude-sonnet-5-5
 presets:
   my-mix:
     universal-prompt: "Answer in short sentences."
@@ -226,8 +232,8 @@ presets:
     hard: {model: claude-haiku-5-5, effort: xhigh}
     mainagent: {model: claude-opus-5-5, effort: medium}
 EOF
-check "bad effort: fallback model" "claude-haiku-5-5" "$(sf model build 1)"
-check "bad effort: fallback effort" "xhigh" "$(sf effort build 1)"
+check "bad effort: fallback model" "claude-sonnet-5-6" "$(sf model build 1)"
+check "bad effort: fallback effort" "medium" "$(sf effort build 1)"
 check "bad effort: warning" "1" "$(err | grep -c 'invalid effort')"
 reset_cfg
 
@@ -241,7 +247,7 @@ presets:
     hard: {model: claude-haiku-5-5, effort: xhigh}
     mainagent: {model: claude-opus-5-5, effort: medium}
 EOF
-check "unknown model: fallback alias" "haiku" "$(sf alias build 1)"
+check "unknown model: fallback alias" "sonnet" "$(sf alias build 1)"
 check "unknown model: warning" "1" "$(err | grep -c 'unknown model')"
 reset_cfg
 
@@ -338,12 +344,12 @@ contains "cli attempt message" "attempt must be a positive integer" "$(err)"
 # --- 9. show, list and the readable preset dump -------------------------------
 out="$("$SUT" show quality 2>/dev/null)"
 contains "show header" "preset: quality" "$out"
-contains "show mainagent line" "mainagent: claude-opus-5-5 / medium" "$out"
+contains "show mainagent line" "mainagent: claude-opus-5-6 / medium" "$out"
 contains "show mainagent prompt" "$M" "$out"
-contains "show hard chain" "1. claude-opus-5-5 / medium, attempts until-done" "$out"
+contains "show hard chain" "1. claude-opus-5-6 / medium, attempts until-done" "$out"
 contains "show explicit until-done" "attempts until-done" "$out"
 out="$("$SUT" show balanced 2>/dev/null)"
-contains "show balanced chain stage 2" "2. claude-opus-5-5 / medium, attempts 5" "$out"
+contains "show balanced chain stage 2" "2. claude-opus-5-6 / medium, attempts 5" "$out"
 contains "show balanced back-to-human" "3. back-to-human" "$out"
 contains "show balanced escalation prompt" "$ESC" "$out"
 out="$("$SUT" show nope 2>"$TMP/err")"
@@ -562,19 +568,19 @@ ex_show() { # letter -> readable dump of the example preset (stderr in $TMP/err)
     CREDO_CONFIG_STDLIB_YAML=1 "$SUT" show 2>"$TMP/err"
 }
 ex_out="$(ex_show a)"; check "setup example a: no invalid value" "" "$(grep -v 'not set in preset' "$TMP/err")"
-contains "setup example a: mainagent recommendation" "mainagent: claude-opus-5-5 / medium" "$ex_out"
+contains "setup example a: mainagent recommendation" "mainagent: claude-opus-5-6 / medium" "$ex_out"
 contains "setup example a: mainagent prompt read" "mainagent-prompt: KISS: simplest working solution, effort counts." "$ex_out"
 contains "setup example a: universal prompt read" "universal-prompt: Answer in short sentences." "$ex_out"
 ex_out="$(ex_show b)"; check "setup example b: no invalid value" "" "$(grep -v 'not set in preset' "$TMP/err")"
-contains "setup example b: quick first stage" "1. claude-haiku-5-5 / low, attempts 1" "$ex_out"
-contains "setup example b: thorough second stage" "2. claude-haiku-5-5 / xhigh, attempts 2" "$ex_out"
+contains "setup example b: quick first stage" "1. claude-sonnet-5-6 / low, attempts 1" "$ex_out"
+contains "setup example b: thorough second stage" "2. claude-sonnet-5-6 / medium, attempts 2" "$ex_out"
 contains "setup example b: stage prompt read" "subagent-prompt: Check only the surface and report back fast." "$ex_out"
 ex_out="$(ex_show c)"; check "setup example c: no invalid value" "" "$(grep -v 'not set in preset' "$TMP/err")"
-contains "setup example c: low effort stage" "1. claude-haiku-5-5 / low, attempts 2" "$ex_out"
-contains "setup example c: xhigh effort stage" "2. claude-haiku-5-5 / xhigh, attempts 2" "$ex_out"
+contains "setup example c: low effort stage" "1. claude-sonnet-5-6 / low, attempts 2" "$ex_out"
+contains "setup example c: medium effort stage" "2. claude-sonnet-5-6 / medium, attempts 2" "$ex_out"
 contains "setup example c: back-to-human" "3. back-to-human" "$ex_out"
 ex_out="$(ex_show d)"; check "setup example d: no invalid value" "" "$(grep -v 'not set in preset' "$TMP/err")"
-contains "setup example d: until-done stage" "1. claude-opus-5-5 / medium, attempts until-done" "$ex_out"
+contains "setup example d: until-done stage" "1. claude-opus-5-6 / medium, attempts until-done" "$ex_out"
 reset_cfg
 
 # --- 14. session project pin: the whole project layer follows the pin ---------
@@ -641,37 +647,40 @@ T="$PLUGIN_DIR/templates/presets.default.yaml"
 order="$(grep -nE '^  (budget|balanced|quality):$' "$T" | cut -d: -f2 | tr -d ' ' | tr '\n' ' ')"
 check "template: presets in ascending order" "budget balanced quality " "$order"
 lacks "template: an unset min-allowed is left out, never none" "min-allowed: none" "$(cat "$T")"
-check "default max-allowed" '{"model": "claude-opus-5-5", "effort": "medium"}' "$("$CFG" get default-spawn-limits.max-allowed 2>/dev/null)"
+check "default max-allowed" '{"model": "claude-opus-5-6", "effort": "medium"}' "$("$CFG" get default-spawn-limits.max-allowed 2>/dev/null)"
 check "default forbidden action" "warn" "$("$CFG" get default-spawn-limits.forbidden-action 2>/dev/null)"
 check "balanced: no min-allowed" "" "$(sf min-allowed build 1)"
-check "balanced: max-allowed field" "claude-opus-5-5/medium" "$(sf max-allowed build 1)"
-check "balanced: forbidden field" "claude-sonnet-5-5 / any (warn)" "$(sf forbidden build 1)"
+check "balanced: max-allowed field" "claude-opus-5-6/medium" "$(sf max-allowed build 1)"
+check "balanced: no built-in forbidden model" "" "$(sf forbidden build 1)"
 check "balanced: no load warning" "" "$(err)"
-check "balanced build 5 is opus" "claude-opus-5-5" "$(sf model build 5)"
+check "balanced build 5 is opus" "claude-opus-5-6" "$(sf model build 5)"
 check "balanced build 4 escalates" "next-stage" "$(sf next build 4)"
-check "balanced build 7 is haiku again" "claude-haiku-5-5" "$(sf model build 7)"
+check "balanced build 7 is sonnet again" "claude-sonnet-5-6" "$(sf model build 7)"
 check "balanced build 11 is opus until done" "until-done" "$(sf attempts build 11)"
 check "balanced build has no back-to-human" "spawn" "$(sf action build 99)"
 check "balanced explore: cheapest of the range" "low" "$(sf effort explore 1)"
-check "balanced explore: allowed range" "claude-haiku-5-5 / from low to xhigh" "$(sf allowed explore 1)"
+check "balanced explore: allowed range" "claude-sonnet-5-6 / from low to medium" "$(sf allowed explore 1)"
 out="$("$SUT" show balanced 2>/dev/null)"
 contains "show: spawn-limits heading" "spawn-limits (hard for every spawn):" "$out"
-contains "show: max-allowed" "  max-allowed: claude-opus-5-5 / medium" "$out"
-contains "show: forbidden entry" "    - claude-sonnet-5-5 / any, all roles, warn" "$out"
+contains "show: max-allowed" "  max-allowed: claude-opus-5-6 / medium" "$out"
+lacks "show: no built-in forbidden entry" "claude-sonnet-5-5" "$out"
 contains "show: forbidden action" "  forbidden-action: warn" "$out"
 lacks "show balanced: no min-allowed line" "min-allowed" "$out"
-contains "show: range rung" "1. claude-haiku-5-5 / from low to xhigh, attempts until-done" "$out"
+contains "show: range rung" "1. claude-sonnet-5-6 / from low to medium, attempts until-done" "$out"
 out="$("$SUT" show quality 2>/dev/null)"
-contains "show quality: min-allowed" "  min-allowed: claude-haiku-5-5 / xhigh" "$out"
-contains "show quality: allowed-pairs rung" "1. claude-haiku-5-5 / xhigh or claude-opus-5-5 / medium, attempts until-done" "$out"
+contains "show quality: min-allowed" "  min-allowed: claude-sonnet-5-6 / medium" "$out"
+contains "show quality: allowed-pairs rung" "1. claude-sonnet-5-6 / medium or claude-opus-5-6 / medium, attempts until-done" "$out"
 out="$("$SUT" show budget 2>/dev/null)"
-contains "show budget: explore range" "1. claude-haiku-5-5 / from low to high, attempts until-done" "$out"
-contains "show budget: review range" "1. claude-haiku-5-5 / from medium to xhigh, attempts until-done" "$out"
+contains "show budget: explore range" "1. claude-sonnet-5-6 / low, attempts until-done" "$out"
+contains "show budget: review range" "1. claude-sonnet-5-6 / from low to medium, attempts until-done" "$out"
 contains "json: max for the guard" '"max": ["opus", "medium"]' "$("$SUT" json 2>/dev/null)"
 
 # every format feature in one custom preset, read by PyYAML and the stdlib parser
 write_global <<'EOF'
 preset: fmt
+default-spawn-limits:
+  forbidden-models:
+    - model: claude-sonnet-5-5
 presets:
   fmt:
     mainagent:
@@ -759,7 +768,7 @@ EOF
 "$SUT" show bad >/dev/null 2>"$TMP/err"
 contains "bad: reversed range" "the effort range of role explore goes from high to low - from must not lie above to - using balanced for explore" "$(err)"
 contains "bad: model/effort and allowed-pairs together" "use either model/effort or allowed-pairs in a stage, not both" "$(err)"
-contains "bad: min above max dropped" "min-allowed claude-opus-5-5/high of preset 'bad' lies above its max-allowed claude-opus-5-5/medium - no min-allowed used" "$(err)"
+contains "bad: min above max dropped" "min-allowed claude-opus-5-5/high of preset 'bad' lies above its max-allowed claude-opus-5-6/medium - no min-allowed used" "$(err)"
 contains "bad: forbidden action" "forbidden-action in spawn-limits of preset 'bad' is 'maybe' - use warn or block; using block" "$(err)"
 contains "bad: forbidden entry roles" "roles in forbidden-models in spawn-limits of preset 'bad' entry 1 must be a list of explore, build, review, hard - entry ignored" "$(err)"
 check "bad: explicit effort wins over model any" "medium" "$(sf effort review 1)"
@@ -770,17 +779,23 @@ reset_cfg
 write_global <<'EOF'
 preset: balanced
 default-spawn-limits:
+  forbidden-models:
+    - model: claude-sonnet-5-5
   forbidden-action: block
 EOF
 out="$("$SUT" show 2>/dev/null)"
 contains "layer override: forbidden-action block" "  forbidden-action: block" "$out"
-contains "layer override: entries inherited with the new action" "    - claude-sonnet-5-5 / any, all roles, block" "$out"
-contains "layer override: max-allowed inherited" "  max-allowed: claude-opus-5-5 / medium" "$out"
+contains "layer override: own entry with the new action" "    - claude-sonnet-5-5 / any, all roles, block" "$out"
+contains "layer override: max-allowed inherited" "  max-allowed: claude-opus-5-6 / medium" "$out"
 reset_cfg
 
 # --- 16. preset inheritance: extends -------------------------------------------
 write_global <<'EOF'
 preset: child
+default-spawn-limits:
+  forbidden-models:
+    - model: claude-opus-5-5
+      effort: xhigh
 presets:
   mid:
     extends: quality
@@ -791,8 +806,8 @@ presets:
         - model: claude-haiku-5-5
           effort: low
     build:
-      model: claude-haiku-5-5
-      effort: xhigh
+      model: claude-sonnet-5-6
+      effort: medium
   child:
     extends: mid
     universal-prompt: "Child universal."
@@ -819,12 +834,12 @@ EOF
 out="$("$SUT" show child 2>"$TMP/err")"
 check "extends: no warning for a complete chain" "" "$(err)"
 contains "extends: own universal-prompt wins" "universal-prompt: Child universal." "$out"
-contains "extends: mainagent model/effort from the chain root" "mainagent: claude-opus-5-5 / medium (recommendation only) (from quality)" "$out"
+contains "extends: mainagent model/effort from the chain root" "mainagent: claude-opus-5-6 / medium (recommendation only) (from quality)" "$out"
 contains "extends: mainagent prompt merged field-wise" "  mainagent-prompt: Mid prompt. (from mid)" "$out"
-contains "extends: min-allowed inherited" "  min-allowed: claude-haiku-5-5 / xhigh (from quality)" "$out"
+contains "extends: min-allowed inherited" "  min-allowed: claude-sonnet-5-6 / medium (from quality)" "$out"
 contains "extends: own max-allowed overrides" "  max-allowed: claude-opus-5-5 / high" "$out"
 lacks "extends: own max-allowed not marked" "max-allowed: claude-opus-5-5 / high (from" "$out"
-contains "extends: default forbidden entry first" "    - claude-sonnet-5-5 / any, all roles, warn" "$out"
+contains "extends: default forbidden entry first" "    - claude-opus-5-5 / xhigh, all roles, warn" "$out"
 contains "extends: base forbidden entry appended" "    - claude-haiku-5-5 / low, all roles, warn (from mid)" "$out"
 contains "extends: own forbidden entry appended" "    - claude-opus-5-5 / high, roles explore, warn" "$out"
 contains "extends: role from the root (chain)" "explore: (from quality)" "$out"
@@ -832,7 +847,7 @@ contains "extends: role from the middle" "build: (from mid)" "$out"
 contains "extends: own role replaces the base role" "review:"$'\n'"  1. claude-opus-5-5 / high, attempts until-done" "$out"
 contains "extends: hard from quality" "hard: (from quality)" "$out"
 check "extends: active child resolves" "claude-opus-5-5" "$(sf model review 1)"
-check "extends: stage of an inherited role" "claude-haiku-5-5" "$(sf model build 1)"
+check "extends: stage of an inherited role" "claude-sonnet-5-6" "$(sf model build 1)"
 check "extends: inherited role keeps its stage prompt" "Child universal.$NL$E" "$(sf prompt explore 1)"
 check "extends: mid keeps quality's universal prompt" "universal-prompt: $U (from quality)" "$("$SUT" show mid 2>/dev/null | grep '^universal-prompt')"
 "$SUT" show loop-a >/dev/null 2>"$TMP/err"
@@ -846,7 +861,28 @@ contains "extends: unknown base named" "preset 'orphan' extends unknown preset '
 sed -i 's/^preset: child$/preset: loop-a/' "$CREDO_GLOBAL"
 "$SUT" stage build 1 >/dev/null 2>"$TMP/err"
 check "extends: active preset with a cycle fails stage (exit 1)" 1 "$?"
-check "stdlib parser: extends chain" "claude-opus-5-5 / medium" "$(sed -i 's/^preset: loop-a$/preset: child/' "$CREDO_GLOBAL"; CREDO_CONFIG_STDLIB_YAML=1 "$SUT" show child 2>/dev/null | sed -n 's/^mainagent: \(.*\) (recommendation only).*/\1/p')"
+check "stdlib parser: extends chain" "claude-opus-5-6 / medium" "$(sed -i 's/^preset: loop-a$/preset: child/' "$CREDO_GLOBAL"; CREDO_CONFIG_STDLIB_YAML=1 "$SUT" show child 2>/dev/null | sed -n 's/^mainagent: \(.*\) (recommendation only).*/\1/p')"
+reset_cfg
+
+# --- 16b. several ids per family (#299): old ids stay valid, versions cost the same ---
+write_global <<'EOF'
+preset: old-ids
+presets:
+  old-ids:
+    mainagent: {model: claude-opus-5-5, effort: medium}
+    explore: {model: any}
+    build: {model: claude-sonnet-5-5, effort: medium}
+    review: {model: {from: claude-haiku-5-5, to: claude-opus-5-5}, effort: medium}
+    hard: {model: claude-opus-5-5, effort: high}
+EOF
+check "versions: 5.5 ids still validate" "claude-sonnet-5-5" "$(sf model build 1)"
+"$SUT" show >/dev/null 2>"$TMP/err"
+lacks "versions: 5.5 ids are known" "unknown model" "$(err)"
+contains "versions: opus 5.5/high is above max-allowed opus 5.6/medium" "requests claude-opus-5-5/high above the max-allowed claude-opus-5-6/medium" "$(err)"
+sed -i 's/^presets:$/default-spawn-limits:\n  min-allowed: {model: claude-sonnet-5-5, effort: medium}\npresets:/' "$CREDO_GLOBAL"
+check "versions: any picks the newest id of a family" "claude-sonnet-5-6/medium" "$(sf model explore 1)/$(sf effort explore 1)"
+sed -i 's/^  min-allowed: .*/  forbidden-models: [{model: claude-haiku-5-5}, {model: claude-sonnet-5-5}]/' "$CREDO_GLOBAL"
+check "versions: a ban covers the whole family" "claude-opus-5-5" "$(sf model review 1)"
 reset_cfg
 
 # --- 17. onboarding preset question: describe, ask-due, set, keep (#266) -------
@@ -856,17 +892,17 @@ check "describe --all: no warning" "" "$(err)"
 contains "describe --all: current preset and its source" "current preset: balanced (default, no preset set)" "$out"
 contains "describe --all: balanced header" "balanced (current) - subagent cost ~1.1x" "$out"
 contains "describe --all: budget is the cost base" "budget - subagent cost ~1.0x (cheapest)" "$out"
-contains "describe --all: quality cost" "quality - subagent cost ~3.3x" "$out"
+contains "describe --all: quality cost" "quality - subagent cost ~1.8x" "$out"
 contains "describe --all: main agent recommendation" "  main agent (recommended, set with /model and /effort): opus/medium" "$out"
-contains "describe --all: balanced build chain" "  build: haiku/xhigh x4 -> opus/medium x2 -> haiku/xhigh x4 -> opus/medium until done" "$out"
-contains "describe --all: balanced hard chain" "  hard: haiku/xhigh x2 -> opus/medium x5 -> back to you" "$out"
-contains "describe --all: effort range" "  explore: haiku/low..xhigh" "$out"
-contains "describe --all: allowed pairs" "  explore: haiku/xhigh or opus/medium" "$out"
-contains "describe --all: budget hard escalation" "  hard: haiku/xhigh x3 -> opus/medium x1 -> back to you" "$out"
+contains "describe --all: balanced build chain" "  build: sonnet/medium x4 -> opus/medium x2 -> sonnet/medium x4 -> opus/medium until done" "$out"
+contains "describe --all: balanced hard chain" "  hard: sonnet/medium x2 -> opus/medium x5 -> back to you" "$out"
+contains "describe --all: effort range" "  explore: sonnet/low..medium" "$out"
+contains "describe --all: allowed pairs" "  explore: sonnet/medium or opus/medium" "$out"
+contains "describe --all: budget hard escalation" "  hard: sonnet/medium x3 -> opus/medium x1 -> back to you" "$out"
 contains "describe --all: cost footnote" "relative to the cheapest preset" "$out"
 check "describe --all: presets in list order" "balanced budget quality" "$(printf '%s\n' "$out" | sed -n 's/^\([a-z][a-z-]*\)\( (current)\)\{0,1\} - subagent cost.*/\1/p' | tr '\n' ' ' | sed 's/ $//')"
 out="$("$SUT" describe quality 2>/dev/null)"
-contains "describe <name>: that preset" "quality - subagent cost ~3.3x" "$out"
+contains "describe <name>: that preset" "quality - subagent cost ~1.8x" "$out"
 lacks "describe <name>: no other preset" "budget - subagent" "$out"
 out="$("$SUT" describe 2>/dev/null)"
 contains "describe: the current preset by default" "balanced (current)" "$out"
@@ -876,7 +912,7 @@ printf 'preset: quality\npresets:\n  my-mix:\n    mainagent: {model: claude-opus
 out="$("$SUT" describe --all 2>/dev/null)"
 contains "describe --all: global source named" "current preset: quality (global config)" "$out"
 contains "describe --all: custom preset listed and cheapest" "my-mix (custom) - subagent cost ~1.0x (cheapest)" "$out"
-contains "describe --all: costs relative to the custom one" "quality (current) - subagent cost ~6.3x" "$out"
+contains "describe --all: costs relative to the custom one" "quality (current) - subagent cost ~6.8x" "$out"
 
 # ask-due: due until the project layer sets preset or preset_onboarded
 reset_cfg
