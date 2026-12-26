@@ -216,18 +216,21 @@ def reminder_prompt(raw_text):
 
 def temp_dirs_note(session):
     """One sentence for the reminder when the session's own TMPDIR and scratchpad hold
-    TEMP_NOTE_BYTES or more (#306), else "". Never fails and never takes long."""
+    TEMP_NOTE_BYTES or more (#306), or when one is too big to measure in 5 s, else "". Never
+    fails and never takes long."""
     try:
         import credo_cleanup_lib as cl
-        sizes = [(cl.dir_size(d, 5.0) or 0, d) for d in cl.session_bound_roots(session)]
+        sizes = [(cl.dir_size(d, 5.0) if os.path.isdir(d) else 0, d) for d in cl.session_bound_roots(session)]
     except Exception:
         return ""
-    total = sum(s for s, _ in sizes)
-    if total < TEMP_NOTE_BYTES:
+    total = sum(s or 0 for s, _ in sizes)
+    unknown = any(s is None for s, _ in sizes)
+    if total < TEMP_NOTE_BYTES and not unknown:
         return ""
     return ("Your own temp dirs hold %s (%s): run credo-cleanup.py item-close and remove what is no "
             "longer needed with the own-rm command it prints."
-            % (cl.human_size(total), ", ".join("%s %s" % (d, cl.human_size(s)) for s, d in sizes if s)))
+            % ("many files (not measured in 5 s)" if unknown else cl.human_size(total),
+               ", ".join("%s %s" % (d, cl.human_size(s)) for s, d in sizes if s != 0)))
 
 
 def is_user_turn(prompt):

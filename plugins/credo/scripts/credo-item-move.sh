@@ -81,8 +81,9 @@
 # follow it into parked (parked_behind set, blocked_by kept) and return to 3_blocked when
 # it leaves parked. Every move out of parked/* drops the parked_behind marker.
 #
-# After a successful move to done, verified or archived, the entries of the session TMPDIR are
-# listed (credo-cleanup.py item-close, #174, report only), and merged+clean worktrees are
+# After a successful move to done, verified or archived, the entries of the session TMPDIR and
+# scratchpad are listed with one ready own-rm command (credo-cleanup.py item-close, #174, #306;
+# it deletes nothing itself), and merged+clean worktrees are
 # cleaned up per the DOGMA-PERMISSIONS checkbox "clean up merged worktrees
 # automatically" ([x] remove, [?] or missing: list candidates and ask, [ ] nothing) via
 # credo-worktree-cleanup.sh - also defensive, never failing the move.

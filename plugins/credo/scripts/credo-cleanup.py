@@ -249,9 +249,12 @@ def copy_roots():
     top, _ = L.git_top(os.path.realpath(os.getcwd()))
     if top:
         roots.append(top)
-        r = subprocess.run(["git", "-C", top, "worktree", "list", "--porcelain"], capture_output=True,
-                           text=True, errors="surrogateescape", timeout=10)
-        first = r.stdout.split("\n", 1)[0]
+        try:
+            r = subprocess.run(["git", "-C", top, "worktree", "list", "--porcelain"],
+                               capture_output=True, text=True, errors="surrogateescape", timeout=10)
+            first = r.stdout.split("\n", 1)[0]
+        except (OSError, subprocess.SubprocessError):
+            first = ""     # one place less to find an original in
         if first.startswith("worktree ") and first[9:] != top:
             roots.append(first[9:])
     return roots + [os.path.join(d, "plugins") for d in L.profile_dirs()]

@@ -343,8 +343,22 @@ echo a # && python3 - <<'EOF'
 mv $ITEM /tmp/\$X
 EOF
 ~
+D=$IT; mv "\$D/94-x.md" /tmp/; cat > /tmp/o <<'EOF'$(printf '\r')
+EOF
+mv "\$D/94-x.md" /tmp/
+~
+cat > /tmp/o <<'EOF'$(printf '\r')
+text
+EOF$(printf '\r')
+D=$IT; mv "\$D/94-x.md" /tmp/
+EOF
+~
+echo $IT; _=\$(date +%F); mv /tmp/\$_ /tmp/x
+~
+D=\$(date +%F) | true; mv /tmp/\$D /tmp/x; ls $IT
+~
 EOT
-check "#307 all blocked cases ran" 55 "$n"
+check "#307 all blocked cases ran" 59 "$n"
 deny "#307 a repo below /tmp/ gets no exception" "ls $IT; mv /tmp/wt/a-\$(date +%F) /tmp/x" "/tmp/wt"
 allow_long="cp $(head -c 60000 /dev/zero | tr '\0' a) /tmp/b"
 check "a huge command ends quickly" yes "$(SECONDS=0; verdict Bash "$allow_long; echo \$X $IT" "$ROOT" >/dev/null; [ "$SECONDS" -lt 20 ] && echo yes)"

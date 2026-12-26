@@ -148,7 +148,7 @@ operand_in_items() { # segment base
 only_harmless_steps() { # command
     local line seg w word="" python="" names=" " rest last pseen
     local -a words=()
-    local tag_re="^(.*)<<[[:space:]]*'([A-Za-z_][A-Za-z0-9_]*)'[[:space:]]*\$"
+    local tag_re="^(.*)<<[[:space:]]*'([A-Za-z_][A-Za-z0-9_]*)'[ ]*\$"
     local set_re='^([A-Za-z_][A-Za-z0-9_]*)="?DATE"?$'
     local var_re='^([^$]*)[$]([{]([A-Za-z_][A-Za-z0-9_]*)[}]|([A-Za-z_][A-Za-z0-9_]*))(.*)$'
     local cat_re='^cat[[:space:]]*>>?[[:space:]]*[A-Za-z0-9_./-]+$'
@@ -187,7 +187,9 @@ only_harmless_steps() { # command
             [ -n "$seg" ] || continue
             last="$seg"
             if [[ $seg =~ $set_re ]]; then
-                [ "${BASH_REMATCH[1]}" != IFS ] || return 1
+                # bash sets _ itself, and an assignment in a pipe is lost
+                case "${BASH_REMATCH[1]}" in IFS|_) return 1 ;; esac
+                [[ ${line//||/} != *"|"* ]] || return 1
                 names="$names${BASH_REMATCH[1]} "
                 continue
             fi

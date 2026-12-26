@@ -1389,7 +1389,7 @@ def inspect_tree(p, st, since, limit_s=30.0, collect_old=False):
         if why == OLD_MTIME and collect_old:
             why = None
             if not stat.S_ISDIR(pst.st_mode):
-                info.old.append((path, pst.st_size))
+                info.old.append((path, pst.st_size, pst.st_ctime_ns))
         if why:
             return "%s: %s" % (path, why), info
         if not stat.S_ISDIR(pst.st_mode):
@@ -1468,8 +1468,8 @@ def in_session_area(p, sid):
 def live_special(info):
     """The first socket, fifo or device in the tree that may still be in use, None when every one
     is a dead unix socket (#306). Dead means that no process of this network namespace has it
-    bound (/proc/net/unix, by full path or, for a relative bind, by name) and a connect is
-    refused, which also covers other namespaces. Anything unclear counts as live."""
+    a socket of that name bound (/proc/net/unix) and a connect is refused, which also finds a
+    listener in another namespace. Anything unclear counts as live."""
     if NT:
         return info.special
     bound = None
@@ -1510,9 +1510,10 @@ def copies_proven(old, roots, sid, limit_s=20.0):
     either copies with preserved times or data moved in from another file system. Only a copy
     may go: every file with content must have a byte-identical file of the same name below one of
     roots, outside every temp and session dir. Returns the first path without one, None when all
-    are proven. Over the time limit nothing is proven."""
+    are proven, and the first one that changed since it was listed. Over the time limit nothing
+    is proven."""
     want = {}
-    for path, size in old:
+    for path, size, _ in old:
         if size:
             want.setdefault((os.path.basename(path), size), []).append(path)
     names = set(n for n, _ in want)
@@ -1540,7 +1541,15 @@ def copies_proven(old, roots, sid, limit_s=20.0):
                     continue
                 if not left:
                     del want[(n, qst.st_size)]
-    return next((ps[0] for ps in want.values()), None)
+    if want:
+        return next(iter(want.values()))[0]
+    for path, _, ctime in old:   # the compare takes a while: what changed meanwhile is new content
+        try:
+            if os.lstat(path).st_ctime_ns != ctime:
+                return path
+        except OSError:
+            return path
+    return None
 
 
 def held_open(p, limit_s=5.0):

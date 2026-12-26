@@ -1915,6 +1915,27 @@ echo only-here > "$ST/copy306b/c.txt"; touch -d '3 days ago' "$ST/copy306b/c.txt
 o="$(cd "$REPO306" && helper own-rm "$ST/copy306b")"
 contains "copies: a twin in the own temp dir proves nothing" "c.txt: modification time older" "$o"
 command rm -f "$ST/copy306/c.txt"
+check "copies: a file changed during the compare is not proven" "None b.txt" "$(cd "$SCRIPT_DIR" && python3 - "$ST/copy306/sub/b.txt" "$REPO306" "$SA" <<'EOF'
+import os, sys
+import credo_cleanup_lib as L
+L.in_temp_root = L.in_session_area = lambda *a: False   # the fixture itself lies in a temp dir
+p, repo, sid = sys.argv[1:]
+st = os.lstat(p)
+old = [(p, st.st_size, st.st_ctime_ns)]
+first = L.copies_proven(old, [repo], sid)
+cmp = L.filecmp.cmp
+
+
+def slow(a, b, shallow):
+    r = cmp(a, b, shallow=shallow)
+    os.utime(a, ns=(st.st_atime_ns, st.st_mtime_ns))     # touched in the meantime
+    return r
+
+
+L.filecmp.cmp = slow
+print(first, os.path.basename(str(L.copies_proven(old, [repo], sid))))
+EOF
+)"
 o="$(cd "$REPO306" && helper own-rm "$ST/copy306")"
 contains "copies: all originals exist, the folder goes" "removed $ST/copy306" "$o"
 check "copies: the originals stay" "one two" "$(echo "$(cat "$REPO306/a.txt")" "$(cat "$REPO306/sub/b.txt")")"
