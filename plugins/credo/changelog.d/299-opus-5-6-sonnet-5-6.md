@@ -12,3 +12,7 @@ bump: minor
   `forbidden-models` entries work as before and cover every version of the named model
 - `credo-preset.sh` knows the 5.6 ids, the 5.5 ids stay valid in custom presets; versions of
   one model family cost the same in all limits, as in the spawn guard
+- Check your own config after the update: an entry that forbids Sonnet now also blocks the
+  Sonnet 5.6 stages of the built-in presets, so remove it or define your own stages. A preset
+  that extends `quality` with Haiku stages needs its own `min-allowed`, otherwise those stages
+  are raised to Sonnet 5.6/medium

@@ -235,6 +235,8 @@ out="$(run_hook "$(call Agent '{"model":"us.anthropic.claude-opus-4-v1:0","effor
 check "Bedrock id us.anthropic.claude-opus-4-v1:0 -> opus: allowed" allow "$(decision "$out")"
 out="$(run_hook "$(call Agent '{"model":"claude-opus-5-5[1m]","effort":"medium"}')")"
 check "context suffix [1m] stripped: allowed" allow "$(decision "$out")"
+out="$(run_hook "$(call Agent '{"model":"claude-opus-5-6[1m]","effort":"medium"}')")"
+check "context suffix [1m] on a 5.6 id: allowed" allow "$(decision "$out")"
 out="$(run_hook "$(call Agent '{"model":"claude-opus-4@20250514","effort":"medium"}')")"
 check "Vertex id with @date: allowed" allow "$(decision "$out")"
 out="$(run_hook "$(call Agent '{"model":"claude-3-5-sonnet-20241022","effort":"max"}')")"

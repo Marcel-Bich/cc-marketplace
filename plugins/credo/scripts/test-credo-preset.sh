@@ -671,7 +671,7 @@ out="$("$SUT" show quality 2>/dev/null)"
 contains "show quality: min-allowed" "  min-allowed: claude-sonnet-5-6 / medium" "$out"
 contains "show quality: allowed-pairs rung" "1. claude-sonnet-5-6 / medium or claude-opus-5-6 / medium, attempts until-done" "$out"
 out="$("$SUT" show budget 2>/dev/null)"
-contains "show budget: explore range" "1. claude-sonnet-5-6 / low, attempts until-done" "$out"
+contains "show budget: explore stage" "1. claude-sonnet-5-6 / low, attempts until-done" "$out"
 contains "show budget: review range" "1. claude-sonnet-5-6 / from low to medium, attempts until-done" "$out"
 contains "json: max for the guard" '"max": ["opus", "medium"]' "$("$SUT" json 2>/dev/null)"
 
