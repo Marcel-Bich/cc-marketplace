@@ -1541,7 +1541,8 @@ def copies_proven(old, roots, sid, limit_s=20.0):
                     left = want.get((n, qst.st_size))
                     if not left or not stat.S_ISREG(qst.st_mode):
                         continue
-                    left[:] = [p for p in left if not filecmp.cmp(p, q, shallow=False)]
+                    left[:] = [p for p in left if os.path.samestat(os.lstat(p), qst)
+                               or not filecmp.cmp(p, q, shallow=False)]  # never its own original
                 except OSError:
                     continue
                 if not left:

@@ -188,7 +188,10 @@ this), and the helper deletes only in these places:
   drvfs with own-rm, never with PowerShell `Remove-Item`. Output a Windows program must read goes into
   the folder `credo-cleanup.py win-tmp` prints (#308, WSL): an own folder of the session in the
   Windows temp folder, cleaned with own-rm like the session TMPDIR, whatever made the content.
-  Never `mktemp` directly in the Windows temp folder, that is not provable. Remaining false-"ours" windows (each
+  Never `mktemp` directly in the Windows temp folder, that is not provable. As in the TMPDIR a
+  file with a modification time older than its creation (moved in, `cp -p`, plain `tar -x` or
+  `unzip`) goes only when a byte-identical original exists, and the sweep never takes it: unpack
+  with `tar -m` or `unzip -DD` there. Remaining false-"ours" windows (each
   needs the same path created during the own call): a script of another session in a different
   tree writing absolute paths here, a background process an earlier call of another session
   started, the owner or a non-credo process, a sibling subagent of the same session, and the few

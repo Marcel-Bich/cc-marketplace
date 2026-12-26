@@ -140,7 +140,8 @@ Fallback, only if a tool cannot read a `\\wsl.localhost` path (a Windows Java wi
 example): run `credo-cleanup.py win-tmp` (#308). It creates an own folder of this session in the
 Windows temp folder and prints it as a WSL path (`win_tmp`) and a Windows path (`win_tmp_windows`).
 Put everything there, made by any command or program, and remove it with own-rm like in the
-session TMPDIR (nothing changed for 2 minutes, nothing older than the folder inside). Never
+session TMPDIR (nothing changed for 2 minutes, nothing older than the folder inside). Unpack with
+`tar -m` or `unzip -DD`: a file with an old modification time stays unless its original exists. Never
 `mktemp` directly in the Windows temp folder: that is not provable, so own-rm refuses it.
 
 Elsewhere on a Windows drive: create the file with the Write

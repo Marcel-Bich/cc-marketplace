@@ -596,19 +596,16 @@ def report(args):
                          "created_by": e.get("created_by"), "size": size})
     sid = session_id()
     stmp = L.session_tmp(sid) if sid else None
-    wtmp = L.win_session_dir(sid)
     kept = load_keep()
     left = L.own_leftovers(sid, budget_s=max(0.0, t_end - time.time())) if sid and not args.all else []
     left_total = sum(s for _, _, s in left if s)
     if args.json:
-        out(json.dumps({"entries": rows, "session_tmp": stmp, "win_tmp": wtmp, "kept": kept,
+        out(json.dumps({"entries": rows, "session_tmp": stmp, "win_tmp": L.win_session_dir(sid), "kept": kept,
                         "leftovers": [{"path": q, "size": s} for q, _, s in left],
                         "leftovers_size": left_total}))
         return
     if stmp:
         out("session_tmp %s" % stmp)
-    if wtmp:
-        out("win_tmp %s (%s)" % (wtmp, L.human_size(L.dir_size(wtmp, 5.0))))
     for r in rows:
         extra = " ambiguous=%s" % ",".join(r["ambiguous"]) if r["ambiguous"] else ""
         extra += " created_by=%s" % r["created_by"] if r["created_by"] else ""
@@ -620,6 +617,9 @@ def report(args):
     if left:
         out("leftovers %d own path(s) outside the temp dirs, %s: own-rm what is surely no longer needed "
             "(no open item, no deliverable)" % (len(left), L.human_size(left_total)))
+    wtmp = L.win_session_dir(sid)  # last: a Windows drive may hang
+    if wtmp:
+        out("win_tmp %s (%s)" % (wtmp, L.human_size(L.dir_size(wtmp, 5.0))))
 
 
 def idle_seconds():
