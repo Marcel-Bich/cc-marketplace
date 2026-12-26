@@ -11,6 +11,7 @@ Usage:
   credo-playwright.py status        key=value lines: isolated, idle_timeout, login_server,
                                     login_profile, login_holder, restart_needed, and one
                                     browser= line per open Playwright browser
+                                    ("shared-profile": its server does not isolate)
   credo-playwright.py enable        back up settings.json of the active profile, then set
                                     PLAYWRIGHT_MCP_ISOLATED=true and
                                     PLAYWRIGHT_MCP_IDLE_TIMEOUT=600000 in its "env" object
@@ -55,6 +56,8 @@ SERVER_RE = re.compile(r"(?<![\w-])playwright-mcp(?![\w-])|@playwright[/\\]mcp(?
 NO_SERVER_RE = re.compile(r"^[\"']?(\S*[/\\])?((ba|z|da|k|fi)?sh|cmd|powershell|pwsh|[efu]?grep|rg)(\.exe)?[\"']?\s", re.I)
 REMOTE_RE = re.compile(r"\s--(cdp-endpoint|endpoint|extension|config)\b")
 REMOTE_ENV = ("PLAYWRIGHT_MCP_CDP_ENDPOINT", "PLAYWRIGHT_MCP_EXTENSION", "PLAYWRIGHT_MCP_CONFIG")
+# the default profile, one per start folder; an isolated browser uses a temp dir instead
+SHARED_RE = re.compile(r"ms-playwright-mcp[/\\]mcp-")
 BROWSER_RE = re.compile(r"chrom|msedge|firefox|camoufox|webkit|minibrowser|pw_run", re.I)
 
 
@@ -65,6 +68,10 @@ def profile_dir():
 def login_dir():
     base = os.environ.get("XDG_DATA_HOME") or os.path.join(os.path.expanduser("~"), ".local", "share")
     return os.environ.get("CREDO_PLAYWRIGHT_LOGIN_DIR") or os.path.join(base, "credo", LOGIN)
+
+
+def enabled_marker():
+    return os.path.join(profile_dir(), "credo", "playwright-enabled")
 
 
 # --- processes ----------------------------------------------------------------------------
@@ -138,7 +145,7 @@ def session_of(pid, procs, sess):
 
 
 def servers(procs, sess):
-    """[{session, name, login, remote, open, rss_mb, minutes}] for every Playwright MCP server.
+    """[{session, name, login, remote, open, rss_mb, minutes, shared, age}] for every Playwright MCP server.
     A server started through npx shows up as npm, sh and node: the innermost one counts."""
     kids = {}
     for pid, row in procs.items():
@@ -171,7 +178,8 @@ def servers(procs, sess):
         out.append({"session": own, "name": sess.get(own, "unknown session"),
                     "login": login_dir() in args, "remote": bool(REMOTE_RE.search(args)),
                     "open": bool(browser), "rss_mb": rss(browser) // 1024 if browser else 0,
-                    "minutes": procs[browser][2] // 60 if browser else 0})
+                    "minutes": procs[browser][2] // 60 if browser else 0,
+                    "shared": bool(browser and SHARED_RE.search(procs[browser][3])), "age": procs[pid][2]})
     return out
 
 
@@ -255,18 +263,34 @@ def has_login_server():
         return False
 
 
+def restart_needed(procs, sess, found):
+    """The env of this session is no proof: Claude Code takes over a settings change at once,
+    a server that is already running keeps its old values."""
+    if os.environ.get("PLAYWRIGHT_MCP_ISOLATED") != "true":
+        return True
+    own = session_of(int(os.environ.get("CREDO_PLAYWRIGHT_PID") or os.getpid()), procs, sess)
+    mine = [s for s in found if own and s["session"] == own and not s["login"] and not s["remote"]]
+    try:
+        since = time.time() - os.path.getmtime(enabled_marker())
+    except OSError:
+        since = float("inf")
+    return any(s["shared"] or s["age"] > since for s in mine)
+
+
 def status():
     env = settings_env(os.path.join(profile_dir(), "settings.json"))
     isolated = str(env.get("PLAYWRIGHT_MCP_ISOLATED", "")).lower() == "true"
-    opened = [s for s in servers(processes(), sessions()) if s["open"]]
+    procs, sess = processes(), sessions()
+    found = servers(procs, sess)
+    opened = [s for s in found if s["open"]]
     print("isolated=%s" % ("on" if isolated else "off"))
     print("idle_timeout=%s" % env.get("PLAYWRIGHT_MCP_IDLE_TIMEOUT", ""))
-    print("restart_needed=%s" % ("yes" if isolated and os.environ.get("PLAYWRIGHT_MCP_ISOLATED") != "true" else "no"))
+    print("restart_needed=%s" % ("yes" if isolated and restart_needed(procs, sess, found) else "no"))
     print("login_server=%s" % ("on" if has_login_server() else "off"))
     print("login_profile=%s" % login_dir())
     print("login_holder=%s" % next((b["name"] for b in opened if b["login"]), ""))
     for b in opened:
-        print("browser=%s%s" % (describe(b), " login" if b["login"] else ""))
+        print("browser=%s%s%s" % (describe(b), " login" if b["login"] else "", " shared-profile" if b["shared"] else ""))
     return 0
 
 
@@ -319,10 +343,16 @@ def enable():
             if leftover and os.path.exists(leftover):
                 os.unlink(leftover)
         return fail("write failed (%s)" % e)
+    try:  # its age tells status which running servers are older than the setting
+        os.makedirs(os.path.dirname(enabled_marker()), exist_ok=True)
+        with open(enabled_marker(), "w"):
+            pass
+    except OSError:
+        pass
     print("set %s in %s" % (", ".join("%s=%s" % kv for kv in missing.items()), path))
     if backup:
         print("backup=%s" % backup)
-    print("Restart Claude Code sessions to apply it (running ones keep their old browser server).")
+    print("Restart Claude Code sessions to apply it (running ones keep their old browser server, a plugin reload does not renew it).")
     return 0
 
 
