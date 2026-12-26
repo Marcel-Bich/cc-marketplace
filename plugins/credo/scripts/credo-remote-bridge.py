@@ -5709,8 +5709,14 @@ class Bridge(object):
             for f in [f for f, p in self.link_pending.items()
                       if time.time() - p["t"] > LINK_CODE_TTL]:
                 del self.link_pending[f]
-        if self.fed.queue({"type": "link", "fid": fid, "code": code,
-                           "from": fed_sender(who)}) is None:
+        try:
+            queued = self.fed.queue({"type": "link", "fid": fid, "code": code,
+                                     "from": fed_sender(who)})
+        except OSError:
+            with self.link_cond:
+                self.link_pending.pop(fid, None)
+            raise
+        if queued is None:
             with self.link_cond:
                 self.link_pending.pop(fid, None)
             return tool_error(ERR_QUEUE_FULL, "too many messages wait for %s; try again later"
@@ -8478,6 +8484,13 @@ def notice_name(name):
     return "".join(ch for ch in name if ch.isprintable() and ch not in "<>\"'`\\")[:40].strip()
 
 
+class StateNotWritten(OSError):
+    """#303: the pc cannot write its own state, so it takes nothing over from the mailbox."""
+
+    def __init__(self):
+        OSError.__init__(self, "the local state cannot be written (disk full?)")
+
+
 class PcFed(object):
     """Pc side of the federation (fed-pc.json, 0600; the link itself is fed-link.json,
     written by mailbox-link): the mailbox sequence applied so far, the reply queue position
@@ -8525,7 +8538,7 @@ class PcFed(object):
         self.last_fail = 0.0
         self.alerted = d.get("alerted") is True
         self.last_alert = float(d.get("last_alert") or 0)
-        self.save_failed = False
+        self.save_failed = self.replies_failed = False
         if not d:
             self._save()   # fixes the start of what is pushed (nothing older)
 
@@ -8545,6 +8558,25 @@ class PcFed(object):
         if self.save_failed:
             log("federation: state written again")
             self.save_failed = False
+        return True
+
+    def _ready(self):
+        """True when both files a message is recorded in can be written: this state, and the
+        reply queue, which may be too big for a nearly full disk while this one still fits."""
+        with self.lock:
+            if not self._save():
+                return False
+        r = self.bridge.replies
+        try:
+            with r.cond:
+                r._save()
+        except OSError as exc:
+            if not self.replies_failed:
+                log("federation: reply queue not written (%s); no sync until it can be written"
+                    % exc_label(exc))
+            self.replies_failed = True
+            return False
+        self.replies_failed = False
         return True
 
     def _write(self):
@@ -8655,7 +8687,7 @@ class PcFed(object):
                 # #303: a chat waits for this answer; it must not hear "queued" for a message
                 # that a restart would lose
                 self.outbox.remove(entry)
-                raise OSError("the federation state cannot be written")
+                raise StateNotWritten()
         self.kick_ev.set()
         return entry
 
@@ -8795,10 +8827,9 @@ class PcFed(object):
         if not url or not secret:
             return None
         self.check_link(url)
-        with self.lock:
-            if self.save_failed and not self._save():
-                # #303: what a sync takes over could not be recorded; the mailbox keeps it
-                raise OSError("the federation state cannot be written")
+        if (self.save_failed or self.replies_failed) and not self._ready():
+            # #303: what a sync takes over could not be recorded; the mailbox keeps it
+            raise StateNotWritten()
         req, top, relay_ids = self.build()
         req["wait"] = wait
         resp = fed_post(url, secret, req, wait + 15)
@@ -8882,6 +8913,8 @@ class PcFed(object):
             # federation_loop), so a retraction never runs between the duplicate check
             # and the delivery it decides about
             with self.apply_lock:
+                if not self._ready():
+                    raise StateNotWritten()   # #303: the mailbox keeps it and sends it again
                 with self.lock:
                     before = self.mailbox_seq, self.applied
                     self.mailbox_seq = max(self.mailbox_seq, seq)
@@ -8895,7 +8928,7 @@ class PcFed(object):
                         # #303: not recorded, so not taken over: the mailbox keeps it and
                         # the rest of the batch, and sends them again
                         self.mailbox_seq, self.applied = before
-                        raise OSError("the federation state cannot be written")
+                        raise StateNotWritten()
                 try:
                     if not self.apply_message(m):
                         self.bridge.note_undelivered(m)   # #250: a retraction says before
@@ -8996,7 +9029,8 @@ class PcFed(object):
 
     def failed(self, exc):
         """Record a failed sync; the seconds to wait before the next try (backoff)."""
-        why = str(exc) if isinstance(exc, FedHTTPError) else exc_label(exc)
+        local = isinstance(exc, StateNotWritten)
+        why = str(exc) if local or isinstance(exc, FedHTTPError) else exc_label(exc)
         with self.lock:
             self.fails += 1
             first = self.fails == 1
@@ -9014,8 +9048,13 @@ class PcFed(object):
             self._save()
             n = self.fails
         if first:
-            log("federation: mailbox not reachable (%s); retrying with backoff" % why[:120])
-        if alert:
+            log("federation: %s (%s); retrying with backoff"
+                % ("no sync" if local else "mailbox not reachable", why[:120]))
+        if alert and local:
+            ntfy("credo bridge: disk full on the pc?",
+                 "No sync with the mailbox for about %d min: %s. The mailbox keeps the messages. "
+                 "See peer-remote.md Troubleshooting (state cannot be written)." % (mins, why[:80]))
+        elif alert:
             ntfy("credo bridge: mailbox unreachable",
                  "No sync with the mailbox for about %d min (%s). Messages wait in the queue. "
                  "See peer-remote.md Troubleshooting (mailbox unreachable)." % (mins, why[:80]))

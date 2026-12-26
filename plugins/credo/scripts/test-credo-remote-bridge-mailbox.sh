@@ -2931,6 +2931,8 @@ b.fed_link, b.fed_secret = (lambda: "https://m.example.ts.net"), (lambda: "x")
 
 
 def full(path, obj):
+    if only and not path.endswith(only):
+        return real(path, obj)
     raise OSError(errno.ENOSPC, "No space left on device")
 
 
@@ -2966,8 +2968,9 @@ def seen(x):
     return len(real_got) + len([i for i in x.replies.items if i["text"] == "disk full"])
 
 
-for n, (typ, restart) in enumerate([("session", False), ("session", True), ("peer", False),
-                                    ("peer", True)]):
+# only: a nearly full disk, where just the bigger reply queue does not fit any more
+for n, (typ, restart, only) in enumerate([(t, r, o) for o in ("", "replies.json")
+                                          for t in ("session", "peer") for r in (False, True)]):
     for f in ("fed-pc.json", "replies.json"):
         if os.path.exists(b.sp(f)):
             os.unlink(b.sp(f))
@@ -2991,9 +2994,15 @@ for n, (typ, restart) in enumerate([("session", False), ("session", True), ("pee
     if restart:
         x = new_bridge()
     err = sync(x, 3)
-    print("full_%s_%s=%s,%s,%d/%d/%d,%s" % (
-        typ, "restart" if restart else "same", during, queued, err, seen(x), len(mb.msgs),
-        len([m for m in logs if "state not written" in m])))
+    print("%s_%s_%s=%s,%s,%d/%d/%d,%s" % (
+        "nearly" if only else "full", typ, "restart" if restart else "same", during, queued, err, seen(x), len(mb.msgs),
+        len([m for m in logs if " not written (" in m])))
+fed.fails, fed.down_s, fed.alerted, fed.last_alert = 0, 0.0, False, 0.0
+del pushes[:]
+for _ in range(9):
+    clock[0] += 300
+    fed.failed(b.StateNotWritten())
+print("disk_push=%d,%s" % (len(pushes), pushes[0][0]))
 
 # write_json leaves no half-written copy behind
 dump = b.json.dump
@@ -3050,7 +3059,9 @@ u303 relinked "0.0,False"
 # the answer to a new relay, the same after the disk is free again, one log line
 for k in session_same session_restart peer_same peer_restart; do
     u303 "full_$k" "4/0/2/1,error,0,0/2/0,1"
+    u303 "nearly_$k" "4/0/2/1,queued,0/2/0,1"
 done
+u303 disk_push "1,credo bridge: disk full on the pc?"
 u303 tmp_left 0
 u303 threads True
 case "$U303" in *Traceback*) printf '%s\n' "$U303" ;; esac

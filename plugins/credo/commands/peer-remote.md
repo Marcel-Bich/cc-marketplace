@@ -1268,8 +1268,9 @@ left. `tailscale serve` then forwards to a port nobody listens on.
 
 What happens on its own:
 The mailbox notices that it has only `lo` while the sidecar answers on its socket. Once the
-sidecar has run for `netns_exit_seconds` (60) without another restart, it logs `the network namespace is orphaned` and exits, and docker
-(`restart: unless-stopped`) starts it in the current namespace. On the pc one ntfy push
+sidecar has run for `netns_exit_seconds` (60) without another restart, it logs
+`the network namespace is orphaned` and exits, and docker (`restart: unless-stopped`)
+starts it in the current namespace. On the pc one ntfy push
 goes out when no sync worked for `fed_alert_minutes` (30), at most one per hour, and one
 more when the mailbox is back. Time in which the pc was suspended does not count.
 
@@ -1277,6 +1278,14 @@ By hand (older credo on the mailbox, or `ts` itself keeps restarting):
 Run `docker compose restart bridge` in the mailbox folder on the device. When `ts` restarts
 in a loop, read `docker compose logs ts` first; the bridge waits until `ts` stays up. When
 `docker compose ps -a` shows `bridge` as exited, run `docker compose up -d bridge`.
+
+### State cannot be written (disk full on the pc)
+
+The push `disk full on the pc?` means that the daemon cannot write its state folder. It
+then takes nothing over from the mailbox, which keeps the messages, and tries again at least
+every 5 minutes. Free some space on that disk; nothing has to be restarted. Until then
+`status` only shows an old last sync. Do not restart the daemon before there is space again:
+session posts written in the meantime are only in its memory.
 
 ## Config (`remote.bridge.*`, global or profile config; a project config is ignored)
 
