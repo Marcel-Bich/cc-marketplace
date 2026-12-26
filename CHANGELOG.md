@@ -2,43 +2,74 @@ Consolidated changelog of all plugins in this marketplace. Newest first. Months 
 
 # 2026-12
 
-## limit
-
-### v2
-
-#### v2.37
-
-##### v2.37.8
-
-###### Fixed
-
-- Temp files no longer pile up: a scan or state write that is cancelled (the statusline gets
-  stopped during a render) removes its own temp files. What a hard kill leaves behind is removed
-  once a day by the background scan, only files of this plugin and this user that are older than
-  one day.
-- The debug log (`CLAUDE_MB_LIMIT_DEBUG`) no longer grows without a limit. Above 10 MB it is cut
-  to its newest 5 MB.
-
-##### v2.37.7
-
-###### Fixed
-
-- Prices for Claude Opus 5.6, Sonnet 5.6, Fable 5.2 and Mythos 5.2 added. Without them the
-  lifetime cost showed `+n/a` and left out the tokens of these models; tokens already recorded
-  are now priced as well
-- Sonnet 5.5 cache reads are priced at $0.10 per MTok (was $0.20)
-
-##### v2.37.6
-
-###### Fixed
-
-- The statusline shows the credo project pin also when the pinned target is no git repo:
-  instead of no line at all it shows `pin: <parent>/<folder>`. A pinned git repo keeps
-  the `git:` line as before.
-
 ## credo
 
 ### v0
+
+#### v0.117
+
+##### v0.117.0
+
+###### Added
+
+- Remote bridge: one ntfy push when the linked mailbox was unreachable for `fed_alert_minutes`
+  (default 30, 0 = off), and one when it is back.
+- One Playwright browser per session: `/credo:setup` (Step 4b) offers an own in-memory browser that
+  closes after 10 idle minutes, so an idle session no longer locks out all others with "Browser is
+  already in use". An optional second server `playwright-login` keeps saved logins in one fixed
+  profile; one session at a time can use it, and the others are told which session holds it.
+- RAM check before a new Playwright browser starts. When RAM is short (`resources.max_ram_percent`,
+  on WSL also the Windows host), the call is denied and names the free RAM and the sessions with an
+  open browser. A browser the session already has open is never held up. Switch off with
+  `CREDO_BROWSER_GATE=off`.
+- `credo-playwright.py status` lists the settings and every open Playwright browser with its session,
+  age and memory.
+- Closing an item lists the entries of the session's own TMPDIR and scratchpad with sizes and prints
+  one ready `own-rm` command for them. The items skill says to run it for what is no longer needed.
+- The periodic reminder names the own temp dirs once they hold 1 GB or more.
+
+###### Changed
+
+- Built-in presets, new models and efforts per role.
+  `budget`: main agent Haiku 5.5/xhigh (recommendation), explore Haiku/low to medium or
+  Sonnet 5.6/low, build Haiku/xhigh or Sonnet/low to medium, review Haiku/medium or Sonnet/low to
+  medium; hard work as before.
+  `balanced`: build Sonnet/medium or Opus 5.6/low without escalation, review Sonnet/low to medium,
+  hard work five Opus/medium attempts, then back to the user.
+  `quality`: review Sonnet/medium or Opus/medium, hard work Opus/medium to high, own max-allowed
+  Opus/high. A custom preset that extends a built-in one gets these values for the roles it does
+  not set itself.
+- `quality` has its own maximum now, which replaces a `max-allowed` under `default-spawn-limits`: a
+  stricter limit there no longer applies to `quality`. Set it in a custom preset instead. A custom
+  preset that extends `quality` with `max-allowed` Opus/medium needs its own `hard` role, otherwise
+  loading it shows a warning.
+- `credo-preset.sh describe`: the rough subagent cost uses the list price per token (haiku 0.1,
+  sonnet 2, opus 4), and the footnote says that a cheaper model can need more tokens per task.
+- `/credo:setup`: the preset text names benchmark values from slopalytics.com as the author's
+  basis for the models and efforts.
+- `credo-cleanup.py own-rm` and the sweep remove a folder in a session's own temp dir that only holds
+  dead sockets. A live socket, a fifo or a device still refuses it.
+- `credo-cleanup.py own-rm` removes copies with preserved times from the own temp dir when every such
+  file has a byte-identical original outside the temp dirs. Without one the folder stays, because it
+  could be data moved in from another drive.
+
+###### Fixed
+
+- Unblock sweep: an old agent-created item (`clarify_owner: agent` without a provenance line in
+  its History) returns from `3_blocked` to `2_go` when all its blockers are done, without an owner
+  GO. Before, the move was refused and everything behind it stalled. Items with a sign of human
+  ownership, and moves by hand, keep the GO gate.
+- Mailbox: after a restart of the Tailscale sidecar the bridge container stayed in the old network
+  namespace and answered nothing (HTTP 502, `-32603` in ChatGPT) until somebody restarted it. It now
+  notices this and exits once the sidecar runs stably again, so docker starts it in the current
+  namespace (`netns_exit_seconds`, default 60).
+- Remote bridge: a failed state write (full disk) no longer ends the sync with the mailbox until the
+  daemon is restarted. The sync pauses until the state can be written, and the mailbox keeps the
+  messages until then.
+- Item move guard: archiving a file below `.credo/process/` or `/tmp/` with a date in its name is no
+  longer blocked only because a heredoc or a listing in the same command names an item path. This
+  holds only when every step of the command is on a short list of harmless steps; everything else
+  stays blocked as before.
 
 #### v0.116
 
@@ -1281,6 +1312,40 @@ Consolidated changelog of all plugins in this marketplace. Newest first. Months 
   auto-unblock applies
 - A blocker in `parked/*` now counts as not heading toward done: the SessionStart nudge
   lists the items moved into parked and the ones still waiting there
+
+## limit
+
+### v2
+
+#### v2.37
+
+##### v2.37.8
+
+###### Fixed
+
+- Temp files no longer pile up: a scan or state write that is cancelled (the statusline gets
+  stopped during a render) removes its own temp files. What a hard kill leaves behind is removed
+  once a day by the background scan, only files of this plugin and this user that are older than
+  one day.
+- The debug log (`CLAUDE_MB_LIMIT_DEBUG`) no longer grows without a limit. Above 10 MB it is cut
+  to its newest 5 MB.
+
+##### v2.37.7
+
+###### Fixed
+
+- Prices for Claude Opus 5.6, Sonnet 5.6, Fable 5.2 and Mythos 5.2 added. Without them the
+  lifetime cost showed `+n/a` and left out the tokens of these models; tokens already recorded
+  are now priced as well
+- Sonnet 5.5 cache reads are priced at $0.10 per MTok (was $0.20)
+
+##### v2.37.6
+
+###### Fixed
+
+- The statusline shows the credo project pin also when the pinned target is no git repo:
+  instead of no line at all it shows `pin: <parent>/<folder>`. A pinned git repo keeps
+  the `git:` line as before.
 
 ## dogma
 
