@@ -1142,11 +1142,13 @@ def session_start(data):
             "build-output dirs such as node_modules of a worktree this session created; everything else "
             "is report-only (other python/shell-created output outside the temp dirs is not provable); only "
             "what is surely no longer needed, never another agent's; never rm -rf "
-            "outside the cwd). What the session left: %s %s report%s\n"
-            % (stmp_env, " (exported as $TMPDIR)" if wrote else "", py, helper, py, helper,
-               WIN_NOTE if L.NT else ""))
+            "outside the cwd). %sWhat the session left: %s %s report%s\n"
+            % (stmp_env, " (exported as $TMPDIR)" if wrote else "", py, helper,
+               WSL_NOTE % (py, helper) if L.on_wsl() else "", py, helper, WIN_NOTE if L.NT else ""))
 
 
+WSL_NOTE = ("Files a Windows program must read: %s %s win-tmp prints an own folder in the Windows temp "
+            "folder that own-rm can clean too (no mktemp there). ")
 WIN_NOTE = (". On native Windows own-rm, purge and sweep only report (no equivalent of the "
             "open-file and cwd check of other processes); remove what the report lists with the "
             "owner's consent")

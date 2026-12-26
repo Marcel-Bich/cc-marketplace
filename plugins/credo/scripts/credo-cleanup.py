@@ -42,12 +42,20 @@ Usage (the session id comes from $CLAUDE_CODE_SESSION_ID):
   credo-cleanup.py purge [--dry-run] [--now] [--except <path>]...  done-gate: own temp entries
   credo-cleanup.py item-close                                  list $TMPDIR and scratchpad entries
                                                                and print the own-rm command (deletes nothing)
+  credo-cleanup.py win-tmp                                     WSL: create and print this session's own
+                                                               folder in the Windows temp folder (#308)
   credo-cleanup.py sweep                                       sessions that no longer run
   credo-cleanup.py worktrees [dir]                             merged removed, unmerged reported
   credo-cleanup.py caches                                      size caps from the local config
   credo-cleanup.py playwright-prune [--dry-run] [--cache DIR] [--search DIR]... [--time-limit S]
   credo-cleanup.py rescue-credo <worktree> [--dry-run]         stray .credo files -> main checkout
   credo-cleanup.py maintenance --cwd DIR                       SessionStart job (detached)
+
+Windows temp folder under WSL (#308). Files a Windows program must read cannot live in the session
+TMPDIR. win-tmp creates %TEMP%\\credo-wsl-tmp\\<session id> and prints it as a WSL path ("win_tmp") and as
+a Windows path ("win_tmp_windows"). It is bound to the session by its name like the TMPDIR: own-rm
+takes everything in it, however it was made, when the NTFS creation times show nothing older than
+the folder. The sweep removes it after the session ended.
 
 Output: one line per path ("removed <p>", "refused <p>: <reason>", "failed <p>: <error>",
 "gone <p>"). Exit 0 also when something was refused (refusals are reports, never blockers);
@@ -292,6 +300,22 @@ def check_target(raw, sid, entries, cfg, keep_items, caller=""):
     if not bound:
         t.reason = "report only: " + why_unbound
         return t
+    win_root, win_sid = L.win_session_root_of(p)
+    if win_root:
+        # #308: the session's folder in the Windows temp folder, bound by its name like the TMPDIR
+        if win_sid != sid:
+            t.reason = "report only: in the Windows temp folder of another session (%s)" % win_sid
+        elif L.same_path(p, win_root):
+            t.reason = ("report only: the session's Windows temp folder itself stays, own-rm its content; "
+                        "the sweep removes it after the session ended")
+        elif not L.private_dir(win_root, mode_0700=False):
+            t.reason = "report only: %s is not a real folder of this user" % win_root
+        else:
+            t.since, t.mtime_check = False, False
+            t.reason, t.info, t.allowed = L.win_created_tree_refusal(p, st, None, win_root, entries)
+            if not t.reason and L.git_tracked(p):
+                t.reason = "tracked by git (use git rm, not the cleanup helper)"
+        return t
     ok, entry, why, since, moved_from = L.owned_entry(p, st, entries, sid, anywhere=True)
     session_bound = ok and entry is None
     anchor = p  # #257: the created directory whose NTFS creation time a Windows-drive tree is proven against
@@ -306,6 +330,9 @@ def check_target(raw, sid, entries, cfg, keep_items, caller=""):
             if anc is None or (anc.get("btime") is None and not L.win_drive_path(anc_path)) or \
                     L.not_deletable_entry(anc_path, anc, sid, anywhere=True):
                 t.reason = wt_why or why
+                if L.win_temp_root_of(p):
+                    t.reason += ("; for files on the Windows side use the folder `credo-cleanup.py win-tmp` "
+                                 "prints, own-rm can clean that one")
                 return t
             entry, since, anchor = anc, anc.get("btime"), anc_path
     elif entry is not None and entry.get("evidence") == "window" and entry.get("ambiguous"):
@@ -563,16 +590,19 @@ def report(args):
                          "created_by": e.get("created_by"), "size": size})
     sid = session_id()
     stmp = L.session_tmp(sid) if sid else None
+    wtmp = L.win_session_dir(sid)
     kept = load_keep()
     left = L.own_leftovers(sid, budget_s=max(0.0, t_end - time.time())) if sid and not args.all else []
     left_total = sum(s for _, _, s in left if s)
     if args.json:
-        out(json.dumps({"entries": rows, "session_tmp": stmp, "kept": kept,
+        out(json.dumps({"entries": rows, "session_tmp": stmp, "win_tmp": wtmp, "kept": kept,
                         "leftovers": [{"path": q, "size": s} for q, _, s in left],
                         "leftovers_size": left_total}))
         return
     if stmp:
         out("session_tmp %s" % stmp)
+    if wtmp:
+        out("win_tmp %s (%s)" % (wtmp, L.human_size(L.dir_size(wtmp, 5.0))))
     for r in rows:
         extra = " ambiguous=%s" % ",".join(r["ambiguous"]) if r["ambiguous"] else ""
         extra += " created_by=%s" % r["created_by"] if r["created_by"] else ""
@@ -622,10 +652,10 @@ def purge(args):
                               "explicit own-rm of this path removes it"))
             continue
         targets.append(p)
-    stmp = L.session_tmp(sid)
-    if L.private_dir(stmp):
-        for n in sorted(os.listdir(stmp)):
-            q = os.path.join(stmp, n)
+    stmp, wtmp = L.session_tmp(sid), L.win_session_dir(sid)
+    for d in ([stmp] if L.private_dir(stmp) else []) + ([wtmp] if wtmp else []):
+        for n in sorted(os.listdir(d)):
+            q = os.path.join(d, n)
             listed.append((q, "excepted (result)" if excepted(q, excepts) else
                            "session TMPDIR, shared with parallel subagents: own-rm it by name if it is "
                            "yours, else the sweep removes it after the session ended"))
@@ -644,7 +674,8 @@ def item_close(args):
         return
     t_end = time.time() + L.ov("item_close_budget_s", ITEM_CLOSE_BUDGET_S)
     paths = []
-    for root in L.session_bound_roots(sid):
+    wtmp = L.win_session_dir(sid)
+    for root in L.session_bound_roots(sid) + ([wtmp] if wtmp else []):
         try:
             paths += [os.path.join(root, n) for n in sorted(os.listdir(root))]
         except OSError:
@@ -737,6 +768,66 @@ def sweep_session_dir(d, idle_s, keep_paths):
             L.log("swept session tmp %s" % d)
     except OSError:
         pass
+
+
+def win_tmp(args):
+    """#308: create (or find) the session's own folder in the Windows temp folder and print it."""
+    sid = session_id()
+    bound, why = L.sid_bound(sid) if sid else (False, "no session id ($CLAUDE_CODE_SESSION_ID)")
+    d = None
+    if bound:
+        d, why = L.make_win_session_dir(sid)
+    if not d:
+        out("refused win-tmp: %s" % why)
+        return
+    out("win_tmp %s" % d)
+    out("win_tmp_windows %s" % L.win_path_of(d))
+
+
+def sweep_win():
+    """#308: the Windows temp folders of sessions that no longer run. Only folders this machine's
+    state dir recorded are looked at (another WSL distribution or native Windows keeps its own);
+    without a record no Windows drive is touched. Stricter than own-rm: a file moved in from
+    another file system stays."""
+    live, cfg = L.running_sessions(), L.local_config()
+    if cfg is None:
+        return
+    for rec in glob.glob(os.path.join(L.state_dir(), "win-tmp", "*")):
+        sid = os.path.basename(rec)
+        if not UUID_RE.match(sid) or sid in live:
+            continue
+        d = L.win_session_dir(sid)
+        if d is None:
+            continue  # gone, or the drive is not there right now
+        left = False
+        for n in sorted(os.listdir(d)):
+            c = os.path.join(d, n)
+            info, allowed = L.TreeInfo(), None
+            try:
+                st = os.lstat(c)
+            except OSError:
+                continue
+            reason = L.hard_refusal(c, cfg.get("keep_paths") or [])
+            if not reason and keep_entry_for(c, load_keep()):
+                reason = "kept on owner request"
+            if not reason:
+                reason, info, allowed = L.win_created_tree_refusal(c, st, None, d, {}, old_mtime=False)
+            if not reason:
+                reason = auto_refusal(Target(c, st, None, False, info), idle_seconds())
+            if reason:
+                left = True
+                out("kept %s: %s" % (c, reason))
+                L.log("sweep kept %s: %s" % (c, reason))
+                continue
+            errs = L.delete_path(c, st, False, allowed, False)
+            left = left or bool(errs)
+            out(("removed %s" % c) if not errs else ("failed %s: %s" % (c, "; ".join(errs[:3]))))
+            L.log(("swept %s" % c) if not errs else ("sweep failed %s: %s" % (c, "; ".join(errs[:3]))))
+        if not left:
+            os.rmdir(d)
+            os.unlink(rec)
+            out("removed %s" % d)
+            L.log("swept Windows session tmp %s" % d)
 
 
 def sweep(args):
@@ -1267,6 +1358,11 @@ def maintenance(args):
             fn()
         except Exception as exc:  # noqa: BLE001 - background: log and continue
             L.log("maintenance %s failed: %r" % (name, exc))
+    if stamp_due("win-sweep", 3600):
+        try:
+            sweep_win()
+        except Exception as exc:  # noqa: BLE001
+            L.log("maintenance win-sweep failed: %r" % exc)
     repo = project_of(args.cwd) if args.cwd and os.path.isdir(args.cwd) else None
     if repo and stamp_due("worktrees-" + repo, 3600):
         try:
@@ -1312,6 +1408,7 @@ def main():
     s.add_argument("--now", action="store_true", help="also entries changed in the last 30 minutes")
     sub.add_parser("item-close")
     sub.add_parser("sweep")
+    sub.add_parser("win-tmp")
     s = sub.add_parser("worktrees")
     s.add_argument("dir", nargs="?")
     sub.add_parser("caches")
@@ -1341,6 +1438,9 @@ def main():
             item_close(args)
         elif args.cmd == "sweep":
             sweep(args)
+            sweep_win()
+        elif args.cmd == "win-tmp":
+            win_tmp(args)
         elif args.cmd == "worktrees":
             worktrees(args)
         elif args.cmd == "caches":

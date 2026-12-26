@@ -1639,6 +1639,69 @@ for mode in down timeout garbage toomany; do
     contains "Windows side $mode: report only" "refused $G7/m7: report only: the NTFS creation times could not be read" "$o"
 done
 check "  (kept)" yes "$(exists "$G7/m7")"
+# #308: the session's own folder in the Windows temp folder
+WT8="$DRV/c/Users/alice/AppData/Local/Temp"; mkdir -p "$WT8" "$DRV/c/Program Files"
+echo pre > "$WT8/older.bin"; echo x > "$WT8/foreign.txt"; sleep 1.1
+wt8() { export CREDO_TEST_OV_EXTRA="{$DRVOV, \"win_temp_dir\": \"${2:-$WT8}\", \"win_times\": $1}"; }
+wt8 '{"mode": "ok"}'
+check "win-tmp: nothing recorded, report names none" 0 "$(helper report | grep -c '^win_tmp')"
+o="$(helper win-tmp)"
+W8="$WT8/credo-wsl-tmp/$SA"
+contains "win-tmp prints the WSL path" "win_tmp $W8" "$o"
+contains "win-tmp prints the Windows path" "win_tmp_windows C:\\Users\\alice\\AppData\\Local\\Temp\\credo-wsl-tmp\\$SA" "$o"
+check "win-tmp again gives the same folder" "$o" "$(helper win-tmp)"
+wt8 '{"mode": "ok"}' "$DRV/c/Program Files"
+check "  (asked from Windows only once)" "$o" "$(helper win-tmp)"
+o="$(CLAUDE_CODE_SESSION_ID=$SB helper win-tmp)"
+contains "win-tmp: a place that is no user temp folder is refused" "refused win-tmp" "$o"
+wt8 '{"mode": "ok"}'
+mkdir -p "$W8/fv-J1T/sub"; echo a > "$W8/fv-J1T/sub/a.db"; echo b > "$W8/one.txt"   # no recorded call at all
+contains "report shows the folder" "win_tmp $W8 (" "$(helper report)"
+o="$(helper item-close)"
+contains "item-close lists its content" "listed $W8/fv-J1T" "$o"
+contains "purge lists it, deletes nothing" "listed $W8/one.txt: session TMPDIR" "$(helper purge --now)"
+o="$(helper own-rm "$W8/fv-J1T" "$W8/one.txt")"
+contains "own-rm: a folder made by an unknown command removed" "removed $W8/fv-J1T" "$o"
+contains "own-rm: a single file removed" "removed $W8/one.txt" "$o"
+check "  (gone)" "no no" "$(exists "$W8/fv-J1T") $(exists "$W8/one.txt")"
+o="$(helper own-rm "$W8" "$WT8/foreign.txt" "$WT8/credo-wsl-tmp")"
+contains "own-rm: the folder itself stays" "refused $W8: report only: the session's Windows temp folder itself stays" "$o"
+contains "own-rm: another program's temp file refused, names win-tmp" "win-tmp" "$(printf '%s' "$o" | grep "refused $WT8/foreign.txt")"
+contains "own-rm: the shared parent refused" "refused $WT8/credo-wsl-tmp:" "$o"
+mkdir "$W8/m"; mv "$WT8/older.bin" "$W8/m/"
+contains "own-rm: older data moved in refuses the tree" "older than the created directory" "$(helper own-rm "$W8/m")"
+check "  (kept)" yes "$(exists "$W8/m/older.bin")"
+mkdir -p "$W8/j/in"
+wt8 "{\"mode\": \"ok\", \"reparse\": [\"$W8/j/in\"]}"
+contains "own-rm: a junction refuses" "is a junction or mount point" "$(helper own-rm "$W8/j")"
+wt8 '{"mode": "down"}'
+contains "own-rm: Windows side down: report only" "could not be read" "$(helper own-rm "$W8/j")"
+wt8 '{"mode": "ok"}'
+mkdir -p "$WT8/credo-wsl-tmp/$SB/x"
+contains "own-rm: another session's folder refused" "Windows temp folder of another session ($SB)" "$(helper own-rm "$WT8/credo-wsl-tmp/$SB/x")"
+mv "$W8/j" "$TMP/j308"; ln -s "$TMP/out257/d" "$W8/ln"
+o="$(helper own-rm "$W8/ln" "$W8/ln/x")"
+contains "own-rm: a link goes, its target stays" "removed $W8/ln" "$o"
+check "  (target kept)" yes "$(exists "$TMP/out257/d/x")"
+# the sweep: only recorded folders of sessions that no longer run
+SD="dddddddd-0000-4000-8000-00000000000d"; D8="$WT8/credo-wsl-tmp/$SD"
+mkdir -p "$D8/t"; echo t > "$D8/t/t.bin"; echo old > "$D8/copied.bin"; touch -d '2020-01-01' "$D8/copied.bin"
+helper sweep >/dev/null
+check "sweep: a folder this machine did not record stays" yes "$(exists "$D8/t/t.bin")"
+printf '%s\n' "$D8" > "$TMP/state/win-tmp/$SD"
+o="$(helper sweep)"
+contains "sweep: content of an ended session removed" "removed $D8/t" "$o"
+contains "sweep: a file with an older modification time stays" "kept $D8/copied.bin" "$o"
+command rm -f "$D8/copied.bin"
+contains "sweep: the empty folder goes" "removed $D8" "$(helper sweep)"
+check "  (and its record)" no "$(exists "$TMP/state/win-tmp/$SD")"
+printf '%s\n' "$FH/userdata" > "$TMP/state/win-tmp/$SD"
+helper sweep >/dev/null
+check "sweep: a record that points elsewhere is ignored" yes "$(exists "$FH/userdata/thesis.txt")"
+command rm -f "$TMP/state/win-tmp/$SD"
+export CREDO_TEST_OV_EXTRA="{\"wsl\": false}"
+contains "win-tmp: only on WSL" "refused win-tmp: only on WSL" "$(helper win-tmp)"
+wt '{"mode": "ok"}'
 # a record made before #257 (no call window) stays report-only
 wt '{"mode": "ok"}'
 real_call "mkdir $G7/m8"

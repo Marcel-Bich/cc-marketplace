@@ -24,10 +24,12 @@ Layout (all local, never versioned):
     windows-info.log            #252: what each closed call may have created ("sid t0 t1 <json>")
     jobs/                       background scan jobs
     hints/<session_id>.json|.note   #252: leftover-hint state and the queued hint line
+    win-tmp/<session_id>        #308 (WSL): path of the session's folder in the Windows temp folder
     cleanup.log                 every removal, refusal and failure
     stamps/                     once-per-day / once-per-hour markers
   keep dir    ~/.local/share/credo/keep  (keep-list.json inside)
   session tmp /tmp/credo-tmp-<uid> (private, 0700); one dir per session id (a UUID)
+  Windows tmp %TEMP%\\credo-wsl-tmp\\<session_id> (WSL, on request only, #308)
 
 Everything here fails soft: callers catch exceptions; a hook never blocks on an error.
 
@@ -2278,7 +2280,86 @@ def _tree_idents(p, st, limit_s):
     return ids, None
 
 
-def win_created_tree_refusal(p, st, e, anchor, entries, limit_s=30.0):
+WIN_TMP_NAME = "credo-wsl-tmp"  # not "credo-tmp": that is the session tmp base of native Windows
+
+
+def win_session_root_of(p):
+    """(root, session id) when p is, or lies below, a session folder in a Windows temp folder
+    (#308: <drive>/Users/<name>/AppData/Local/Temp/credo-wsl-tmp/<session id>), else (None, None)."""
+    top = win_temp_root_of(p)
+    if not top or not top.lower().endswith("/appdata/local/temp"):
+        return None, None
+    parts = p[len(top):].strip("/").split("/")
+    if len(parts) < 2 or parts[0] != WIN_TMP_NAME or not valid_sid(parts[1]):
+        return None, None
+    return os.path.join(top, parts[0], parts[1]), parts[1]
+
+
+def _win_tmp_record(sid):
+    return os.path.join(state_dir(), "win-tmp", sid)
+
+
+def win_session_dir(sid):
+    """The session folder in the Windows temp folder that make_win_session_dir recorded, None when
+    there is none. Without a record no Windows drive is touched."""
+    if NT or not valid_sid(sid):
+        return None
+    try:
+        with open(_win_tmp_record(sid), encoding="utf-8") as fh:
+            d = fh.read().strip()
+    except (OSError, UnicodeError):
+        return None
+    return d if win_session_root_of(d) == (d, sid) and private_dir(d, mode_0700=False) else None
+
+
+def win_temp_dir():
+    """(WSL path of the Windows user's temp folder, reason), asked from Windows (known folder)."""
+    if ov("win_temp_dir"):
+        return ov("win_temp_dir"), None
+    why = win_interop_refusal()
+    ps = win_powershell()
+    if why or not ps:
+        return None, why or "powershell.exe not found on C:"
+    cmd = ("[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false; "
+           "[Environment]::GetFolderPath('LocalApplicationData')")
+    try:
+        r = subprocess.run([ps, "-NoProfile", "-NonInteractive", "-Command", cmd], capture_output=True,
+                           timeout=30, env=dict(os.environ, WSLENV=""), stdin=subprocess.DEVNULL)
+        local = r.stdout.decode("utf-8").strip()
+        if r.returncode or not local:
+            return None, "Windows did not name its temp folder"
+        w = subprocess.run(["/usr/bin/wslpath", "-u", local + "\\Temp"], capture_output=True, timeout=10)
+        d = w.stdout.decode("utf-8").strip()
+    except (OSError, UnicodeError, subprocess.SubprocessError) as exc:
+        return None, "Windows side not reachable (%s)" % exc
+    return (d, None) if d else (None, "the Windows temp path could not be converted (wslpath)")
+
+
+def make_win_session_dir(sid):
+    """(path, reason): the session's own folder in the Windows temp folder (#308), created on
+    request. Like the session TMPDIR it is bound to the session by its name; what lies in it is
+    proven with the NTFS creation times (win_created_tree_refusal without a call window)."""
+    if NT or not on_wsl():
+        return None, "only on WSL; elsewhere the session TMPDIR is enough"
+    d = win_session_dir(sid)
+    if d:
+        return d, None
+    top, why = win_temp_dir()
+    if why:
+        return None, why
+    d = os.path.join(top, WIN_TMP_NAME, sid)
+    if win_session_root_of(d) != (d, sid):
+        return None, "%s is not a Windows user's temp folder" % top
+    ensure_dir(os.path.dirname(_win_tmp_record(sid)))
+    os.makedirs(d, exist_ok=True)
+    if not private_dir(d, mode_0700=False):
+        return None, "%s is not a real folder of this user" % d
+    with open(_win_tmp_record(sid), "w", encoding="utf-8") as fh:
+        fh.write(d + "\n")
+    return d, None
+
+
+def win_created_tree_refusal(p, st, e, anchor, entries, limit_s=30.0, old_mtime=True):
     """(reason, TreeInfo, allowed) for p on a Windows drive (WSL, drvfs) that is, or lies inside,
     the directory anchor of the "created" entry e (#257). drvfs has no birth time, so the NTFS
     creation times are read on the Windows side in one call. All must hold:
@@ -2297,10 +2378,13 @@ def win_created_tree_refusal(p, st, e, anchor, entries, limit_s=30.0):
       users) sees exactly the entries the Windows side listed, with the same dev+inode before and
       after the Windows call.
     allowed: the proven (dev, ino) set the delete re-checks every inode against (drvfs has no
-    birth time for the usual re-check). Reasons are report-only; nothing is guessed."""
+    birth time for the usual re-check). e None (#308): anchor is a session folder in the Windows
+    temp folder, bound by its name, so there is no call window to compare. old_mtime False: a file
+    whose modification time is older than its creation refuses (moved in from another file
+    system). Reasons are report-only; nothing is guessed."""
     info = TreeInfo()
-    call = e.get("call")
-    if not valid_call_window(call):
+    call = e.get("call") if e is not None else None
+    if e is not None and not valid_call_window(call):
         return ("report only: a directory on a Windows drive recorded without the creating call's "
                 "window (recorded before #257): the owner decides"), info, None
     before, why = _tree_idents(p, st, limit_s)
@@ -2314,10 +2398,10 @@ def win_created_tree_refusal(p, st, e, anchor, entries, limit_s=30.0):
     if aattr & _WIN_REPARSE:
         return "%s is a reparse point on the Windows side" % anchor, info, None
     skew_lo, skew_hi = lst["now"] - lst["t_b"], lst["now"] - lst["t_a"]
-    if act - skew_hi < call[0] - WIN_SLACK:
+    if call and act - skew_hi < call[0] - WIN_SLACK:
         return ("%s: its NTFS creation time lies before the call that created it (it existed "
                 "before, or the Windows and WSL clocks drifted apart): the owner decides" % anchor), info, None
-    if act - skew_lo > call[1] + WIN_SLACK:
+    if call and act - skew_lo > call[1] + WIN_SLACK:
         return ("%s: its NTFS creation time lies after the call that created it (not the recorded "
                 "directory)" % anchor), info, None
     births, links = {}, set()
@@ -2337,6 +2421,13 @@ def win_created_tree_refusal(p, st, e, anchor, entries, limit_s=30.0):
         return "the Windows side listed entries the WSL walk did not see (changed during the check)", info, None
     if idents != before:
         return "the tree changed during the check (dev/inode differ)", info, None
+    for q in births if not old_mtime else ():
+        try:
+            qst = os.lstat(q)
+        except OSError as exc:
+            return "%s cannot be read (%s)" % (q, exc.strerror or exc), info, None
+        if stat.S_ISREG(qst.st_mode) and qst.st_mtime < births[q] - SLACK:
+            return "%s: %s" % (q, OLD_MTIME), info, None
     return None, info, set(idents.values())
 
 

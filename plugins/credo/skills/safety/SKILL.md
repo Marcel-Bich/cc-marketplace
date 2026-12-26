@@ -185,7 +185,10 @@ this), and the helper deletes only in these places:
   than 200000 entries, an unreadable listing or a record from before #257: report-only, never a
   guess. A Windows process holding a file open is not visible to the in-use check (no /proc on
   that side); the drvfs delete then fails part-way. Delete Windows-side material through
-  drvfs with own-rm, never with PowerShell `Remove-Item`. Remaining false-"ours" windows (each
+  drvfs with own-rm, never with PowerShell `Remove-Item`. Output a Windows program must read goes into
+  the folder `credo-cleanup.py win-tmp` prints (#308, WSL): an own folder of the session in the
+  Windows temp folder, cleaned with own-rm like the session TMPDIR, whatever made the content.
+  Never `mktemp` directly in the Windows temp folder, that is not provable. Remaining false-"ours" windows (each
   needs the same path created during the own call): a script of another session in a different
   tree writing absolute paths here, a background process an earlier call of another session
   started, the owner or a non-credo process, a sibling subagent of the same session, and the few

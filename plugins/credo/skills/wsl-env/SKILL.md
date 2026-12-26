@@ -136,7 +136,14 @@ Obsidian vault through its Windows path), do NOT create a Windows-side temp file
   about 25 ms for 200 KB per read, against about 400 ms for starting `powershell.exe` at all. Not
   a reason to use a Windows-side temp file.
 
-Fallback, only if a tool cannot read a `\\wsl.localhost` path: create the file with the Write
+Fallback, only if a tool cannot read a `\\wsl.localhost` path (a Windows Java with SQLite, for
+example): run `credo-cleanup.py win-tmp` (#308). It creates an own folder of this session in the
+Windows temp folder and prints it as a WSL path (`win_tmp`) and a Windows path (`win_tmp_windows`).
+Put everything there, made by any command or program, and remove it with own-rm like in the
+session TMPDIR (nothing changed for 2 minutes, nothing older than the folder inside). Never
+`mktemp` directly in the Windows temp folder: that is not provable, so own-rm refuses it.
+
+Elsewhere on a Windows drive: create the file with the Write
 tool under `/mnt/<drive>/Users/<you>/AppData/Local/Temp/`, `/mnt/<drive>/Users/Public/` or
 `/mnt/<drive>/tmp/` and remove it with `credo-cleanup.py own-rm /mnt/<drive>/<path>` (Windows
 paths: convert with `wslpath -u` first). own-rm accepts there only a single regular file this
