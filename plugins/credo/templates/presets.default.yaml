@@ -57,20 +57,29 @@ presets:
   budget:
     universal-prompt: "Read the source (rules, skill, code, tests) before you decide or change anything - never answer a rule question from memory or a handoff. Save tokens without lowering quality: keep reports short, do not re-read files you already have."
     mainagent:
-      model: claude-sonnet-5-6
-      effort: medium
+      model: claude-haiku-5-5
+      effort: xhigh
       mainagent-prompt: "Build everything as well as at all possible. When you decide an open question yourself (an agent-owned clarify item in an autonomous run, or a build-time detail of a GO item), decide in this order: 1. SOTA - the best solution known today; 2. else best effort; 3. else note it and present it to the user later. Size or effort is never a reason against a solution: feasible = GO. Delegate searches to the explore stage."
     explore:
-      model: claude-sonnet-5-6
-      effort: low
+      allowed-pairs:
+        - model: claude-haiku-5-5
+          effort: { from: low, to: medium }
+        - model: claude-sonnet-5-6
+          effort: low
       subagent-prompt: "Locate only: return file:line findings and short facts. No fixes, no long excerpts."
     build:
-      model: claude-sonnet-5-6
-      effort: medium
+      allowed-pairs:
+        - model: claude-haiku-5-5
+          effort: xhigh
+        - model: claude-sonnet-5-6
+          effort: { from: low, to: medium }
       subagent-prompt: "If the project has tests, write the failing test first. Report what you changed (file:line) and the test result."
     review:
-      model: claude-sonnet-5-6
-      effort: { from: low, to: medium }
+      allowed-pairs:
+        - model: claude-haiku-5-5
+          effort: medium
+        - model: claude-sonnet-5-6
+          effort: { from: low, to: medium }
       subagent-prompt: "Review against the verbatim requirement. Report each finding as file:line - severity - concrete failure scenario, then PASS or FAIL. No praise, no nits in general unless they change meaning."
     hard:
       - model: claude-sonnet-5-6
@@ -93,33 +102,20 @@ presets:
       effort: { from: low, to: medium }
       subagent-prompt: "Locate only: return file:line findings and short facts. No fixes, no long excerpts."
     build:
-      - model: claude-sonnet-5-6
-        effort: medium
-        attempts: 4
-        subagent-prompt: "If the project has tests, write the failing test first. Report what you changed (file:line) and the test result."
-      - model: claude-opus-5-6
-        effort: medium
-        attempts: 2
-        subagent-prompt: "If the project has tests, write the failing test first. Report what you changed (file:line) and the test result."
-      - model: claude-sonnet-5-6
-        effort: medium
-        attempts: 4
-        subagent-prompt: "If the project has tests, write the failing test first. Report what you changed (file:line) and the test result."
-      - model: claude-opus-5-6
-        effort: medium
-        subagent-prompt: "If the project has tests, write the failing test first. Report what you changed (file:line) and the test result."
+      allowed-pairs:
+        - model: claude-sonnet-5-6
+          effort: medium
+        - model: claude-opus-5-6
+          effort: low
+      subagent-prompt: "If the project has tests, write the failing test first. Report what you changed (file:line) and the test result."
     review:
       model: claude-sonnet-5-6
-      effort: medium
+      effort: { from: low, to: medium }
       subagent-prompt: "Review against the verbatim requirement. Report each finding as file:line - severity - concrete failure scenario, then PASS or FAIL. No praise, no style nits unless they change meaning."
     hard:
-      - model: claude-sonnet-5-6
-        effort: medium
-        attempts: 2
       - model: claude-opus-5-6
         effort: medium
         attempts: 5
-        subagent-prompt: "Earlier attempts failed. Read their findings first and do not repeat the same approach."
       - back-to-human
 
   quality:
@@ -128,6 +124,9 @@ presets:
       min-allowed:
         model: claude-sonnet-5-6
         effort: medium
+      max-allowed:
+        model: claude-opus-5-6
+        effort: high
     mainagent:
       model: claude-opus-5-6
       effort: medium
@@ -144,9 +143,12 @@ presets:
       effort: medium
       subagent-prompt: "If the project has tests, write the failing test first. Report what you changed (file:line) and the test result."
     review:
-      model: claude-opus-5-6
-      effort: medium
+      allowed-pairs:
+        - model: claude-sonnet-5-6
+          effort: medium
+        - model: claude-opus-5-6
+          effort: medium
       subagent-prompt: "Review against the verbatim requirement. Report each finding as file:line - severity - concrete failure scenario, then PASS or FAIL. Report nits too: fix them where possible, unless that causes too much work or refactoring."
     hard:
       model: claude-opus-5-6
-      effort: medium
+      effort: { from: medium, to: high }

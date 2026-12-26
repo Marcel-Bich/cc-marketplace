@@ -30,6 +30,36 @@ export CREDO_AGENT_SPAWN_CHECK=1
 export CREDO_PRESET_GUARD_TODAY=2030-06-15
 export CREDO_PRESET_GUARD_LOG="$TMP/guard.log"
 mkdir -p "$TMP/project/.credo" "$TMP/q/.credo" "$TMP/s/.credo" "$TMP/b/.credo" "$TMP/c/.credo" "$TMP/w/.credo"
+# The guard is tested against fixed ladders, so a new value in a built-in preset never
+# changes these cases: same-named presets in the global config replace the built-in ones.
+mkdir -p "$TMP/global"
+cat > "$CREDO_GLOBAL" <<'YAML'
+presets:
+  balanced:
+    mainagent: {model: claude-opus-5-6, effort: medium}
+    explore: {model: claude-sonnet-5-6, effort: {from: low, to: medium}}
+    build:
+      - {model: claude-sonnet-5-6, effort: medium, attempts: 4}
+      - {model: claude-opus-5-6, effort: medium, attempts: 2}
+      - {model: claude-sonnet-5-6, effort: medium, attempts: 4}
+      - {model: claude-opus-5-6, effort: medium}
+    review: {model: claude-sonnet-5-6, effort: medium}
+    hard:
+      - {model: claude-sonnet-5-6, effort: medium, attempts: 2}
+      - {model: claude-opus-5-6, effort: medium, attempts: 5, subagent-prompt: "Earlier attempts failed. Read their findings first and do not repeat the same approach."}
+      - back-to-human
+  quality:
+    spawn-limits:
+      min-allowed: {model: claude-sonnet-5-6, effort: medium}
+    mainagent: {model: claude-opus-5-6, effort: medium}
+    explore:
+      allowed-pairs:
+        - {model: claude-sonnet-5-6, effort: medium}
+        - {model: claude-opus-5-6, effort: medium}
+    build: {model: claude-opus-5-6, effort: medium}
+    review: {model: claude-opus-5-6, effort: medium}
+    hard: {model: claude-opus-5-6, effort: medium}
+YAML
 printf 'preset: balanced\n' > "$CREDO_PROJECT"
 QUALITY="$TMP/q/.credo/config"
 printf 'preset: quality\n' > "$QUALITY"

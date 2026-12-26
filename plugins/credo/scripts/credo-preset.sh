@@ -898,9 +898,10 @@ def show(name_arg):
     sys.stdout.write("\n".join(out) + "\n")
 
 
-# Rough subagent cost of a pair for describe: model weight by price tier, effort weight
+# Rough subagent cost of a pair for describe: model weight by list price per token (haiku 5.5,
+# sonnet 5.6, opus 5.6: input 0.10, 2, 4 USD per million tokens), effort weight
 # by thinking tokens. Only the ratio between presets is shown, never an absolute price.
-COST_MODEL = {"haiku": 1.0, "sonnet": 3.0, "opus": 5.0}
+COST_MODEL = {"haiku": 0.1, "sonnet": 2.0, "opus": 4.0}
 COST_EFFORT = {"low": 1.0, "medium": 1.5, "high": 2.0, "xhigh": 2.5, "max": 3.0}
 LAYER_TEXT = {"global": "global config", "profile": "profile config", "project": "project config"}
 
@@ -971,8 +972,9 @@ def describe(arg):
             out.append("  %s: %s" % (role, chain_text(eff["roles"][role])))
     out.append("")
     out.append("subagent cost: rough estimate relative to the cheapest preset, from the first rung "
-               "of each role (model weight haiku 1, sonnet 3, opus 5 by price tier; effort weight "
-               "low 1, medium 1.5, high 2, xhigh 2.5, max 3). Escalations add to it; the main agent "
+               "of each role (model weight haiku 0.1, sonnet 2, opus 4 by list price per token; effort weight "
+               "low 1, medium 1.5, high 2, xhigh 2.5, max 3). A cheaper model can need more tokens or attempts for the same "
+               "task, so the real gap can be smaller. Escalations add to it; the main agent "
                "is your own choice and not included. \"low..xhigh\" = any effort in that range, "
                "\"A or B\" = either pair, \"x4\" = attempts on a rung before the next "
                "one takes over, \"back to you\" = the item returns to you.")

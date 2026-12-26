@@ -71,32 +71,65 @@ cp "$PLUGIN_DIR/templates/presets.default.yaml" "$PLUG/templates/"
 grep -v '^preset:' "$PLUGIN_DIR/templates/config.default.yaml" > "$PLUG/templates/config.default.yaml"
 check "unset preset falls back to balanced" "balanced" "$("$PLUG/scripts/credo-preset.sh" active 2>/dev/null)"
 
-# --- 2. balanced stage chain (hard) -------------------------------------------
-check "balanced hard 1 model" "claude-sonnet-5-6" "$(sf model hard 1)"
-check "balanced hard 1 alias" "sonnet" "$(sf alias hard 1)"
-check "balanced hard 1 effort" "medium" "$(sf effort hard 1)"
-check "balanced hard 1 stage" "1 of 2" "$(sf stage hard 1)"
-check "balanced hard 1 attempts" "2" "$(sf attempts hard 1)"
-check "balanced hard 1 action" "spawn" "$(sf action hard 1)"
-check "balanced hard 1 next" "retry" "$(sf next hard 1)"
-check "balanced hard 1 prompt is universal only" "$U" "$(sf prompt hard 1)"
-check "balanced hard 2 next is next-stage" "next-stage" "$(sf next hard 2)"
-check "balanced hard 2 next model" "claude-opus-5-6" "$(sf next-model hard 2)"
-check "balanced hard 2 next effort" "medium" "$(sf next-effort hard 2)"
-check "balanced hard 3 model" "claude-opus-5-6" "$(sf model hard 3)"
-check "balanced hard 3 effort" "medium" "$(sf effort hard 3)"
-check "balanced hard 3 stage" "2 of 2" "$(sf stage hard 3)"
-check "balanced hard 3 prompt" "$U$NL$ESC" "$(sf prompt hard 3)"
-check "balanced hard 3 next is retry (5 attempts)" "retry" "$(sf next hard 3)"
-check "balanced hard 7 is last opus attempt" "back-to-human" "$(sf next hard 7)"
-check "balanced hard 8 chain exhausted" "back-to-human" "$(sf action hard 8)"
+# --- 2. stage chain (own ladder preset) -------------------------------------------
+write_global <<'EOF'
+preset: ladder
+presets:
+  ladder:
+    extends: balanced
+    build:
+      - {model: claude-sonnet-5-6, effort: medium, attempts: 4}
+      - {model: claude-opus-5-6, effort: medium, attempts: 2}
+      - {model: claude-sonnet-5-6, effort: medium, attempts: 4}
+      - {model: claude-opus-5-6, effort: medium}
+    hard:
+      - {model: claude-sonnet-5-6, effort: medium, attempts: 2}
+      - {model: claude-opus-5-6, effort: medium, attempts: 5, subagent-prompt: "Earlier attempts failed. Read their findings first and do not repeat the same approach."}
+      - back-to-human
+EOF
+check "ladder hard 1 model" "claude-sonnet-5-6" "$(sf model hard 1)"
+check "ladder hard 1 alias" "sonnet" "$(sf alias hard 1)"
+check "ladder hard 1 effort" "medium" "$(sf effort hard 1)"
+check "ladder hard 1 stage" "1 of 2" "$(sf stage hard 1)"
+check "ladder hard 1 attempts" "2" "$(sf attempts hard 1)"
+check "ladder hard 1 action" "spawn" "$(sf action hard 1)"
+check "ladder hard 1 next" "retry" "$(sf next hard 1)"
+check "ladder hard 1 prompt is universal only" "$U" "$(sf prompt hard 1)"
+check "ladder hard 2 next is next-stage" "next-stage" "$(sf next hard 2)"
+check "ladder hard 2 next model" "claude-opus-5-6" "$(sf next-model hard 2)"
+check "ladder hard 2 next effort" "medium" "$(sf next-effort hard 2)"
+check "ladder hard 3 model" "claude-opus-5-6" "$(sf model hard 3)"
+check "ladder hard 3 effort" "medium" "$(sf effort hard 3)"
+check "ladder hard 3 stage" "2 of 2" "$(sf stage hard 3)"
+check "ladder hard 3 prompt" "$U$NL$ESC" "$(sf prompt hard 3)"
+check "ladder hard 3 next is retry (5 attempts)" "retry" "$(sf next hard 3)"
+check "ladder hard 7 is last opus attempt" "back-to-human" "$(sf next hard 7)"
+check "ladder hard 8 chain exhausted" "back-to-human" "$(sf action hard 8)"
+check "ladder build 4 escalates" "next-stage" "$(sf next build 4)"
+check "ladder build 5 is opus" "claude-opus-5-6" "$(sf model build 5)"
+check "ladder build 7 is sonnet again" "claude-sonnet-5-6" "$(sf model build 7)"
+check "ladder build 11 is opus until done" "until-done" "$(sf attempts build 11)"
+check "ladder build has no back-to-human" "spawn" "$(sf action build 99)"
+out="$("$SUT" show ladder 2>/dev/null)"
+contains "show chain: stage 2" "2. claude-opus-5-6 / medium, attempts 5" "$out"
+contains "show chain: back-to-human" "3. back-to-human" "$out"
+contains "show chain: escalation prompt" "$ESC" "$out"
+out="$("$SUT" describe ladder 2>/dev/null)"
+contains "describe chain: build" "  build: sonnet/medium x4 -> opus/medium x2 -> sonnet/medium x4 -> opus/medium until done" "$out"
+contains "describe chain: hard" "  hard: sonnet/medium x2 -> opus/medium x5 -> back to you" "$out"
+reset_cfg
 
 # --- 3. balanced build, explore, review, mainagent ----------------------------
 check "balanced build model" "claude-sonnet-5-6" "$(sf model build 1)"
 check "balanced build effort" "medium" "$(sf effort build 1)"
 check "balanced build prompt" "$U$NL$B" "$(sf prompt build 1)"
 check "balanced build next is retry (until-done default)" "retry" "$(sf next build 1)"
-check "balanced build stage 1 has 4 attempts" "4" "$(sf attempts build 1)"
+check "balanced build: no escalation" "until-done" "$(sf attempts build 1)"
+check "balanced build: allowed pairs" "claude-sonnet-5-6 / medium or claude-opus-5-6 / low" "$(sf allowed build 1)"
+check "balanced review: allowed range" "claude-sonnet-5-6 / from low to medium" "$(sf allowed review 1)"
+check "balanced hard 1 is opus" "claude-opus-5-6/medium" "$(sf model hard 1)/$(sf effort hard 1)"
+check "balanced hard 5 is the last attempt" "back-to-human" "$(sf next hard 5)"
+check "balanced hard 6 exhausted" "back-to-human" "$(sf action hard 6)"
 check "balanced explore effort" "low" "$(sf effort explore 1)"
 check "balanced explore prompt" "$U$NL$E" "$(sf prompt explore 1)"
 check "balanced review prompt" "$U$NL$R_BAL" "$(sf prompt review 1)"
@@ -118,8 +151,13 @@ check "budget hard 5 exhausted" "back-to-human" "$(sf action hard 5)"
 check "budget build prompt" "$U$UB$NL$B" "$(sf prompt build 1)"
 check "budget review prompt" "$U$UB$NL$R_BUD" "$(sf prompt review 1)"
 check "budget explore effort" "low" "$(sf effort explore 1)"
-check "budget mainagent model" "claude-sonnet-5-6" "$(mf model)"
-check "budget mainagent effort" "medium" "$(mf effort)"
+check "budget mainagent model" "claude-haiku-5-5" "$(mf model)"
+check "budget mainagent effort" "xhigh" "$(mf effort)"
+check "budget explore pairs" "claude-haiku-5-5 / from low to medium or claude-sonnet-5-6 / low" "$(sf allowed explore 1)"
+check "budget build pairs" "claude-haiku-5-5 / xhigh or claude-sonnet-5-6 / from low to medium" "$(sf allowed build 1)"
+check "budget review pairs" "claude-haiku-5-5 / medium or claude-sonnet-5-6 / from low to medium" "$(sf allowed review 1)"
+check "budget max-allowed stays opus/medium" "claude-opus-5-6/medium" "$(sf max-allowed build 1)"
+check "budget: no load warning" "" "$(err)"
 check "budget mainagent prompt" "$U$UB$NL$M$MB" "$(mf prompt)"
 check "budget hard 4 prompt" "$U$UB$NL$ESC" "$(sf prompt hard 4)"
 
@@ -129,6 +167,10 @@ preset: quality
 EOF
 check "quality hard model" "claude-opus-5-6" "$(sf model hard 1)"
 check "quality hard effort" "medium" "$(sf effort hard 1)"
+check "quality hard range" "claude-opus-5-6 / from medium to high" "$(sf allowed hard 1)"
+check "quality review pairs" "claude-sonnet-5-6 / medium or claude-opus-5-6 / medium" "$(sf allowed review 1)"
+check "quality max-allowed is opus/high" "claude-opus-5-6/high" "$(sf max-allowed hard 1)"
+check "quality: no load warning" "" "$(err)"
 check "quality hard attempts until-done" "until-done" "$(sf attempts hard 1)"
 check "quality hard next retry" "retry" "$(sf next hard 1)"
 check "quality hard attempt 40 still spawns" "spawn" "$(sf action hard 40)"
@@ -263,7 +305,7 @@ presets:
       - back-to-human
     mainagent: {model: claude-opus-5-5, effort: medium}
 EOF
-check "attempts 0: fallback hard attempts" "2" "$(sf attempts hard 1)"
+check "attempts 0: fallback hard attempts" "5" "$(sf attempts hard 1)"
 check "attempts 0: warning" "1" "$(err | grep -c 'invalid attempts')"
 reset_cfg
 
@@ -278,7 +320,7 @@ presets:
       - {model: claude-haiku-5-5, effort: xhigh, attempts: many}
     mainagent: {model: claude-opus-5-5, effort: medium}
 EOF
-check "attempts word: fallback hard attempts" "2" "$(sf attempts hard 1)"
+check "attempts word: fallback hard attempts" "5" "$(sf attempts hard 1)"
 check "attempts word: warning" "1" "$(err | grep -c 'invalid attempts')"
 reset_cfg
 
@@ -294,7 +336,7 @@ presets:
       - {model: claude-opus-5-5, effort: medium, attempts: 2}
     mainagent: {model: claude-opus-5-5, effort: medium}
 EOF
-check "until-done not last: fallback" "2" "$(sf attempts hard 1)"
+check "until-done not last: fallback" "5" "$(sf attempts hard 1)"
 check "until-done not last: warning" "1" "$(err | grep -c 'until-done must be the last')"
 reset_cfg
 
@@ -310,7 +352,7 @@ presets:
       - {model: claude-opus-5-5, effort: medium, attempts: 2}
     mainagent: {model: claude-opus-5-5, effort: medium}
 EOF
-check "back-to-human not last: fallback" "2" "$(sf attempts hard 1)"
+check "back-to-human not last: fallback" "5" "$(sf attempts hard 1)"
 check "back-to-human not last: warning" "1" "$(err | grep -c 'back-to-human must be the last')"
 reset_cfg
 
@@ -349,9 +391,8 @@ contains "show mainagent prompt" "$M" "$out"
 contains "show hard chain" "1. claude-opus-5-6 / medium, attempts until-done" "$out"
 contains "show explicit until-done" "attempts until-done" "$out"
 out="$("$SUT" show balanced 2>/dev/null)"
-contains "show balanced chain stage 2" "2. claude-opus-5-6 / medium, attempts 5" "$out"
-contains "show balanced back-to-human" "3. back-to-human" "$out"
-contains "show balanced escalation prompt" "$ESC" "$out"
+contains "show balanced hard stage" "1. claude-opus-5-6 / medium, attempts 5" "$out"
+contains "show balanced back-to-human" "2. back-to-human" "$out"
 out="$("$SUT" show nope 2>"$TMP/err")"
 contains "show unknown falls back to balanced" "preset: balanced" "$out"
 contains "show unknown warns" "unknown preset" "$(err)"
@@ -653,11 +694,6 @@ check "balanced: no min-allowed" "" "$(sf min-allowed build 1)"
 check "balanced: max-allowed field" "claude-opus-5-6/medium" "$(sf max-allowed build 1)"
 check "balanced: no built-in forbidden model" "" "$(sf forbidden build 1)"
 check "balanced: no load warning" "" "$(err)"
-check "balanced build 5 is opus" "claude-opus-5-6" "$(sf model build 5)"
-check "balanced build 4 escalates" "next-stage" "$(sf next build 4)"
-check "balanced build 7 is sonnet again" "claude-sonnet-5-6" "$(sf model build 7)"
-check "balanced build 11 is opus until done" "until-done" "$(sf attempts build 11)"
-check "balanced build has no back-to-human" "spawn" "$(sf action build 99)"
 check "balanced explore: cheapest of the range" "low" "$(sf effort explore 1)"
 check "balanced explore: allowed range" "claude-sonnet-5-6 / from low to medium" "$(sf allowed explore 1)"
 out="$("$SUT" show balanced 2>/dev/null)"
@@ -671,8 +707,8 @@ out="$("$SUT" show quality 2>/dev/null)"
 contains "show quality: min-allowed" "  min-allowed: claude-sonnet-5-6 / medium" "$out"
 contains "show quality: allowed-pairs rung" "1. claude-sonnet-5-6 / medium or claude-opus-5-6 / medium, attempts until-done" "$out"
 out="$("$SUT" show budget 2>/dev/null)"
-contains "show budget: explore stage" "1. claude-sonnet-5-6 / low, attempts until-done" "$out"
-contains "show budget: review range" "1. claude-sonnet-5-6 / from low to medium, attempts until-done" "$out"
+contains "show budget: explore stage" "1. claude-haiku-5-5 / from low to medium or claude-sonnet-5-6 / low, attempts until-done" "$out"
+contains "show budget: review pairs" "1. claude-haiku-5-5 / medium or claude-sonnet-5-6 / from low to medium, attempts until-done" "$out"
 contains "json: max for the guard" '"max": ["opus", "medium"]' "$("$SUT" json 2>/dev/null)"
 
 # every format feature in one custom preset, read by PyYAML and the stdlib parser
@@ -890,19 +926,20 @@ reset_cfg
 out="$("$SUT" describe --all 2>"$TMP/err")"
 check "describe --all: no warning" "" "$(err)"
 contains "describe --all: current preset and its source" "current preset: balanced (default, no preset set)" "$out"
-contains "describe --all: balanced header" "balanced (current) - subagent cost ~1.1x" "$out"
+contains "describe --all: balanced header" "balanced (current) - subagent cost ~3.7x" "$out"
 contains "describe --all: budget is the cost base" "budget - subagent cost ~1.0x (cheapest)" "$out"
-contains "describe --all: quality cost" "quality - subagent cost ~1.8x" "$out"
+contains "describe --all: quality cost" "quality - subagent cost ~5.1x" "$out"
 contains "describe --all: main agent recommendation" "  main agent (recommended, set with /model and /effort): opus/medium" "$out"
-contains "describe --all: balanced build chain" "  build: sonnet/medium x4 -> opus/medium x2 -> sonnet/medium x4 -> opus/medium until done" "$out"
-contains "describe --all: balanced hard chain" "  hard: sonnet/medium x2 -> opus/medium x5 -> back to you" "$out"
+contains "describe --all: balanced build pairs" "  build: sonnet/medium or opus/low" "$out"
+contains "describe --all: balanced hard" "  hard: opus/medium x5 -> back to you" "$out"
 contains "describe --all: effort range" "  explore: sonnet/low..medium" "$out"
 contains "describe --all: allowed pairs" "  explore: sonnet/medium or opus/medium" "$out"
 contains "describe --all: budget hard escalation" "  hard: sonnet/medium x3 -> opus/medium x1 -> back to you" "$out"
 contains "describe --all: cost footnote" "relative to the cheapest preset" "$out"
+contains "describe --all: weights in the footnote" "model weight haiku 0.1, sonnet 2, opus 4 by list price per token" "$out"
 check "describe --all: presets in list order" "balanced budget quality" "$(printf '%s\n' "$out" | sed -n 's/^\([a-z][a-z-]*\)\( (current)\)\{0,1\} - subagent cost.*/\1/p' | tr '\n' ' ' | sed 's/ $//')"
 out="$("$SUT" describe quality 2>/dev/null)"
-contains "describe <name>: that preset" "quality - subagent cost ~1.8x" "$out"
+contains "describe <name>: that preset" "quality - subagent cost ~5.1x" "$out"
 lacks "describe <name>: no other preset" "budget - subagent" "$out"
 out="$("$SUT" describe 2>/dev/null)"
 contains "describe: the current preset by default" "balanced (current)" "$out"
@@ -912,7 +949,7 @@ printf 'preset: quality\npresets:\n  my-mix:\n    mainagent: {model: claude-opus
 out="$("$SUT" describe --all 2>/dev/null)"
 contains "describe --all: global source named" "current preset: quality (global config)" "$out"
 contains "describe --all: custom preset listed and cheapest" "my-mix (custom) - subagent cost ~1.0x (cheapest)" "$out"
-contains "describe --all: costs relative to the custom one" "quality (current) - subagent cost ~6.8x" "$out"
+contains "describe --all: costs relative to the custom one" "quality (current) - subagent cost ~45.0x" "$out"
 
 # ask-due: due until the project layer sets preset or preset_onboarded
 reset_cfg
