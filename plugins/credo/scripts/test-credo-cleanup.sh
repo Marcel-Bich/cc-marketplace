@@ -1832,7 +1832,9 @@ mkdir "$ST/idle1"; echo z > "$ST/idle1/f"
 echo pad > "$PAD/it's pad.txt"
 mkdir "$ST/fifodir"; mkfifo "$ST/fifodir/ff"
 o="$(helper item-close)"
-contains "item-close lists with the size" "listed $ST/idle1 (2B)" "$o"
+# a directory counts disk blocks, so its size depends on the file system
+check "item-close lists with the size" yes \
+    "$(printf '%s\n' "$o" | grep -F "listed $ST/idle1 (" | grep -qE '\([0-9.]+[BKMG]\)$' && echo yes)"
 contains "item-close: scratchpad entries too" "listed $PAD/it's pad.txt (4B)" "$o"
 contains "item-close: a refused entry with its reason" "listed $ST/fifodir (0B): not removable now: holds a socket, fifo or device" "$o"
 contains "item-close: the total" "own temp dirs: " "$o"
