@@ -285,6 +285,16 @@ itself), stops its own verify server, and says so in the report. The SubagentSto
 (`credo-subagent-bg-guard.py`) lists tabs a subagent opened and did not close and refuses the
 finish, at most twice. The main agent cleans up what is left (credo `orchestration`).
 
+**Own browser per session.** `credo-playwright.py status` shows `isolated=on` when every session
+has its own in-memory browser that closes after 10 idle minutes (`/credo:setup`, Step 4b). Work
+that needs saved logins uses the optional server `playwright-login` instead. Its one profile is
+held by one session at a time, so call `browser_close` there as soon as the work is done.
+
+**RAM first.** Before a call would start a new browser, a hook checks the RAM
+(`resources.max_ram_percent`, on WSL also the Windows host). When it is short, the call is denied
+with the free RAM and the sessions that have a browser open. Do other work and try again later;
+never poll. An own browser that is already open is not affected.
+
 ## Evidence: screenshots
 
 Capture one screenshot per viewport and save it to `.credo/screenshots/` using this

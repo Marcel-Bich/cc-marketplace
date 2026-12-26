@@ -431,6 +431,45 @@ If user chooses option 1:
 
 **After installing new plugins:** Restart Claude (Ctrl+C, then `claude`) to load them.
 
+## Step 4b: One Playwright Browser per Session (Recommended)
+
+Without settings all sessions started in the same folder share one Playwright browser profile,
+and a profile allows one browser. A session that opened a browser and does nothing with it then
+locks out every other one ("Browser is already in use").
+
+Skip this step when the Playwright MCP plugin is not installed, and in autonomous mode. Check
+the state first (read-only):
+
+```bash
+"${CLAUDE_PLUGIN_ROOT}/scripts/credo-playwright.py" status
+```
+
+`isolated=off` -> ask via AskUserQuestion:
+
+```
+Give every session its own Playwright browser? The profile then lives in memory only, and an
+idle browser closes after 10 minutes. Logins are not kept in it.
+
+- Yes, own browser per session (Recommended) - backs up settings.json, then adds two variables to its "env" object
+- Not now - leave settings.json unchanged
+```
+
+On yes run `"${CLAUDE_PLUGIN_ROOT}/scripts/credo-playwright.py" enable` and show the backup path.
+Values the user already set stay as they are. Exit code 2 means nothing was changed.
+
+`login_server=off` -> ask in the same round:
+
+```
+Do you sometimes need saved logins in the browser? A second server "playwright-login" keeps one
+fixed profile. Only one session at a time can use it. It adds one small process per session.
+
+- No, not needed (Recommended)
+- Yes, add playwright-login
+```
+
+On yes run `"${CLAUDE_PLUGIN_ROOT}/scripts/credo-playwright.py" login-add`. Both changes apply
+after a restart of Claude Code (e.g. `/credo:self-restart`).
+
 ## Step 5: Sync Claude Instructions
 
 **Skip if:** `directories.claude = true` (dogma already configured) OR dogma is not installed.

@@ -80,6 +80,16 @@
         ]
       },
       {
+        "matcher": "mcp__.*playwright.*__browser_.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/credo-py.sh\" \"${CLAUDE_PLUGIN_ROOT}/scripts/credo-playwright.py\" hook",
+            "timeout": 25
+          }
+        ]
+      },
+      {
         "matcher": "SendMessage|Bash|Write|Edit|MultiEdit",
         "hooks": [
           {
